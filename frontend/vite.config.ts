@@ -1,7 +1,8 @@
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type UserConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { existsSync } from 'node:fs';
 
 // 读取 package.json 的 version,后续注入到 import.meta.env.VITE_APP_VERSION,
 // 让左侧导航栏底部展示的版本号始终与发布版本一致。
@@ -11,11 +12,12 @@ const pkg = JSON.parse(
 const frontendRoot = fileURLToPath(new URL('./', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(async ({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const appBasePath = env.VITE_APP_BASE_PATH ?? '/';
   const appVersion = env.VITE_APP_VERSION?.trim() || pkg.version;
-  return {
+
+  const config: UserConfig = {
     plugins: [react()],
     base: appBasePath,
     define: {
@@ -40,4 +42,45 @@ export default defineConfig(({ mode }) => {
       port: 4173,
     },
   };
+
+  // 加载本地覆盖配置（vite.config.local.ts，已被 git ignore）
+  const localConfigPath = fileURLToPath(new URL('./vite.config.local.ts', import.meta.url));
+  if (existsSync(localConfigPath)) {
+    const localConfig = (await import(localConfigPath)).default as UserConfig;
+    return mergeConfig(config, localConfig);
+  }
+
+  return config;
 });
+
+/**
+ * 深度合并两个 Vite 配置对象
+ * - 数组类型字段（如 plugins）会拼接
+ * - 对象类型字段会递归合并
+ * - 其他字段以覆盖配置为准
+ */
+function mergeConfig(base: UserConfig, override: UserConfig): UserConfig {
+  const result = { ...base };
+
+  for (const key of Object.keys(override) as (keyof UserConfig)[]) {
+    const baseValue = base[key];
+    const overrideValue = override[key];
+
+    if (Array.isArray(baseValue) && Array.isArray(overrideValue)) {
+      // 数组字段（如 plugins）拼接
+      result[key] = [...baseValue, ...overrideValue] as any;
+    } else if (
+      baseValue && overrideValue &&
+      typeof baseValue === 'object' && typeof overrideValue === 'object' &&
+      !Array.isArray(baseValue) && !Array.isArray(overrideValue)
+    ) {
+      // 对象字段递归合并
+      result[key] = { ...baseValue, ...overrideValue } as any;
+    } else {
+      // 其他字段直接覆盖
+      result[key] = overrideValue as any;
+    }
+  }
+
+  return result;
+}
