@@ -1,4 +1,4 @@
-import { defineConfig, loadEnv, type UserConfig } from 'vite';
+import { defineConfig, loadConfigFromFile, loadEnv, type UserConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,7 @@ const pkg = JSON.parse(
 const frontendRoot = fileURLToPath(new URL('./', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
-export default defineConfig(async ({ mode }) => {
+export default defineConfig(async ({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const appBasePath = env.VITE_APP_BASE_PATH ?? '/';
   const appVersion = env.VITE_APP_VERSION?.trim() || pkg.version;
@@ -44,11 +44,15 @@ export default defineConfig(async ({ mode }) => {
     },
   };
 
-  // 加载本地覆盖配置（vite.config.local.ts，已被 git ignore）
+  // 加载本地覆盖配置（vite.config.local.ts，已被 git ignore）。
+  // 必须通过 Vite 的 loadConfigFromFile 加载：Node 原生 import() 不认识 .ts 扩展名，
+  // 会直接抛 ERR_UNKNOWN_FILE_EXTENSION 导致 dev server 启动失败。
   const localConfigPath = fileURLToPath(new URL('./vite.config.local.ts', import.meta.url));
   if (existsSync(localConfigPath)) {
-    const localConfig = (await import(localConfigPath)).default as UserConfig;
-    return mergeConfig(config, localConfig);
+    const loaded = await loadConfigFromFile({ command, mode }, localConfigPath);
+    if (loaded?.config) {
+      return mergeConfig(config, loaded.config);
+    }
   }
 
   return config;
