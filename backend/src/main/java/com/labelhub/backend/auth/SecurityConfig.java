@@ -18,7 +18,8 @@ public class SecurityConfig {
   @Bean
   public SecurityFilterChain securityFilterChain(
       HttpSecurity http,
-      TokenAuthenticationFilter tokenAuthenticationFilter) throws Exception {
+      TokenAuthenticationFilter tokenAuthenticationFilter,
+      RestAuthenticationEntryPoint authenticationEntryPoint) throws Exception {
     return http
         .csrf(csrf -> csrf.disable())
         .cors(Customizer.withDefaults())
@@ -43,6 +44,8 @@ public class SecurityConfig {
             .permitAll()
             .requestMatchers("/api/**").authenticated()
             .anyRequest().permitAll())
+        .exceptionHandling(exceptions -> exceptions
+            .authenticationEntryPoint(authenticationEntryPoint))
         .addFilterBefore(tokenAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
         .build();
   }
