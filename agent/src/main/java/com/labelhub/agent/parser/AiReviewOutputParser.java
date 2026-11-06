@@ -35,6 +35,9 @@ public class AiReviewOutputParser {
   private JsonNode parseOutputJson(JsonNode responseJson) {
     String outputText = text(responseJson, "output_text");
     if (outputText == null || outputText.isBlank()) {
+      outputText = findMessageOutputText(responseJson.path("output"));
+    }
+    if (outputText == null || outputText.isBlank()) {
       outputText = findFirstText(responseJson);
     }
     if (outputText == null || outputText.isBlank()) {
@@ -47,11 +50,51 @@ public class AiReviewOutputParser {
     }
   }
 
+  /**
+   * Responses API 的 output 数组中，reasoning 项的 content[].text 是模型思考过程，
+   * 真正结果在 message 项的 output_text 中。必须按 type 精确取，否则拿到的是思考文本。
+   */
+  private String findMessageOutputText(JsonNode output) {
+    if (output == null || !output.isArray()) {
+      return null;
+    }
+    // 从后往前取最后一条 message：部分兼容实现会返回多条 message，
+    // 最终答案通常在最后；同一 message 的多个文本分片按顺序拼接。
+    for (int index = output.size() - 1; index >= 0; index--) {
+      JsonNode item = output.get(index);
+      if (!"message".equals(text(item, "type"))) {
+        continue;
+      }
+      JsonNode content = item.get("content");
+      if (content == null || !content.isArray()) {
+        continue;
+      }
+      StringBuilder joined = new StringBuilder();
+      for (JsonNode part : content) {
+        String partType = text(part, "type");
+        if (!"output_text".equals(partType) && !"text".equals(partType)) {
+          continue;
+        }
+        String value = text(part, "text");
+        if (value != null && !value.isBlank()) {
+          joined.append(value);
+        }
+      }
+      if (joined.length() > 0) {
+        return joined.toString();
+      }
+    }
+    return null;
+  }
+
   private String findFirstText(JsonNode node) {
     if (node == null || node.isNull()) {
       return null;
     }
     if (node.isObject()) {
+      if ("reasoning".equals(text(node, "type"))) {
+        return null;
+      }
       JsonNode text = node.get("text");
       if (text != null && text.isTextual() && !text.asText().isBlank()) {
         return text.asText();
