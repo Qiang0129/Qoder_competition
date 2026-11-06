@@ -2,11 +2,12 @@ package com.labelhub.agent.jobs;
 
 import com.labelhub.agent.client.BackendClient;
 import com.labelhub.agent.config.AgentProperties;
-import com.labelhub.agent.llm.ResponsesLlmClient;
 import com.labelhub.agent.model.AiReviewCompleteRequest;
 import com.labelhub.agent.model.AiReviewJobClaimResponse;
 import com.labelhub.agent.model.AiReviewLlmResult;
 import com.labelhub.agent.model.AiModelRuntimeConfig;
+import com.labelhub.agent.review.AiReviewOrchestrator;
+import com.labelhub.agent.runtime.AgentRuntimeException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -28,7 +29,7 @@ public class AiReviewWorker implements ApplicationRunner, DisposableBean {
   private static final Logger log = LoggerFactory.getLogger(AiReviewWorker.class);
 
   private final BackendClient backendClient;
-  private final ResponsesLlmClient llmClient;
+  private final AiReviewOrchestrator reviewOrchestrator;
   private final AgentProperties properties;
   private final AtomicInteger threadSequence = new AtomicInteger(1);
   private volatile boolean running;
@@ -36,10 +37,10 @@ public class AiReviewWorker implements ApplicationRunner, DisposableBean {
 
   public AiReviewWorker(
       BackendClient backendClient,
-      ResponsesLlmClient llmClient,
+      AiReviewOrchestrator reviewOrchestrator,
       AgentProperties properties) {
     this.backendClient = backendClient;
-    this.llmClient = llmClient;
+    this.reviewOrchestrator = reviewOrchestrator;
     this.properties = properties;
   }
 
@@ -112,7 +113,13 @@ public class AiReviewWorker implements ApplicationRunner, DisposableBean {
     log.info("AI review worker {} claimed job {} for annotation {}", workerId, jobId, claimed.annotationId());
     AiReviewLlmResult result;
     try {
-      result = llmClient.review(claimed);
+      result = reviewOrchestrator.review(claimed);
+    } catch (AgentRuntimeException exception) {
+      // runtime 层已归一化失败原因，直接透传错误码，便于后端区分鉴权/限流/超时。
+      String summary = exception.errorCode() + ": " + describe(exception);
+      log.warn("AI review worker {} job {} agent runtime failed with {}", workerId, jobId, exception.errorCode());
+      reportFailure(workerId, jobId, runToken, summary);
+      return;
     } catch (Exception exception) {
       String summary = "LLM_CALL_FAILED: " + describe(exception);
       log.warn("AI review worker {} job {} LLM call failed", workerId, jobId, exception);
@@ -153,7 +160,12 @@ public class AiReviewWorker implements ApplicationRunner, DisposableBean {
         return clampConcurrency(configured);
       }
     } catch (RestClientResponseException exception) {
-      if (exception.getStatusCode().value() != 404) {
+      if (exception.getStatusCode().value() == 404) {
+        // 404 表示 Web 端没有任何 active 模型配置，预审时会回退 LABELHUB_LLM_*，启动即提醒。
+        log.warn(
+            "No active model config in backend; AI review will fall back to LABELHUB_LLM_* "
+                + "and worker concurrency to local settings");
+      } else {
         log.warn(
             "Backend model runtime config unavailable for worker concurrency: status={} body={}",
             exception.getStatusCode(),

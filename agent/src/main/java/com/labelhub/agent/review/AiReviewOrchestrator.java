@@ -1,4 +1,4 @@
-package com.labelhub.agent.llm;
+package com.labelhub.agent.review;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -11,80 +11,73 @@ import com.labelhub.agent.model.AiReviewLlmResult;
 import com.labelhub.agent.model.AiModelRuntimeConfig;
 import com.labelhub.agent.parser.AiReviewOutputParser;
 import com.labelhub.agent.prompt.PromptTemplateLoader;
-import java.time.Duration;
-import java.time.Instant;
+import com.labelhub.agent.runtime.AgentRuntime;
+import com.labelhub.agent.runtime.AgentTurnRequest;
+import com.labelhub.agent.runtime.AgentTurnResult;
+import com.labelhub.agent.runtime.ModelConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClientResponseException;
-import org.springframework.web.client.RestClient;
 
+/**
+ * AI 预审编排：解析模型配置、拼装提示词与输出 Schema，再交给 {@link AgentRuntime} 执行。
+ *
+ * <p>本类不发 HTTP，也不感知 Responses 协议细节，这些全部由 runtime 层负责。
+ */
 @Component
-public class ResponsesLlmClient {
+public class AiReviewOrchestrator {
 
-  private static final Logger log = LoggerFactory.getLogger(ResponsesLlmClient.class);
+  private static final Logger log = LoggerFactory.getLogger(AiReviewOrchestrator.class);
+  private static final String OUTPUT_SCHEMA_NAME = "labelhub_ai_review_result";
 
   private final BackendClient backendClient;
   private final AgentProperties properties;
   private final ObjectMapper objectMapper;
   private final AiReviewOutputParser outputParser;
   private final PromptTemplateLoader promptTemplateLoader;
+  private final AgentRuntime agentRuntime;
 
-  public ResponsesLlmClient(
+  public AiReviewOrchestrator(
       BackendClient backendClient,
       AgentProperties properties,
       ObjectMapper objectMapper,
       AiReviewOutputParser outputParser,
-      PromptTemplateLoader promptTemplateLoader) {
+      PromptTemplateLoader promptTemplateLoader,
+      AgentRuntime agentRuntime) {
     this.backendClient = backendClient;
     this.properties = properties;
     this.objectMapper = objectMapper;
     this.outputParser = outputParser;
     this.promptTemplateLoader = promptTemplateLoader;
+    this.agentRuntime = agentRuntime;
   }
 
   public AiReviewLlmResult review(AiReviewJobClaimResponse job) {
-    RuntimeConfig runtimeConfig = resolveRuntimeConfig();
-    if (runtimeConfig.apiKey() == null || runtimeConfig.apiKey().isBlank()) {
-      throw new IllegalStateException("LABELHUB_LLM_API_KEY is required");
-    }
-    if (!"responses".equalsIgnoreCase(runtimeConfig.wireApi())) {
-      throw new IllegalStateException("Only Responses API wire mode is supported in this worker");
-    }
-    String prompt = buildPrompt(job);
-    ObjectNode request = buildResponsesRequest(prompt, job.ruleSnapshot(), runtimeConfig);
-    Instant start = Instant.now();
-    JsonNode response = buildLlmClient(runtimeConfig).post()
-        .uri(resolveResponsesUrl(runtimeConfig))
-        .body(request)
-        .retrieve()
-        .body(JsonNode.class);
-    long latencyMs = Duration.between(start, Instant.now()).toMillis();
-    return outputParser.parse(
-        response == null ? objectMapper.createObjectNode() : response,
-        latencyMs,
-        runtimeConfig.model());
+    ModelConfig modelConfig = resolveModelConfig();
+    AgentTurnResult result = agentRuntime.runTurn(
+        AgentTurnRequest.singleTurn(
+            modelConfig, buildPrompt(job), buildOutputSchema(job.ruleSnapshot()), OUTPUT_SCHEMA_NAME));
+    return outputParser.parse(result.rawResponse(), result.latencyMs(), modelConfig.model());
   }
 
-  private RuntimeConfig resolveRuntimeConfig() {
+  private ModelConfig resolveModelConfig() {
     try {
       AiModelRuntimeConfig config = backendClient.getModelRuntimeConfig();
       if (config != null && hasText(config.apiKey()) && hasText(config.apiBaseUrl()) && hasText(config.modelName())) {
-        return new RuntimeConfig(
+        return new ModelConfig(
             trimTrailingSlash(config.apiBaseUrl()),
             config.useFullUrl(),
+            config.apiKey(),
             config.modelName(),
             hasText(config.reasoningEffort()) ? config.reasoningEffort() : properties.getLlm().getReasoningEffort(),
             hasText(config.wireApi()) ? config.wireApi() : properties.getLlm().getWireApi(),
-            config.apiKey());
+            properties.getLlm().getTimeoutMs());
       }
       throw new IllegalStateException("Backend model runtime config is incomplete");
     } catch (RestClientResponseException exception) {
       if (exception.getStatusCode().value() == 404) {
-        return fallbackRuntimeConfig();
+        return fallbackModelConfig();
       }
       throw exception;
     } catch (Exception exception) {
@@ -95,48 +88,20 @@ public class ResponsesLlmClient {
     }
   }
 
-  private RuntimeConfig fallbackRuntimeConfig() {
-    log.info("No active backend model runtime config, falling back to LABELHUB_LLM_*");
-    return new RuntimeConfig(
-        trimTrailingSlash(properties.getLlm().getBaseUrl()),
+  private ModelConfig fallbackModelConfig() {
+    // 正常部署下模型配置只应来自前端“模型配置”页；走到这里说明后端没有 active 配置。
+    log.warn(
+        "No active backend model config, falling back to LABELHUB_LLM_*; "
+            + "set an active model in the web model settings page to avoid this path");
+    AgentProperties.Llm llm = properties.getLlm();
+    return new ModelConfig(
+        trimTrailingSlash(llm.getBaseUrl()),
         false,
-        properties.getLlm().getModel(),
-        properties.getLlm().getReasoningEffort(),
-        properties.getLlm().getWireApi(),
-        properties.getLlm().getApiKey());
-  }
-
-  private RestClient buildLlmClient(RuntimeConfig runtimeConfig) {
-    SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
-    requestFactory.setConnectTimeout(Duration.ofSeconds(10));
-    requestFactory.setReadTimeout(Duration.ofMillis(properties.getLlm().getTimeoutMs()));
-    return RestClient.builder()
-        .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
-        .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + runtimeConfig.apiKey())
-        .requestFactory(requestFactory)
-        .build();
-  }
-
-  private String resolveResponsesUrl(RuntimeConfig runtimeConfig) {
-    if (runtimeConfig.useFullUrl()) {
-      return runtimeConfig.apiBaseUrl();
-    }
-    return trimTrailingSlash(runtimeConfig.apiBaseUrl()) + "/responses";
-  }
-
-  private ObjectNode buildResponsesRequest(String prompt, JsonNode ruleSnapshot, RuntimeConfig runtimeConfig) {
-    ObjectNode root = objectMapper.createObjectNode();
-    root.put("model", runtimeConfig.model());
-    ObjectNode reasoning = root.putObject("reasoning");
-    reasoning.put("effort", runtimeConfig.reasoningEffort());
-    root.put("input", prompt);
-    ObjectNode text = root.putObject("text");
-    ObjectNode format = text.putObject("format");
-    format.put("type", "json_schema");
-    format.put("name", "labelhub_ai_review_result");
-    format.put("strict", true);
-    format.set("schema", buildOutputSchema(ruleSnapshot));
-    return root;
+        llm.getApiKey(),
+        llm.getModel(),
+        llm.getReasoningEffort(),
+        llm.getWireApi(),
+        llm.getTimeoutMs());
   }
 
   private ObjectNode buildOutputSchema(JsonNode ruleSnapshot) {
@@ -276,12 +241,4 @@ public class ResponsesLlmClient {
     }
     return result;
   }
-
-  private record RuntimeConfig(
-      String apiBaseUrl,
-      boolean useFullUrl,
-      String model,
-      String reasoningEffort,
-      String wireApi,
-      String apiKey) {}
 }
