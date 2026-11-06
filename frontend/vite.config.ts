@@ -32,7 +32,8 @@ export default defineConfig(async ({ mode }) => {
       },
       proxy: {
         '/api': {
-          target: 'http://127.0.0.1:8080',
+          // 后端端口可用 VITE_DEV_PROXY_TARGET 覆盖，默认沿用 compose 约定的 8080
+          target: process.env.VITE_DEV_PROXY_TARGET ?? 'http://127.0.0.1:8080',
           changeOrigin: true,
         },
       },
