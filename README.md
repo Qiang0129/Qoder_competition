@@ -2,6 +2,8 @@
 
 LabelHub 是一个面向数据标注、AI 预审和人工审核协作的 Web 平台。项目包含 React 前端、Spring Boot 后端、独立 AI Review Agent、MySQL 迁移脚本和本地演示账号，适合演示从任务创建到标注、预审、复核和导出的完整流程。
 
+本文件面向本地开发与调试；比赛提交材料、生产环境和验收入口见 [submission/README.md](submission/README.md)。
+
 详细接口以 Swagger UI、源码和 [submission/API文档/接口文档.md](submission/API文档/接口文档.md) 为准。
 
 ## 核心流程
@@ -43,7 +45,7 @@ Owner 创建任务、模板和数据集
 frontend/    前端应用
 backend/     后端 API 服务
 agent/       AI Review Agent
-infra/       部署配置入口，目前 docker-compose 仍为占位
+infra/       部署配置：docker-compose、环境变量示例和 Nginx 配置
 datasets/    示例数据
 docs/        补充文档
 image/       项目图片资源
@@ -110,6 +112,8 @@ $env:LABELHUB_LLM_MODEL='你的模型名'
 
 后端如启用 `LABELHUB_AUTH_SERVICE_LOGIN_TOKEN`，该值必须和 Agent 的 `LABELHUB_AGENT_SERVICE_LOGIN_TOKEN` 一致。
 
+如果改为直接运行打包产物（`java -jar target/labelhub-agent-0.1.0.jar`），启动前必须先执行 `mvn package -DskipTests` 重新构建。`target/` 下可能残留旧构建，直接运行会出现「system_agent 登录被 Turnstile 拦截」等与源码不一致的现象。
+
 ### 5. 启动前端
 
 ```powershell
@@ -142,8 +146,8 @@ ai_reviewer / ai_reviewer123
 
 ```text
 /                         公开首页
-/docs                     文档入口
-/about                    README 渲染页
+/docs                     文档中心（渲染 submission/README.md）
+/about                    关于页（渲染 关于.md）
 /login                    登录与注册
 /owner/tasks              Owner 任务管理
 /owner/templates          Owner 模板管理
@@ -181,16 +185,30 @@ git diff --check
 
 ## 文档入口
 
-- [submission/README.md](submission/README.md)：比赛提交说明。
+开发与运行：
+- [docs/deployment-labelhub.md](docs/deployment-labelhub.md)：生产部署与运维说明。
+- [docs/delivery-guide.md](docs/delivery-guide.md)：资料索引和推荐阅读顺序。
+- [AGENTS.md](AGENTS.md)：AI Coding 与协作规范。
+
+比赛提交与演示：
+- [submission/README.md](submission/README.md)：提交包入口与生产系统说明，`/docs` 文档中心渲染此文件。
 - [submission/演示说明.md](submission/演示说明.md)：演示流程和注意事项。
-- [submission/API文档/接口文档.md](submission/API文档/接口文档.md)：接口维护记录。
+- [关于.md](关于.md)：公开关于页正文，`/about` 渲染此文件。
+
+接口与设计：
+- [submission/API文档/接口文档.md](submission/API文档/接口文档.md)：接口维护记录，完整契约以 Swagger 为准。
+- [submission/相关文档/基础技术文档.docx](submission/相关文档/基础技术文档.docx)：技术说明主文档。
+- [submission/相关文档/关键技术点.md](submission/相关文档/关键技术点.md)：关键技术点补充。
+- [docs/agent-extension/Agent扩展方案.md](docs/agent-extension/Agent扩展方案.md)：Qoder Agent 扩展设计稿。
+
+过程记录：
 - [submission/相关文档/阶段计划.md](submission/相关文档/阶段计划.md)：阶段计划。
 - [submission/相关文档/阶段实现.md](submission/相关文档/阶段实现.md)：阶段实现记录。
 - [submission/相关文档/问题点归档.md](submission/相关文档/问题点归档.md)：问题归档。
 
 ## 注意事项
 
-- `infra/docker-compose.yml` 目前仍是占位文件，本地开发以手动启动 MySQL、Redis、后端、Agent 和前端为准。
+- 本地开发默认手动启动 MySQL、Redis、后端、Agent 和前端；生产部署使用 `infra/docker-compose.yml`，说明见 [docs/deployment-labelhub.md](docs/deployment-labelhub.md)。
 - 生产环境必须重置演示账号密码，配置真实 Turnstile key、数据库密码、Redis 密码和 LLM API Key。
 - `LABELHUB_MODEL_CONFIG_SECRET` 首次保存模型配置前必须设置，保存后不要随意更换。
 - 不要把数据库密码、Redis 密码、LLM API Key 或 Turnstile secret key 提交到 Git。

@@ -1,6 +1,6 @@
 # 演示与资料说明
 
-本文件用于把演示和使用时需要查看的资料集中到一个入口，避免文档中心出现多个只有“待补充”的占位文档。
+本文件用于把演示和使用时需要查看的资料集中到一个入口，明确各类资料的位置和用途，避免同一份资料在多个入口重复维护。
 
 ## 资料覆盖清单
 
@@ -18,10 +18,11 @@
 
 - `关于.md` 是公开关于页的产品介绍文档。
 - `/about` 页面直接渲染 `关于.md`，面向参赛评委和普通访客说明平台定位、角色协作、AI 预审和演示闭环。
-- README 继续保留在 `/docs` 文档中心中，作为开发者和项目资料入口。
+- `submission/README.md` 在 `/docs` 文档中心中渲染，作为开发者和项目资料入口；根目录 `README.md` 只作为本地开发入口。
 
 ### 演示视频
 
+- 仓库不包含演示视频大文件，视频按提交渠道单独提供或通过 `VITE_DEMO_VIDEO_URL` 配置外部地址。
 - 演示视频建议控制在 5 到 10 分钟。
 - 建议覆盖三条主线：
   - Owner 创建模板、导入数据集、发布任务、查看看板与导出。
@@ -31,10 +32,12 @@
 
 ### 相关文档
 
-- 基础技术文档：`submission/Related_documents/基础技术文档.docx`。
-- 系统架构图：`submission/screenshots/系统架构图.png`。
-- 项目实施计划：`项目实施计划书.docx`。
-- 课题要求原文：`LabelHub 数据标注平台 · AI全栈课题实现要求.docx`。
+- 项目实施计划：`submission/相关文档/项目实施计划书.docx`。
+- 基础技术文档：`submission/相关文档/基础技术文档.docx`。
+- 关键技术点：`submission/相关文档/关键技术点.md`。
+- 系统架构图：`submission/相关文档/系统架构图.png`。
+- Agent 扩展设计：`docs/agent-extension/Agent扩展方案.md`。
+- 课题要求原文未随仓库提供，需求范围以 `项目实施计划书.docx` 为准。
 
 ### AI Coding 过程记录
 
@@ -58,7 +61,7 @@
 
 - `接口文档.md` 是接口契约和前后端闭环记录主入口。
 - Swagger UI 是在线调试入口。
-- README 只保留 API 总览和入口，不重复维护完整接口清单。
+- 根 `README.md` 和 `submission/README.md` 只保留 API 总览和入口，不重复维护完整接口清单。
 
 ## 推荐阅读顺序
 
@@ -71,6 +74,6 @@
 
 ## 说明
 
-- 原 `docs/architecture.md`、`docs/state-machine.md`、`docs/api-docs.md`、`docs/demo-script.md` 和 `submission/demo-video.md` 目前只保留为仓库占位文件，不再作为文档中心独立入口。
-- 技术说明以 `基础技术文档.docx`、`README.md`、`接口文档.md` 和源码为准。
+- 原 `docs/architecture.md`、`docs/state-machine.md`、`docs/api-docs.md`、`docs/demo-script.md` 已删除，不再保留占位文件；对应内容分别由 `基础技术文档.docx`、源码、`接口文档.md` 和 `submission/演示说明.md` 覆盖。
+- 技术说明以 `基础技术文档.docx`、`关键技术点.md`、`submission/README.md`、`接口文档.md` 和源码为准。
 - 生产部署以 `docs/deployment-labelhub.md`、`infra/docker-compose.yml`、`infra/env.example` 和 `infra/nginx.conf` 为准；当前推荐部署地址为 `https://www.scu-gpt.top/labelhub`。
