@@ -1,0 +1,400 @@
+package com.labelhub.backend.annotation;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.labelhub.backend.annotation.AnnotationRepository.AssignmentItemRecord;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Locale;
+import org.springframework.http.HttpHeaders;
+import org.springframework.security.core.Authentication;
+import org.springframework.stereotype.Service;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
+
+/**
+ * AI 标注助手的 ReAct 链路代理。
+ *
+ * backend 完成权限校验与作业快照组装后，把请求转发给 agent_zfr 的
+ * /api/labeler-assistant/chat；agent 侧按 runTurn → runSteps 的 ReAct
+ * 循环调用模型和工具，并以 SSE 返回答案。
+ *
+ * 旧实现 LabelerAssistantService 保持不变：当代理在向前端输出任何事件
+ * 之前失败且允许回退时，仍由旧链路接管本次请求。
+ */
+@Service
+public class LabelerAssistantAgentService {
+
+  private static final System.Logger LOG =
+      System.getLogger(LabelerAssistantAgentService.class.getName());
+
+  private static final String CHAT_PATH = "/api/labeler-assistant/chat";
+  private static final String INTERNAL_TOKEN_HEADER = "X-LabelHub-Agent-Token";
+  private static final int MAX_ERROR_BODY_LENGTH = 4096;
+
+  private final LabelerAssistantSnapshotService snapshotService;
+  private final LabelerAssistantService legacyService;
+  private final AgentAssistantProperties properties;
+  private final ObjectMapper objectMapper;
+  private final HttpClient httpClient;
+
+  public LabelerAssistantAgentService(
+      LabelerAssistantSnapshotService snapshotService,
+      LabelerAssistantService legacyService,
+      AgentAssistantProperties properties,
+      ObjectMapper objectMapper) {
+    this.snapshotService = snapshotService;
+    this.legacyService = legacyService;
+    this.properties = properties;
+    this.objectMapper = objectMapper;
+    this.httpClient = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofMillis(Math.max(1000, properties.getConnectTimeoutMs())))
+        .build();
+  }
+
+  public StreamingResponseBody stream(
+      Authentication authentication,
+      long assignmentId,
+      AssistantAskRequest request) {
+    // 校验与快照组装发生在返回响应体之前，错误仍走统一的 ApiException 处理。
+    LabelerAssistantContext context = snapshotService.prepare(authentication, assignmentId, request);
+
+    return outputStream -> proxy(outputStream, context, authentication, assignmentId, request);
+  }
+
+  private void proxy(
+      OutputStream outputStream,
+      LabelerAssistantContext context,
+      Authentication authentication,
+      long assignmentId,
+      AssistantAskRequest request) {
+    if (properties.getBaseUrl() == null || properties.getBaseUrl().isBlank()) {
+      handleUnavailable(outputStream, context, authentication, assignmentId, request,
+          "agent base url is not configured");
+      return;
+    }
+
+    HttpResponse<InputStream> response;
+
+    try {
+      response = httpClient.send(
+          buildHttpRequest(context),
+          HttpResponse.BodyHandlers.ofInputStream());
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      handleUnavailable(outputStream, context, authentication, assignmentId, request,
+          "agent call interrupted");
+      return;
+    } catch (IOException failure) {
+      handleUnavailable(outputStream, context, authentication, assignmentId, request,
+          "agent call failed: " + failure.getMessage());
+      return;
+    }
+
+    if (response.statusCode() < 200 || response.statusCode() >= 300) {
+      String errorBody = readLimited(response.body());
+      handleUnavailable(outputStream, context, authentication, assignmentId, request,
+          "agent returned " + response.statusCode() + ": " + errorBody);
+      return;
+    }
+
+    relay(outputStream, context, response.body());
+  }
+
+  /** 逐行转发 agent 的 SSE 事件，同时收集答案用于审计。 */
+  private void relay(
+      OutputStream outputStream,
+      LabelerAssistantContext context,
+      InputStream responseBody) {
+    SseRelay relay = new SseRelay(outputStream);
+
+    try (InputStream body = responseBody;
+        BufferedReader reader =
+            new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
+      String line;
+      while ((line = reader.readLine()) != null) {
+        relay.accept(line);
+      }
+      relay.completePending();
+    } catch (IOException failure) {
+      if (isClientDisconnect(failure)) {
+        // 前端提前关闭：只记录取消，不再写任何事件。
+        snapshotService.safeAudit(
+            context, relay.modelName(), relay.answerOrNull(), "cancelled", failure.getMessage());
+        return;
+      }
+      relay.writeError("ASSISTANT_STREAM_FAILED");
+      snapshotService.safeAudit(
+          context, relay.modelName(), relay.answerOrNull(), "failed", failure.getMessage());
+      return;
+    }
+
+    if (relay.errorCode() != null) {
+      snapshotService.safeAudit(
+          context, relay.modelName(), relay.answerOrNull(), "failed", relay.errorCode());
+      return;
+    }
+
+    if (!relay.completed()) {
+      relay.writeError("ASSISTANT_STREAM_INCOMPLETE");
+      snapshotService.safeAudit(
+          context,
+          relay.modelName(),
+          relay.answerOrNull(),
+          "failed",
+          "assistant stream ended unexpectedly");
+      return;
+    }
+
+    snapshotService.safeAudit(
+        context, relay.modelName(), relay.answerOrNull(), "success", null);
+  }
+
+  /**
+   * 代理尚未向前端写出任何事件时的失败处理：
+   * 允许回退则由旧链路接管，否则返回错误事件。
+   */
+  private void handleUnavailable(
+      OutputStream outputStream,
+      LabelerAssistantContext context,
+      Authentication authentication,
+      long assignmentId,
+      AssistantAskRequest request,
+      String reason) {
+    LOG.log(System.Logger.Level.WARNING, "agent assistant unavailable: " + reason);
+
+    if (properties.isFallbackToLegacy()) {
+      LOG.log(System.Logger.Level.INFO, "falling back to legacy labeler assistant");
+      try {
+        // 旧链路会自行校验并写入 labeler_assistant.ask 审计。
+        legacyService.stream(authentication, assignmentId, request).writeTo(outputStream);
+        return;
+      } catch (IOException | RuntimeException fallbackFailure) {
+        LOG.log(System.Logger.Level.WARNING, "legacy assistant fallback failed", fallbackFailure);
+      }
+    }
+
+    snapshotService.safeAudit(context, "", null, "failed", reason);
+    writeErrorEvent(outputStream, "ASSISTANT_UNAVAILABLE");
+  }
+
+  private HttpRequest buildHttpRequest(LabelerAssistantContext context) {
+    HttpRequest.Builder builder = HttpRequest.newBuilder()
+        .uri(URI.create(trimTrailingSlash(properties.getBaseUrl()) + CHAT_PATH))
+        .timeout(Duration.ofMillis(Math.max(1000, properties.getRequestTimeoutMs())))
+        .header(HttpHeaders.CONTENT_TYPE, "application/json")
+        .header(HttpHeaders.ACCEPT, "text/event-stream");
+
+    if (properties.getInternalToken() != null && !properties.getInternalToken().isBlank()) {
+      builder.header(INTERNAL_TOKEN_HEADER, properties.getInternalToken());
+    }
+
+    return builder
+        .POST(HttpRequest.BodyPublishers.ofString(
+            buildRequestBody(context), StandardCharsets.UTF_8))
+        .build();
+  }
+
+  /** 组装 agent_zfr 的请求体：作业快照是模型可见信息的唯一来源。 */
+  private String buildRequestBody(LabelerAssistantContext context) {
+    AssignmentItemRecord assignment = context.assignment();
+
+    ObjectNode root = objectMapper.createObjectNode();
+    root.put("assignmentId", Long.toString(assignment.assignmentId()));
+    root.put("taskId", Long.toString(assignment.taskId()));
+    root.put("taskTitle", blankToDefault(assignment.taskTitle(), "标注任务"));
+    root.put("itemId", Long.toString(assignment.itemId()));
+    root.put("mediaType", blankToDefault(assignment.mediaType(), "text"));
+    root.put("status", assignment.assignmentStatus());
+    root.put("editable", context.editable());
+    root.put("labelerId", Long.toString(context.labeler().id()));
+    root.put("question", context.question());
+
+    ArrayNode history = root.putArray("history");
+    for (AssistantMessageRequest item : context.history()) {
+      history.addObject()
+          .put("role", item.role())
+          .put("content", item.content());
+    }
+
+    root.set("rawPayload", context.rawPayload());
+    root.set("fields", context.fields());
+    root.set("draftAnswer", context.draftAnswer());
+    root.set("latestAnswer", context.latestAnswer());
+
+    try {
+      return objectMapper.writeValueAsString(root);
+    } catch (IOException exception) {
+      throw new IllegalStateException("failed to serialize assistant request", exception);
+    }
+  }
+
+  private String readLimited(InputStream body) {
+    try (InputStream stream = body) {
+      byte[] bytes = stream.readNBytes(MAX_ERROR_BODY_LENGTH);
+      return new String(bytes, StandardCharsets.UTF_8);
+    } catch (IOException exception) {
+      return "";
+    }
+  }
+
+  private void writeErrorEvent(OutputStream outputStream, String code) {
+    try {
+      Writer writer = new OutputStreamWriter(outputStream, StandardCharsets.UTF_8);
+      writer.write("event: error\n");
+      writer.write("data: ");
+      writer.write(code);
+      writer.write("\n\n");
+      writer.flush();
+    } catch (IOException ignored) {
+      // 客户端已断开，没有可恢复的动作。
+    }
+  }
+
+  private boolean isClientDisconnect(Throwable exception) {
+    Throwable current = exception;
+    while (current != null) {
+      String message = current.getMessage();
+      if (message != null) {
+        String normalized = message.toLowerCase(Locale.ROOT);
+        if (normalized.contains("broken pipe")
+            || normalized.contains("connection reset")
+            || normalized.contains("clientabortexception")
+            || normalized.contains("abort")) {
+          return true;
+        }
+      }
+      current = current.getCause();
+    }
+    return false;
+  }
+
+  private String trimTrailingSlash(String value) {
+    if (value == null) {
+      return "";
+    }
+    String result = value.trim();
+    while (result.endsWith("/") && result.length() > "https://".length()) {
+      result = result.substring(0, result.length() - 1);
+    }
+    return result;
+  }
+
+  private String blankToDefault(String value, String fallback) {
+    return value == null || value.isBlank() ? fallback : value;
+  }
+
+  /**
+   * 原样转发上游事件行，并按事件类型收集答案、模型名与终态。
+   * 空行表示一个事件结束，此时才 flush，保证前端拿到完整事件。
+   */
+  private static final class SseRelay {
+
+    private final Writer writer;
+    private final StringBuilder answer = new StringBuilder();
+
+    private String modelName = "";
+    private String errorCode;
+    private boolean completed;
+
+    private String eventName;
+    private final StringBuilder data = new StringBuilder();
+
+    private SseRelay(OutputStream outputStream) {
+      this.writer = new OutputStreamWriter(outputStream, StandardCharsets.UTF_8);
+    }
+
+    private void accept(String line) throws IOException {
+      if (line.isEmpty()) {
+        // 空行是 SSE 事件分隔符，必须原样写出，否则前端按 \n\n 切分会拿到零个事件。
+        writer.write("\n");
+        writer.flush();
+        finishEvent();
+        return;
+      }
+
+      writer.write(line);
+      writer.write("\n");
+
+      if (line.startsWith("event:")) {
+        eventName = line.substring("event:".length()).trim();
+      } else if (line.startsWith("data:")) {
+        String value = line.substring("data:".length());
+        if (value.startsWith(" ")) {
+          value = value.substring(1);
+        }
+        if (data.length() > 0) {
+          data.append('\n');
+        }
+        data.append(value);
+      }
+    }
+
+    /** 上游最后一个事件可能没有空行结尾，这里补一次收尾。 */
+    private void completePending() throws IOException {
+      if (eventName != null || data.length() > 0) {
+        writer.write("\n");
+        writer.flush();
+        finishEvent();
+      }
+    }
+
+    private void finishEvent() {
+      String event = eventName == null ? "" : eventName;
+      String value = data.toString();
+
+      if ("delta".equals(event)) {
+        answer.append(value);
+      } else if ("meta".equals(event)) {
+        modelName = value.trim();
+      } else if ("done".equals(event)) {
+        completed = true;
+      } else if ("error".equals(event)) {
+        errorCode = value.isBlank() ? "ASSISTANT_FAILED" : value.trim();
+        completed = true;
+      }
+
+      eventName = null;
+      data.setLength(0);
+    }
+
+    private void writeError(String code) {
+      try {
+        writer.write("event: error\n");
+        writer.write("data: ");
+        writer.write(code);
+        writer.write("\n\n");
+        writer.flush();
+      } catch (IOException ignored) {
+        // 客户端已断开，没有可恢复的动作。
+      }
+    }
+
+    private String modelName() {
+      return modelName;
+    }
+
+    private String errorCode() {
+      return errorCode;
+    }
+
+    private boolean completed() {
+      return completed;
+    }
+
+    private String answerOrNull() {
+      return answer.length() == 0 ? null : answer.toString();
+    }
+  }
+}

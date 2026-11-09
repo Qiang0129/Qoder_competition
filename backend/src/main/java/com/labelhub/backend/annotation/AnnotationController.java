@@ -24,14 +24,20 @@ public class AnnotationController {
 
   private final AnnotationService annotationService;
   private final LabelerAssistantService labelerAssistantService;
+  private final LabelerAssistantAgentService labelerAssistantAgentService;
+  private final AgentAssistantProperties agentAssistantProperties;
   private final LabelerLlmTriggerService labelerLlmTriggerService;
 
   public AnnotationController(
       AnnotationService annotationService,
       LabelerAssistantService labelerAssistantService,
+      LabelerAssistantAgentService labelerAssistantAgentService,
+      AgentAssistantProperties agentAssistantProperties,
       LabelerLlmTriggerService labelerLlmTriggerService) {
     this.annotationService = annotationService;
     this.labelerAssistantService = labelerAssistantService;
+    this.labelerAssistantAgentService = labelerAssistantAgentService;
+    this.agentAssistantProperties = agentAssistantProperties;
     this.labelerLlmTriggerService = labelerLlmTriggerService;
   }
 
@@ -102,9 +108,14 @@ public class AnnotationController {
       Authentication authentication,
       @PathVariable long assignmentId,
       @RequestBody(required = false) AssistantAskRequest request) {
+    // 默认走 agent_zfr 的 ReAct 链路；关闭开关时仍使用旧实现。
+    StreamingResponseBody body = agentAssistantProperties.isEnabled()
+        ? labelerAssistantAgentService.stream(authentication, assignmentId, request)
+        : labelerAssistantService.stream(authentication, assignmentId, request);
+
     return ResponseEntity.ok()
         .contentType(MediaType.TEXT_EVENT_STREAM)
-        .body(labelerAssistantService.stream(authentication, assignmentId, request));
+        .body(body);
   }
 
   @PostMapping("/labeler/assignments/{assignmentId}/llm-trigger")

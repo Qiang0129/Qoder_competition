@@ -59,6 +59,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      agent-zfr:
+        condition: service_started
     ports:
       - "127.0.0.1:${LABELHUB_BACKEND_HOST_PORT:-8080}:8080"
     environment:
@@ -102,9 +104,44 @@ services:
       LABELHUB_EXPORT_STORAGE_DIR: /app/data/exports
       LABELHUB_ATTACHMENTS_STORAGE_DIR: /app/data/attachments
       LABELHUB_PROMPTS_DIR: /app/agent/prompts
+      LABELHUB_AGENT_ASSISTANT_ENABLED: ${LABELHUB_AGENT_ASSISTANT_ENABLED:-true}
+      LABELHUB_AGENT_BASE_URL: http://agent-zfr:8092
+      LABELHUB_AGENT_INTERNAL_TOKEN: ${LABELHUB_AGENT_INTERNAL_TOKEN:?set LABELHUB_AGENT_INTERNAL_TOKEN}
+      LABELHUB_AGENT_FALLBACK_TO_LEGACY: ${LABELHUB_AGENT_FALLBACK_TO_LEGACY:-true}
     volumes:
       - labelhub-backend-exports:/app/data/exports
       - labelhub-backend-attachments:/app/data/attachments
+    networks:
+      - labelhub
+
+  agent-zfr:
+    image: ${LABELHUB_AGENT_ZFR_IMAGE:?set LABELHUB_AGENT_ZFR_IMAGE}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      JAVA_OPTS: ${LABELHUB_AGENT_ZFR_JAVA_OPTS:--Duser.timezone=Asia/Shanghai -XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError}
+      LABELHUB_ZFR_PORT: 8092
+      LABELHUB_ZFR_INTERNAL_TOKEN: ${LABELHUB_AGENT_INTERNAL_TOKEN:?set LABELHUB_AGENT_INTERNAL_TOKEN}
+      LABELHUB_ZFR_PROMPTS_DIR: /app/agent_zfr/prompts
+      LABELHUB_BACKEND_BASE_URL: http://backend:8080
+      LABELHUB_ZFR_BACKEND_USERNAME: ${LABELHUB_SYSTEM_AGENT_USERNAME:-system_agent}
+      LABELHUB_ZFR_BACKEND_PASSWORD: ${LABELHUB_SYSTEM_AGENT_PASSWORD:?set LABELHUB_SYSTEM_AGENT_PASSWORD}
+      LABELHUB_ZFR_BACKEND_ROLE: system_agent
+      LABELHUB_ZFR_SERVICE_LOGIN_TOKEN: ${LABELHUB_AUTH_SERVICE_LOGIN_TOKEN:?set LABELHUB_AUTH_SERVICE_LOGIN_TOKEN}
+      LABELHUB_ZFR_MAX_STEPS: ${LABELHUB_ZFR_MAX_STEPS:-6}
+      LABELHUB_ZFR_REQUEST_TIMEOUT_MS: ${LABELHUB_ZFR_REQUEST_TIMEOUT_MS:-120000}
+      LABELHUB_ZFR_IDLE_TIMEOUT_MS: ${LABELHUB_ZFR_IDLE_TIMEOUT_MS:-60000}
+      LABELHUB_ZFR_MAX_TOKENS_FIELD: ${LABELHUB_ZFR_MAX_TOKENS_FIELD:-}
+      LABELHUB_ZFR_INCLUDE_USAGE: ${LABELHUB_ZFR_INCLUDE_USAGE:-false}
+      LABELHUB_ZFR_SEND_REASONING_EFFORT: ${LABELHUB_ZFR_SEND_REASONING_EFFORT:-false}
+      LABELHUB_ZFR_SEND_TEMPERATURE: ${LABELHUB_ZFR_SEND_TEMPERATURE:-true}
+      LABELHUB_LLM_BASE_URL: ${LABELHUB_LLM_BASE_URL:?set LABELHUB_LLM_BASE_URL}
+      LABELHUB_LLM_API_KEY: ${LABELHUB_LLM_API_KEY:?set LABELHUB_LLM_API_KEY}
+      LABELHUB_LLM_MODEL: ${LABELHUB_LLM_MODEL:?set LABELHUB_LLM_MODEL}
+      LABELHUB_LLM_REASONING_EFFORT: ${LABELHUB_LLM_REASONING_EFFORT:-high}
     networks:
       - labelhub
 

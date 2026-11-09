@@ -71,6 +71,13 @@ labelhub:
       password: ${LABELHUB_SYSTEM_AGENT_PASSWORD:}
   model-config:
     secret: ${LABELHUB_MODEL_CONFIG_SECRET:}
+  agent-assistant:
+    enabled: ${LABELHUB_AGENT_ASSISTANT_ENABLED:true}
+    base-url: ${LABELHUB_AGENT_BASE_URL:http://localhost:8092}
+    internal-token: ${LABELHUB_AGENT_INTERNAL_TOKEN:labelhub-local-agent-token}
+    connect-timeout-ms: ${LABELHUB_AGENT_CONNECT_TIMEOUT_MS:5000}
+    request-timeout-ms: ${LABELHUB_AGENT_REQUEST_TIMEOUT_MS:180000}
+    fallback-to-legacy: ${LABELHUB_AGENT_FALLBACK_TO_LEGACY:true}
   export:
     storage-dir: ${LABELHUB_EXPORT_STORAGE_DIR:data/exports}
   attachments:

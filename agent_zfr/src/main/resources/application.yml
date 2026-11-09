@@ -1,0 +1,34 @@
+server:
+  port: ${LABELHUB_ZFR_PORT:8092}
+
+spring:
+  application:
+    name: labelhub-agent-zfr
+  main:
+    banner-mode: off
+
+labelhub:
+  zfr:
+    prompts-dir: ${LABELHUB_ZFR_PROMPTS_DIR:agent_zfr/prompts}
+    internal-token: ${LABELHUB_ZFR_INTERNAL_TOKEN:labelhub-local-agent-token}
+    max-steps: ${LABELHUB_ZFR_MAX_STEPS:6}
+    temperature: ${LABELHUB_ZFR_TEMPERATURE:0.2}
+    max-output-tokens: ${LABELHUB_ZFR_MAX_OUTPUT_TOKENS:1200}
+    context-window-tokens: ${LABELHUB_ZFR_CONTEXT_WINDOW_TOKENS:32000}
+    request-timeout-ms: ${LABELHUB_ZFR_REQUEST_TIMEOUT_MS:120000}
+    idle-timeout-ms: ${LABELHUB_ZFR_IDLE_TIMEOUT_MS:60000}
+    max-tokens-field: ${LABELHUB_ZFR_MAX_TOKENS_FIELD:}
+    include-usage: ${LABELHUB_ZFR_INCLUDE_USAGE:false}
+    send-reasoning-effort: ${LABELHUB_ZFR_SEND_REASONING_EFFORT:false}
+    send-temperature: ${LABELHUB_ZFR_SEND_TEMPERATURE:true}
+  backend:
+    base-url: ${LABELHUB_BACKEND_BASE_URL:http://localhost:8080}
+    username: ${LABELHUB_ZFR_BACKEND_USERNAME:system_agent}
+    password: ${LABELHUB_ZFR_BACKEND_PASSWORD:agent123}
+    role: ${LABELHUB_ZFR_BACKEND_ROLE:system_agent}
+    service-login-token: ${LABELHUB_ZFR_SERVICE_LOGIN_TOKEN:labelhub-local-service-login-token}
+  llm:
+    base-url: ${LABELHUB_LLM_BASE_URL:https://www.pqapi.store/v1}
+    api-key: ${LABELHUB_LLM_API_KEY:}
+    model: ${LABELHUB_LLM_MODEL:gpt-5.5}
+    reasoning-effort: ${LABELHUB_LLM_REASONING_EFFORT:high}

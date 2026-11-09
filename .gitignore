@@ -18,6 +18,7 @@ backend/data
 output/
 backend/target/
 agent/target/
+agent_zfr/target/
 frontend/.vite/
 labelhub.sql
 

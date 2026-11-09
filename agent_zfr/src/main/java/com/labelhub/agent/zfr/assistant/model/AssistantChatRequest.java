@@ -1,0 +1,31 @@
+package com.labelhub.agent.zfr.assistant.model;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.util.List;
+
+/**
+ * backend 代理转发给本服务的单轮助手请求。
+ *
+ * backend 已经在自己的事务里完成 labeler 身份、任务状态与可编辑性校验，
+ * 这里只使用快照数据，不再回查 backend，也不持有 labeler token。
+ */
+public record AssistantChatRequest(
+    String assignmentId,
+    String taskId,
+    String taskTitle,
+    String itemId,
+    String mediaType,
+    String status,
+    boolean editable,
+    String labelerId,
+    String question,
+    List<HistoryItem> history,
+    JsonNode rawPayload,
+    JsonNode fields,
+    JsonNode draftAnswer,
+    JsonNode latestAnswer
+) {
+
+  /** 前端会话历史中的一条消息。 */
+  public record HistoryItem(String role, String content) {}
+}
