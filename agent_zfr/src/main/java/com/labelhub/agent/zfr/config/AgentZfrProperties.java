@@ -94,6 +94,9 @@ public class AgentZfrProperties {
      */
     private boolean sendTemperature = true;
 
+    /** 会话事件日志的落盘存储，关闭后回到每轮一个内存会话。 */
+    private Session session = new Session();
+
     public String getPromptsDir() {
       return promptsDir;
     }
@@ -188,6 +191,85 @@ public class AgentZfrProperties {
 
     public void setSendTemperature(boolean sendTemperature) {
       this.sendTemperature = sendTemperature;
+    }
+
+    public Session getSession() {
+      return session;
+    }
+
+    public void setSession(Session session) {
+      this.session = session;
+    }
+  }
+
+  /**
+   * 会话持久化配置。
+   *
+   * agent_zfr 自己维护一个连接池，只访问 agent_sessions / agent_session_events 两张表，
+   * 不读取其他业务表；backend 仍然持有唯一的业务写入口。
+   */
+  public static class Session {
+
+    /** 关闭后不创建数据源，会话只保存在内存中。 */
+    private boolean enabled = true;
+
+    private String url = "jdbc:mysql://127.0.0.1:3306/labelhub";
+
+    private String username = "root";
+
+    private String password = "";
+
+    /** 会话写入是低频小事务，连接池不需要大。 */
+    private int maxPoolSize = 4;
+
+    private long connectionTimeoutMs = 3000;
+
+    public boolean isEnabled() {
+      return enabled;
+    }
+
+    public void setEnabled(boolean enabled) {
+      this.enabled = enabled;
+    }
+
+    public String getUrl() {
+      return url;
+    }
+
+    public void setUrl(String url) {
+      this.url = url;
+    }
+
+    public String getUsername() {
+      return username;
+    }
+
+    public void setUsername(String username) {
+      this.username = username;
+    }
+
+    public String getPassword() {
+      return password;
+    }
+
+    public void setPassword(String password) {
+      this.password = password;
+    }
+
+    public int getMaxPoolSize() {
+      return maxPoolSize;
+    }
+
+    public void setMaxPoolSize(int maxPoolSize) {
+      this.maxPoolSize = maxPoolSize;
+    }
+
+    public long getConnectionTimeoutMs() {
+      return connectionTimeoutMs;
+    }
+
+    public void setConnectionTimeoutMs(long connectionTimeoutMs) {
+      this.connectionTimeoutMs = connectionTimeoutMs;
     }
   }
 

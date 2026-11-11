@@ -120,6 +120,8 @@ services:
     depends_on:
       backend:
         condition: service_started
+      mysql:
+        condition: service_healthy
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       JAVA_OPTS: ${LABELHUB_AGENT_ZFR_JAVA_OPTS:--Duser.timezone=Asia/Shanghai -XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError}
@@ -138,6 +140,10 @@ services:
       LABELHUB_ZFR_INCLUDE_USAGE: ${LABELHUB_ZFR_INCLUDE_USAGE:-false}
       LABELHUB_ZFR_SEND_REASONING_EFFORT: ${LABELHUB_ZFR_SEND_REASONING_EFFORT:-false}
       LABELHUB_ZFR_SEND_TEMPERATURE: ${LABELHUB_ZFR_SEND_TEMPERATURE:-true}
+      LABELHUB_ZFR_SESSION_ENABLED: ${LABELHUB_ZFR_SESSION_ENABLED:-true}
+      LABELHUB_ZFR_DB_URL: jdbc:mysql://mysql:3306/labelhub?useUnicode=true&characterEncoding=utf8&connectionCollation=utf8mb4_unicode_ci&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+      LABELHUB_ZFR_DB_USERNAME: ${LABELHUB_DB_USERNAME:-labelhub}
+      LABELHUB_ZFR_DB_PASSWORD: ${LABELHUB_DB_PASSWORD:?set LABELHUB_DB_PASSWORD}
       LABELHUB_LLM_BASE_URL: ${LABELHUB_LLM_BASE_URL:?set LABELHUB_LLM_BASE_URL}
       LABELHUB_LLM_API_KEY: ${LABELHUB_LLM_API_KEY:?set LABELHUB_LLM_API_KEY}
       LABELHUB_LLM_MODEL: ${LABELHUB_LLM_MODEL:?set LABELHUB_LLM_MODEL}

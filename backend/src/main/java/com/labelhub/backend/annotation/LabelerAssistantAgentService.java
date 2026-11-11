@@ -219,6 +219,9 @@ public class LabelerAssistantAgentService {
     root.put("status", assignment.assignmentStatus());
     root.put("editable", context.editable());
     root.put("labelerId", Long.toString(context.labeler().id()));
+    // 会话键由 backend 校验归属后给出：一个标注员一条会话，跨作业共享；
+    // 前端刷新或切换作业后继续使用同一个键即可接上历史，客户端也无法指定他人的会话。
+    root.put("sessionKey", context.sessionKey());
     root.put("question", context.question());
 
     ArrayNode history = root.putArray("history");

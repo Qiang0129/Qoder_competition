@@ -17,13 +17,20 @@ import java.util.Objects;
  * 事件只能追加，模型消息从事件快照中派生。压缩不删除历史事件，只记录
  * 「可见起点」和「工具结果裁剪」，因此审计仍能看到完整过程。
  *
- * 与参考实现相比，这里用于单轮标注助手会话，因此不做落盘存储，也把摘要简化成
- * 确定性文本（不额外调用模型），但保留了同样的边界约束：摘要只能落在步骤结束时，
- * 不会切断助手工具调用与工具结果的配对。
+ * 传入 {@link ISessionLogStore} 时，每条事件都会先写存储再留在内存；
+ * 恢复时从存储读回事件，并还原同样的压缩状态（可见起点、摘要、裁剪后的工具结果）。
+ * 未传存储时保持纯内存行为，供单轮调用与测试使用。
  */
 public final class SessionLog {
 
+  private static final System.Logger LOG = System.getLogger(SessionLog.class.getName());
+
   private final String sessionId;
+
+  private final SessionMetadata metadata;
+
+  /** 为 null 表示纯内存会话。 */
+  private final ISessionLogStore store;
 
   private final List<SessionEvent> events = new ArrayList<>();
 
@@ -36,7 +43,26 @@ public final class SessionLog {
   /** 被裁剪的工具结果内容，key 为事件下标。 */
   private final Map<Integer, String> prunedToolResults = new HashMap<>();
 
+  /** 已成功写入存储的事件数量，即乐观锁版本号。 */
+  private long revision;
+
+  /** 会话状态，随每一轮结束更新。 */
+  private String status = SessionState.STATUS_ACTIVE;
+
+  /** 存储因并发写入拒绝了追加；此后不允许继续驱动本轮。 */
+  private boolean writeConflict;
+
+  /** 存储持续失败；本轮降级为纯内存，不再反复重试。 */
+  private boolean storeFailed;
+
+  /** 存储写入失败时的原因，仅用于日志与错误信息。 */
+  private String storeFailure;
+
   public SessionLog(String sessionId) {
+    this(sessionId, SessionMetadata.of("labeler-assistant"), null);
+  }
+
+  public SessionLog(String sessionId, SessionMetadata metadata, ISessionLogStore store) {
     Objects.requireNonNull(sessionId, "sessionId");
 
     if (sessionId.isBlank()) {
@@ -44,17 +70,93 @@ public final class SessionLog {
     }
 
     this.sessionId = sessionId;
+    this.metadata = Objects.requireNonNull(metadata, "metadata");
+    this.store = store;
+  }
+
+  /**
+   * 从存储恢复会话；会话不存在时返回空日志。
+   *
+   * 恢复只还原事件与压缩状态，不重放模型请求和工具调用。
+   */
+  public static SessionLog open(
+      String sessionId,
+      SessionMetadata metadata,
+      ISessionLogStore store
+  ) {
+    Objects.requireNonNull(store, "store");
+
+    SessionLog log = new SessionLog(sessionId, metadata, store);
+    log.restore(store.load(sessionId));
+    return log;
+  }
+
+  private void restore(SessionSnapshot snapshot) {
+    List<SessionEvent> loaded = snapshot.events();
+
+    for (int index = 0; index < loaded.size(); index++) {
+      SessionEvent event = loaded.get(index);
+
+      if (event.seq() != index) {
+        throw new IllegalStateException(
+            "Session " + sessionId + " has a gap at seq " + index
+                + " (found " + event.seq() + ")");
+      }
+    }
+
+    events.addAll(loaded);
+    revision = loaded.size();
+
+    SessionState state = snapshot.state();
+    visibleFromIndex = Math.min(state.visibleFromSeq(), loaded.size());
+    compactionSummary = state.compactionSummary();
+    prunedToolResults.putAll(state.prunedToolResults());
+    prunedToolResults.keySet().removeIf(seq -> seq < visibleFromIndex || seq >= loaded.size());
+    status = state.status();
   }
 
   public String sessionId() {
     return sessionId;
   }
 
-  /** 追加一条事件，序号由日志统一分配。 */
+  /**
+   * 追加一条事件，序号由日志统一分配。
+   *
+   * 先写存储再留在内存：写入失败时不追加内存事件，避免内存与已提交事件分叉。
+   * 并发冲突会抛出 {@link SessionRevisionConflictException}。
+   */
   public synchronized SessionEvent append(SessionEventData data) {
     Objects.requireNonNull(data, "data");
 
+    if (writeConflict) {
+      throw new SessionRevisionConflictException(sessionId, revision, -1);
+    }
+
     SessionEvent event = new SessionEvent(events.size(), Instant.now(), data);
+
+    // 新一轮开始时状态回到 active，避免压缩时把上一轮的 completed 再写回会话表。
+    if (data instanceof SessionEventData.TurnStart) {
+      status = SessionState.STATUS_ACTIVE;
+    }
+
+    if (store != null && !storeFailed) {
+      try {
+        store.append(sessionId, metadata, revision, List.of(event));
+        revision++;
+      } catch (SessionRevisionConflictException conflict) {
+        writeConflict = true;
+        storeFailure = conflict.getMessage();
+        throw conflict;
+      } catch (RuntimeException failure) {
+        // 存储不可用不阻断本轮：事件仍留在内存，下一次请求会以已提交事件为准。
+        storeFailed = true;
+        storeFailure = failure.getMessage();
+        LOG.log(System.Logger.Level.WARNING,
+            "Session store append failed; this turn continues in memory and history will not be saved: "
+                + SessionStoreFailures.describe(failure));
+      }
+    }
+
     events.add(event);
     return event;
   }
@@ -69,9 +171,21 @@ public final class SessionLog {
     return events.size();
   }
 
-  /** 单轮内存会话没有落盘风险，保留该检查以对齐参考实现的调用顺序。 */
+  /**
+   * 写入失败或发生并发冲突时抛出，供循环在请求模型前检查。
+   *
+   * 存储暂时不可用不阻断本轮；只有并发冲突必须中止，避免两个驱动方各写一半。
+   */
   public synchronized void assertWritable() {
-    // 无持久化，始终可写。
+    if (writeConflict) {
+      throw new IllegalStateException(
+          "Session log is no longer writable: " + storeFailure);
+    }
+  }
+
+  /** 存储写入失败的原因，正常时为 null。 */
+  public synchronized String storeFailure() {
+    return storeFailure;
   }
 
   /** 最近一个步骤结束事件的下标，没有时返回 -1。 */
@@ -117,6 +231,7 @@ public final class SessionLog {
     visibleFromIndex = index + 1;
     compactionSummary = summary;
     prunedToolResults.keySet().removeIf(seq -> seq <= index);
+    persistStateQuietly();
     return true;
   }
 
@@ -137,13 +252,59 @@ public final class SessionLog {
     if (textLength(toolResult.message()) <= replacement.length()) {
       return false;
     }
+    if (prunedToolResults.put(index, replacement) != null) {
+      return false;
+    }
 
-    return prunedToolResults.put(index, replacement) == null;
+    persistStateQuietly();
+    return true;
   }
 
   /** 已被裁剪的工具结果下标快照。 */
   public synchronized List<Integer> prunedToolResultIndexes() {
     return List.copyOf(prunedToolResults.keySet());
+  }
+
+  /**
+   * 提交会话状态：一轮结束后由调用方写入最终状态与错误摘要。
+   *
+   * 内存会话直接忽略；存储失败只记录日志，不影响已经返回给前端的回答。
+   */
+  public synchronized void commitState(
+      String status,
+      String errorCode,
+      String errorMessage
+  ) {
+    Objects.requireNonNull(status, "status");
+
+    this.status = status;
+    persistStateQuietly(errorCode, errorMessage);
+  }
+
+  private void persistStateQuietly() {
+    persistStateQuietly(null, null);
+  }
+
+  private void persistStateQuietly(String errorCode, String errorMessage) {
+    if (store == null || storeFailed) {
+      return;
+    }
+
+    try {
+      store.saveState(sessionId, metadata, new SessionState(
+          status,
+          revision,
+          visibleFromIndex,
+          compactionSummary,
+          prunedToolResults,
+          errorCode,
+          errorMessage
+      ));
+    } catch (RuntimeException failure) {
+      storeFailure = failure.getMessage();
+      LOG.log(System.Logger.Level.WARNING,
+          "Session store state save failed: " + failure.getMessage());
+    }
   }
 
   /**

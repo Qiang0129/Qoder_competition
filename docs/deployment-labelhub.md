@@ -75,6 +75,8 @@ chmod 600 infra/.env
 - `LABELHUB_LLM_BASE_URL` / `LABELHUB_LLM_API_KEY` / `LABELHUB_LLM_MODEL`
 - `VITE_DEMO_VIDEO_URL` 可选；如需在文档中心播放演示视频，填外部可访问的视频 URL。
 
+agent_zfr 的会话库（`agent_sessions` / `agent_session_events`）与 backend 是同一个 `labelhub` 库。容器内由 `docker-compose.yml` 把 `LABELHUB_DB_USERNAME` / `LABELHUB_DB_PASSWORD` 透传给 `LABELHUB_ZFR_DB_*`；本地直跑时 agent_zfr 也会回落到这两个变量，因此只要给 backend 配好数据库密码，agent 不需要重复配置。若只给 backend 配了密码，agent 会用空密码连接，聊天仍然可用但历史不会落盘，启动日志会打印 `assistant session store unavailable` 并给出对应动作。
+
 ## 3. 首次初始化与启动
 
 从 `infra/` 目录执行：

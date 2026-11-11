@@ -23,8 +23,13 @@ import com.labelhub.agent.zfr.runtime.llm.Message;
 import com.labelhub.agent.zfr.runtime.llm.MessageSource;
 import com.labelhub.agent.zfr.runtime.llm.StreamChunk;
 import com.labelhub.agent.zfr.runtime.llm.TextBlock;
+import com.labelhub.agent.zfr.runtime.session.ISessionLogStore;
+import com.labelhub.agent.zfr.runtime.session.InterruptedSessionRecovery;
 import com.labelhub.agent.zfr.runtime.session.SessionEventData;
 import com.labelhub.agent.zfr.runtime.session.SessionLog;
+import com.labelhub.agent.zfr.runtime.session.SessionMetadata;
+import com.labelhub.agent.zfr.runtime.session.SessionState;
+import com.labelhub.agent.zfr.runtime.session.SessionStoreFailures;
 import com.labelhub.agent.zfr.runtime.session.TurnEndReason;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
@@ -35,14 +40,15 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 /**
  * AI 标注助手的 ReAct 版实现。
  *
- * 一轮请求 = 一条新的 SessionLog + 一次 runTurn：
- * 模型通过工具读取作业快照，最终回答以 SSE delta 事件实时返回。
+ * 一轮请求 = 在标注员会话上追加一次 runTurn：会话跨作业共享，每轮先补一条
+ * 当前作业上下文，模型再通过工具读取作业快照，最终回答以 SSE delta 实时返回。
  * 旧实现（backend 的 LabelerAssistantService）保持不变，由 backend 的开关决定走哪条链路。
  */
 @Service
@@ -65,13 +71,17 @@ public class LabelerAssistantReActService {
   private final PromptTemplateLoader promptTemplateLoader;
   private final AssistantAnswerValidator answerValidator;
 
+  /** 未配置会话存储时为 null，此时每轮新建内存日志。 */
+  private final ISessionLogStore sessionLogStore;
+
   public LabelerAssistantReActService(
       ObjectMapper objectMapper,
       AgentZfrProperties properties,
       ChatCompletionsRuntimeFactory runtimeFactory,
       BackendModelConfigClient modelConfigClient,
       PromptTemplateLoader promptTemplateLoader,
-      AssistantAnswerValidator answerValidator
+      AssistantAnswerValidator answerValidator,
+      ObjectProvider<ISessionLogStore> sessionLogStores
   ) {
     this.objectMapper = objectMapper;
     this.properties = properties;
@@ -79,6 +89,7 @@ public class LabelerAssistantReActService {
     this.modelConfigClient = modelConfigClient;
     this.promptTemplateLoader = promptTemplateLoader;
     this.answerValidator = answerValidator;
+    this.sessionLogStore = sessionLogStores.getIfAvailable();
   }
 
   /** 返回写 SSE 的响应体；异常统一转换为 error 事件。 */
@@ -138,15 +149,24 @@ public class LabelerAssistantReActService {
         false
     );
 
-    SessionLog session = new SessionLog(
-        "labeler-assistant-" + snapshot.assignmentId() + "-" + UUID.randomUUID()
-    );
-    session.append(new SessionEventData.SystemMessage(new Message.System(
-        "system-prompt",
-        List.of(new TextBlock(promptTemplateLoader.render(PROMPT_FILE, snapshot))),
-        new MessageSource.SystemPrompt()
-    )));
-    seedHistory(session, history, config.modelName());
+    SessionLog session = openSession(request, snapshot, config.modelName());
+
+    if (session.size() == 0) {
+      session.append(new SessionEventData.SystemMessage(new Message.System(
+          "system-prompt",
+          List.of(new TextBlock(promptTemplateLoader.render(PROMPT_FILE))),
+          new MessageSource.SystemPrompt()
+      )));
+      seedHistory(session, history, config.modelName());
+    } else {
+      // 已落盘会话以事件日志为唯一历史来源：忽略前端重发的 history，
+      // 并先把上次被中断的一轮补记完整，避免半截的工具调用进入下一次请求。
+      InterruptedSessionRecovery.recover(session);
+    }
+
+    // 会话跨作业共享：每轮都追加当前作业上下文，
+    // 否则模型会把历史消息里其他作业的快照当成本次要回答的作业。
+    appendTurnContext(session, snapshot);
 
     IToolRuntimePort tools = AssistantTools.createRuntime(snapshot, objectMapper, answerValidator);
 
@@ -178,7 +198,102 @@ public class LabelerAssistantReActService {
     );
 
     TurnEndReason reason = agent.runTurn(userMessage, cancellation.token(), listener);
+    commitSessionState(session, reason);
     finish(reason, answerLength.get(), sink);
+  }
+
+  /**
+   * 按 backend 校验过的 sessionKey 打开会话。
+   *
+   * 未配置存储、没有 sessionKey 或读取失败时退化为纯内存会话：
+   * 会话持久化是增强能力，不应该成为助手回答的前提。
+   */
+  private SessionLog openSession(
+      AssistantChatRequest request,
+      AssignmentSnapshot snapshot,
+      String modelName
+  ) {
+    String sessionKey = normalizeSessionKey(request.sessionKey());
+    // 会话按标注员归属、跨作业共享，因此不把当前作业写进会话归属：
+    // 作业信息只作为本轮的上下文消息出现。
+    SessionMetadata metadata = new SessionMetadata(
+        "labeler-assistant",
+        null,
+        null,
+        null,
+        parseId(request.labelerId()),
+        modelName,
+        snapshot.taskTitle()
+    );
+
+    if (sessionKey == null) {
+      return new SessionLog("labeler-assistant-" + UUID.randomUUID(), metadata, null);
+    }
+
+    if (sessionLogStore == null) {
+      return new SessionLog(sessionKey, metadata, null);
+    }
+
+    try {
+      return SessionLog.open(sessionKey, metadata, sessionLogStore);
+    } catch (RuntimeException failure) {
+      // 用户看到的是「历史丢了」，这里必须把原因和配置项写出来，否则只能靠猜。
+      LOG.log(System.Logger.Level.WARNING,
+          "session restore failed; this turn continues in memory and history will not be saved. "
+              + "check LABELHUB_ZFR_DB_URL / LABELHUB_ZFR_DB_USERNAME / LABELHUB_ZFR_DB_PASSWORD; cause: "
+              + SessionStoreFailures.describe(failure));
+      return new SessionLog(sessionKey, metadata, null);
+    }
+  }
+
+  /** 把本轮要回答的作业写成一条系统消息，而不改写只追加的系统提示词。 */
+  private void appendTurnContext(SessionLog session, AssignmentSnapshot snapshot) {
+    session.append(new SessionEventData.SystemMessage(new Message.System(
+        "turn-context-" + UUID.randomUUID(),
+        List.of(new TextBlock(promptTemplateLoader.renderTurnContext(snapshot))),
+        new MessageSource.SystemPrompt()
+    )));
+  }
+
+  /** 把本轮结束原因写入会话状态，供列表页与故障排查使用。 */
+  private void commitSessionState(SessionLog session, TurnEndReason reason) {
+    if (reason instanceof TurnEndReason.Completed || reason instanceof TurnEndReason.MaxTokens) {
+      session.commitState(SessionState.STATUS_COMPLETED, null, null);
+    } else if (reason instanceof TurnEndReason.Aborted aborted) {
+      session.commitState(SessionState.STATUS_ABORTED, "ABORTED", aborted.detail());
+    } else if (reason instanceof TurnEndReason.Interrupted interrupted) {
+      session.commitState(SessionState.STATUS_INTERRUPTED, "INTERRUPTED", interrupted.detail());
+    } else if (reason instanceof TurnEndReason.Error error) {
+      session.commitState(SessionState.STATUS_FAILED, error.code(), error.message());
+    }
+  }
+
+  /** 会话键由 backend 生成，这里只做长度约束，避免异常键写坏索引列。 */
+  private String normalizeSessionKey(String value) {
+    if (value == null || value.isBlank()) {
+      return null;
+    }
+
+    String key = value.trim();
+
+    if (key.length() > 128) {
+      throw new IllegalArgumentException("assistant session key is too long");
+    }
+
+    return key;
+  }
+
+  /** 快照里的 ID 都是字符串，解析失败时按未知处理，不阻断本轮。 */
+  private static Long parseId(String value) {
+    if (value == null || value.isBlank()) {
+      return null;
+    }
+
+    try {
+      return Long.parseLong(value.trim());
+    } catch (NumberFormatException ignored) {
+      return null;
+    }
   }
 
   private ReactLoopOptions loopOptions(ModelRuntimeConfig config) {

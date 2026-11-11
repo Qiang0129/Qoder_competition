@@ -21,6 +21,16 @@ labelhub:
     include-usage: ${LABELHUB_ZFR_INCLUDE_USAGE:false}
     send-reasoning-effort: ${LABELHUB_ZFR_SEND_REASONING_EFFORT:false}
     send-temperature: ${LABELHUB_ZFR_SEND_TEMPERATURE:true}
+    # 会话库和 backend 是同一个库：凭据优先取 ZFR 专属变量，未设置时回落到 backend 的
+    # LABELHUB_DB_*。否则只给 backend 配了密码、agent 仍用 root 空密码连接，
+    # 表现为「能聊但换个对话/切个作业历史就没了」。
+    session:
+      enabled: ${LABELHUB_ZFR_SESSION_ENABLED:true}
+      url: ${LABELHUB_ZFR_DB_URL:${LABELHUB_DB_URL:jdbc:mysql://127.0.0.1:3306/labelhub?useUnicode=true&characterEncoding=utf8&connectionCollation=utf8mb4_unicode_ci&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}}
+      username: ${LABELHUB_ZFR_DB_USERNAME:${LABELHUB_DB_USERNAME:root}}
+      password: ${LABELHUB_ZFR_DB_PASSWORD:${LABELHUB_DB_PASSWORD:}}
+      max-pool-size: ${LABELHUB_ZFR_DB_MAX_POOL_SIZE:4}
+      connection-timeout-ms: ${LABELHUB_ZFR_DB_CONNECTION_TIMEOUT_MS:3000}
   backend:
     base-url: ${LABELHUB_BACKEND_BASE_URL:http://localhost:8080}
     username: ${LABELHUB_ZFR_BACKEND_USERNAME:system_agent}

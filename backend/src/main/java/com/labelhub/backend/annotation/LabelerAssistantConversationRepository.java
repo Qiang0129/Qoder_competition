@@ -1,0 +1,231 @@
+package com.labelhub.backend.annotation;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+/**
+ * 标注助手会话的持久化读写。
+ *
+ * 会话以标注员为归属：同一标注员在不同作业上的提问落在同一条会话里，
+ * 因此 assignment_id 等作业列不再写入，作业信息只作为每轮上下文进入模型。
+ * 写入事件的职责在 agent_zfr，这里只读事件并把消息投影成前端视图。
+ */
+@Repository
+public class LabelerAssistantConversationRepository {
+
+  /** 会话来源标识，与 agent_zfr 写入时使用的 agent_code 保持一致。 */
+  static final String AGENT_CODE = "labeler-assistant";
+
+  /** 一次最多返回的历史消息条数，避免超长会话把响应撑大。 */
+  private static final int MAX_MESSAGES = 200;
+
+  /** 会话列表一次最多返回的条数。 */
+  private static final int MAX_CONVERSATIONS = 20;
+
+  private static final String SELECT_COLUMNS = """
+      SELECT id, session_key, title, status, last_message_preview, visible_from_seq,
+             last_event_at, created_at, updated_at
+        FROM agent_sessions
+      """;
+
+  private static final String SELECT_LATEST = SELECT_COLUMNS + """
+       WHERE labeler_id = ?
+         AND agent_code = ?
+       ORDER BY COALESCE(last_event_at, created_at) DESC, id DESC
+       LIMIT 1
+      """;
+
+  private static final String SELECT_BY_KEY = SELECT_COLUMNS + """
+       WHERE session_key = ?
+         AND labeler_id = ?
+         AND agent_code = ?
+      """;
+
+  private static final String INSERT_SESSION = """
+      INSERT INTO agent_sessions
+             (session_key, agent_code, labeler_id, status, revision, turn_count, title)
+      VALUES (?, ?, ?, 'active', 0, 0, ?)
+      """;
+
+  /**
+   * 会话列表：只列已产生消息的会话，空会话不占一行。
+   *
+   * 会话表的 title 列不写入，列表标题取首个提问的前几个字，方便标注员辨认。
+   */
+  private static final String SELECT_RECENT = """
+      SELECT s.session_key, s.title, s.status, s.last_message_preview, s.turn_count,
+             COALESCE(s.last_event_at, s.created_at) AS activity_at,
+             (SELECT JSON_UNQUOTE(JSON_EXTRACT(e.payload_json, '$.message.content[0].text'))
+                FROM agent_session_events e
+               WHERE e.session_id = s.id
+                 AND e.event_type = 'user/message'
+               ORDER BY e.seq
+               LIMIT 1) AS first_user_text
+        FROM agent_sessions s
+       WHERE s.labeler_id = ?
+         AND s.agent_code = ?
+         AND s.revision > 0
+       ORDER BY activity_at DESC, s.id DESC
+       LIMIT ?
+      """;
+
+  /**
+   * 只取用户与助手的消息事件，取最近 MAX_MESSAGES 条后按时间正序返回。
+   *
+   * 被压缩的事件不再进入模型历史，这里同样从 visible_from_seq 开始取，
+   * 避免前端看到模型已经忘掉的旧内容。
+   */
+  private static final String SELECT_MESSAGES = """
+      SELECT event_type, payload_json, created_at
+        FROM (SELECT seq, event_type, payload_json, created_at
+                FROM agent_session_events
+               WHERE session_id = ?
+                 AND event_type IN ('user/message', 'assistant/message')
+                 AND seq >= ?
+               ORDER BY seq DESC
+               LIMIT ?) AS recent
+       ORDER BY seq
+      """;
+
+  private final JdbcTemplate jdbcTemplate;
+  private final ObjectMapper objectMapper;
+
+  public LabelerAssistantConversationRepository(
+      JdbcTemplate jdbcTemplate,
+      ObjectMapper objectMapper) {
+    this.jdbcTemplate = jdbcTemplate;
+    this.objectMapper = objectMapper;
+  }
+
+  Optional<SessionRow> findLatest(long labelerId) {
+    List<SessionRow> rows = jdbcTemplate.query(
+        SELECT_LATEST, this::mapSession, labelerId, AGENT_CODE);
+    return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+  }
+
+  Optional<SessionRow> findByKey(String sessionKey, long labelerId) {
+    List<SessionRow> rows = jdbcTemplate.query(
+        SELECT_BY_KEY, this::mapSession, sessionKey, labelerId, AGENT_CODE);
+    return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+  }
+
+  List<SessionSummaryRow> findRecent(long labelerId) {
+    return jdbcTemplate.query(
+        SELECT_RECENT,
+        (resultSet, rowNum) -> new SessionSummaryRow(
+            resultSet.getString("session_key"),
+            resultSet.getString("title"),
+            resultSet.getString("status"),
+            resultSet.getString("last_message_preview"),
+            resultSet.getInt("turn_count"),
+            toLocalDateTime(resultSet.getTimestamp("activity_at")),
+            resultSet.getString("first_user_text")),
+        labelerId,
+        AGENT_CODE,
+        MAX_CONVERSATIONS);
+  }
+
+  /**
+   * 新建一条空会话。
+   *
+   * revision 保持 0，agent_zfr 首次追加事件时以 0 作为期望版本号，
+   * 与它自己的乐观锁语义一致。
+   */
+  void create(long labelerId, String sessionKey, String title) {
+    jdbcTemplate.update(INSERT_SESSION, sessionKey, AGENT_CODE, labelerId, title);
+  }
+
+  List<ConversationMessage> findMessages(long sessionId, int visibleFromSeq) {
+    return jdbcTemplate.query(
+        SELECT_MESSAGES,
+        (resultSet, rowNum) -> new ConversationMessage(
+            "assistant/message".equals(resultSet.getString("event_type")) ? "assistant" : "user",
+            extractText(resultSet.getString("payload_json")),
+            toLocalDateTime(resultSet.getTimestamp("created_at"))),
+        sessionId,
+        Math.max(visibleFromSeq, 0),
+        MAX_MESSAGES);
+  }
+
+  private SessionRow mapSession(ResultSet resultSet, int rowNum) throws SQLException {
+    return new SessionRow(
+        resultSet.getLong("id"),
+        resultSet.getString("session_key"),
+        resultSet.getString("title"),
+        resultSet.getString("status"),
+        resultSet.getString("last_message_preview"),
+        resultSet.getInt("visible_from_seq"),
+        toLocalDateTime(resultSet.getTimestamp("last_event_at")),
+        toLocalDateTime(resultSet.getTimestamp("created_at")),
+        toLocalDateTime(resultSet.getTimestamp("updated_at")));
+  }
+
+  /**
+   * 事件负载形如 {"message":{"content":[{"type":"text","text":"..."}]}}。
+   *
+   * 只拼接文本块：工具调用与推理内容不属于用户可见消息。
+   */
+  private String extractText(String payload) {
+    if (payload == null || payload.isBlank()) {
+      return "";
+    }
+    try {
+      JsonNode content = objectMapper.readTree(payload).path("message").path("content");
+      StringBuilder text = new StringBuilder();
+      for (JsonNode block : content) {
+        if (!"text".equals(block.path("type").asText())) {
+          continue;
+        }
+        String value = block.path("text").asText("");
+        if (value.isBlank()) {
+          continue;
+        }
+        if (text.length() > 0) {
+          text.append('\n');
+        }
+        text.append(value);
+      }
+      return text.toString();
+    } catch (JsonProcessingException exception) {
+      return "";
+    }
+  }
+
+  private LocalDateTime toLocalDateTime(Timestamp timestamp) {
+    return timestamp == null ? null : timestamp.toLocalDateTime();
+  }
+
+  /** 一条会话行的只读视图。 */
+  record SessionRow(
+      long id,
+      String sessionKey,
+      String title,
+      String status,
+      String lastMessagePreview,
+      int visibleFromSeq,
+      LocalDateTime lastEventAt,
+      LocalDateTime createdAt,
+      LocalDateTime updatedAt) {}
+
+  /** 从事件负载投影出的一条用户可见消息。 */
+  record ConversationMessage(String role, String content, LocalDateTime createdAt) {}
+
+  /** 会话列表中的一行。 */
+  record SessionSummaryRow(
+      String sessionKey,
+      String title,
+      String status,
+      String lastMessagePreview,
+      int turnCount,
+      LocalDateTime activityAt,
+      String firstUserText) {}
+}

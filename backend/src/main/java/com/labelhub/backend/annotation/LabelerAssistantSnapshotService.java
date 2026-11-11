@@ -36,16 +36,19 @@ public class LabelerAssistantSnapshotService {
   private final AnnotationRepository annotationRepository;
   private final AuditLogRepository auditLogRepository;
   private final TaskDeadlineSettlementService deadlineSettlementService;
+  private final LabelerAssistantConversationService conversationService;
   private final ObjectMapper objectMapper;
 
   public LabelerAssistantSnapshotService(
       AnnotationRepository annotationRepository,
       AuditLogRepository auditLogRepository,
       TaskDeadlineSettlementService deadlineSettlementService,
+      LabelerAssistantConversationService conversationService,
       ObjectMapper objectMapper) {
     this.annotationRepository = annotationRepository;
     this.auditLogRepository = auditLogRepository;
     this.deadlineSettlementService = deadlineSettlementService;
+    this.conversationService = conversationService;
     this.objectMapper = objectMapper;
   }
 
@@ -72,11 +75,17 @@ public class LabelerAssistantSnapshotService {
     List<AssistantMessageRequest> history =
         normalizeHistory(request == null ? null : request.history());
 
+    // 会话只按标注员归属：同一个标注员在不同作业上的提问共用一条会话，
+    // 前端切换作业后继续使用同一个 sessionKey。
+    String sessionKey = conversationService.resolveSessionKey(
+        labeler.id(), request == null ? null : request.sessionKey());
+
     return new LabelerAssistantContext(
         labeler,
         assignment,
         question,
         history,
+        sessionKey,
         isEditableAssignment(assignment),
         buildRawPayload(assignment),
         loadFields(assignment),

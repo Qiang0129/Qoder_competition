@@ -323,9 +323,40 @@ export interface AssistantHistoryMessage {
   content: string;
 }
 
+/** 服务端返回的一条历史消息；createdAt 为 ISO-8601 本地时间 */
+export interface AssistantConversationMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt?: string | null;
+}
+
+/** 标注助手会话：按标注员隔离、跨作业共享 */
+export interface AssistantConversation {
+  /** 会话键；切换作业后继续使用同一个值就能接上历史 */
+  sessionKey: string;
+  title?: string | null;
+  status?: string | null;
+  lastMessagePreview?: string | null;
+  updatedAt?: string | null;
+  messages: AssistantConversationMessage[];
+}
+
+/** 历史会话列表项：只够渲染一条列表行，点开时再单独拉消息 */
+export interface AssistantConversationSummary {
+  sessionKey: string;
+  title?: string | null;
+  lastMessagePreview?: string | null;
+  status?: string | null;
+  /** 已完成的问答轮数 */
+  turnCount: number;
+  updatedAt?: string | null;
+}
+
 export interface AssistantAskRequest {
   question: string;
   history?: AssistantHistoryMessage[];
+  /** 目标会话键；省略时后端使用该标注员的当前会话 */
+  sessionKey?: string;
 }
 
 /** 任务市场分页查询参数 */

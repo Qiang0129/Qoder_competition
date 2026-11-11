@@ -211,6 +211,7 @@ body {
     opacity: 0;
     transform: translateY(8px);
   }
+
   to {
     opacity: 1;
     transform: translateY(0);
@@ -573,14 +574,12 @@ html.lh-public-page body {
   font-size: 0.96em;
   white-space: nowrap;
   color: #111827;
-  background: linear-gradient(
-    90deg,
-    currentColor 0%,
-    currentColor 40%,
-    rgba(255, 255, 255, 0.9) 50%,
-    currentColor 60%,
-    currentColor 100%
-  );
+  background: linear-gradient(90deg,
+      currentColor 0%,
+      currentColor 40%,
+      rgba(255, 255, 255, 0.9) 50%,
+      currentColor 60%,
+      currentColor 100%);
   background-size: 200% 100%;
   -webkit-background-clip: text;
   background-clip: text;
@@ -1154,7 +1153,7 @@ html.lh-public-page body {
   letter-spacing: 0;
 }
 
-.landing-about-hero-inner > p {
+.landing-about-hero-inner>p {
   max-width: 860px;
   margin: 18px 0 0;
   color: #536172;
@@ -1181,7 +1180,7 @@ html.lh-public-page body {
   box-shadow: 0 16px 40px rgba(15, 23, 42, 0.06);
 }
 
-.landing-about-summary-grid article > span {
+.landing-about-summary-grid article>span {
   display: block;
   color: var(--lh-primary, #2f7bff);
   font-size: 13px;
@@ -1506,11 +1505,11 @@ html.lh-public-page body {
   line-height: 1.82;
 }
 
-.landing-about-markdown > :first-child {
+.landing-about-markdown> :first-child {
   margin-top: 0;
 }
 
-.landing-about-markdown > :last-child {
+.landing-about-markdown> :last-child {
   margin-bottom: 0;
 }
 
@@ -1568,7 +1567,7 @@ html.lh-public-page body {
   padding-left: 2px;
 }
 
-.landing-about-markdown li > p {
+.landing-about-markdown li>p {
   margin: 5px 0;
 }
 
@@ -1581,11 +1580,11 @@ html.lh-public-page body {
   color: #475569;
 }
 
-.landing-about-markdown blockquote > :first-child {
+.landing-about-markdown blockquote> :first-child {
   margin-top: 0;
 }
 
-.landing-about-markdown blockquote > :last-child {
+.landing-about-markdown blockquote> :last-child {
   margin-bottom: 0;
 }
 
@@ -1661,7 +1660,7 @@ html.lh-public-page body {
   white-space: pre;
 }
 
-.landing-about-markdown :not(pre) > code {
+.landing-about-markdown :not(pre)>code {
   padding: 2px 6px;
   border-radius: 6px;
   background: rgba(15, 23, 42, 0.08);
@@ -2223,7 +2222,7 @@ html.lh-public-page body {
   margin: 0 auto 18px !important;
 }
 
-.landing-docx-page-frame > section.landing-docx-rendered {
+.landing-docx-page-frame>section.landing-docx-rendered {
   position: absolute !important;
   top: 0;
   left: 0;
@@ -2246,10 +2245,10 @@ html.lh-public-page body {
   color: #64748b;
 }
 
-.landing-docs-preview-state > .anticon,
+.landing-docs-preview-state>.anticon,
 .landing-docs-preview-state-icon,
-.landing-docs-missing-preview > .anticon,
-.landing-docs-external-preview > .anticon {
+.landing-docs-missing-preview>.anticon,
+.landing-docs-external-preview>.anticon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2262,7 +2261,7 @@ html.lh-public-page body {
   box-shadow: 0 18px 38px rgba(15, 23, 42, 0.08);
 }
 
-.landing-docs-preview-state > span:not(.landing-docs-preview-state-icon),
+.landing-docs-preview-state>span:not(.landing-docs-preview-state-icon),
 .landing-docs-missing-preview span {
   margin-top: 12px;
   font-size: 13px;
@@ -2807,7 +2806,7 @@ html.lh-public-page body {
   display: flex;
   align-items: center;
   justify-content: center;
-} 
+}
 
 .login-side {
   position: absolute;
@@ -2880,7 +2879,7 @@ html.lh-public-page body {
   mix-blend-mode: screen;
 }
 
-.login-card > * {
+.login-card>* {
   position: relative;
   z-index: 1;
 }
@@ -3247,14 +3246,14 @@ html.lh-public-page body {
   gap: 16px;
 }
 
-.app-shell > .ant-layout {
+.app-shell>.ant-layout {
   background: transparent;
   gap: 16px;
 }
 
 /* 内层 Layout(Header + Content):简单 flex 容器,
    只负责 Header 与 Content 之间的 16px gap,不做样式装饰 */
-.app-shell > .ant-layout > .ant-layout {
+.app-shell>.ant-layout>.ant-layout {
   background: transparent;
   display: flex;
   flex-direction: column;
@@ -3511,6 +3510,7 @@ html.lh-public-page body {
   0% {
     transform: translateX(8px);
   }
+
   100% {
     transform: translateX(0);
   }
@@ -3521,6 +3521,7 @@ html.lh-public-page body {
     opacity: 0;
     transform: translateX(-8px);
   }
+
   100% {
     opacity: 1;
     transform: translateX(0);
@@ -3532,6 +3533,7 @@ html.lh-public-page body {
     opacity: 0;
     transform: translateX(-6px);
   }
+
   100% {
     opacity: 1;
     transform: translateX(0);
@@ -3785,7 +3787,7 @@ html.lh-public-page body {
   background: var(--lh-primary-bg-8);
 }
 
-.app-header-breadcrumb.ant-breadcrumb li:last-child > span {
+.app-header-breadcrumb.ant-breadcrumb li:last-child>span {
   color: #1f2a44;
   font-weight: 600;
 }
@@ -3934,18 +3936,18 @@ html.lh-public-page body {
 }
 
 /* 表头:浅蓝底,呼应登录页背景色调 */
-.app-content .ant-table-thead > tr > th {
+.app-content .ant-table-thead>tr>th {
   background: #f5f8fd !important;
   color: #1f2a44;
   font-weight: 600;
   border-bottom: 1px solid #eef0f5;
 }
 
-.app-content .ant-table-tbody > tr > td {
+.app-content .ant-table-tbody>tr>td {
   border-bottom: 1px solid #f3f5f8;
 }
 
-.app-content .ant-table-tbody > tr:hover > td {
+.app-content .ant-table-tbody>tr:hover>td {
   background: #f8faff !important;
 }
 
@@ -3976,7 +3978,7 @@ html.lh-public-page body {
   flex: 1 1 auto;
 }
 
-.model-settings-title > .ant-space {
+.model-settings-title>.ant-space {
   min-width: 0;
 }
 
@@ -4855,7 +4857,7 @@ html.lh-public-page body {
     display: flex;
   }
 
-  .owner-review-audit-measure--height-synced > .owner-review-audit-card.ant-card {
+  .owner-review-audit-measure--height-synced>.owner-review-audit-card.ant-card {
     height: 100%;
     width: 100%;
   }
@@ -5009,7 +5011,7 @@ html.lh-public-page body {
   overflow: hidden;
 }
 
-.owner-task-quota-bar > span {
+.owner-task-quota-bar>span {
   display: block;
   height: 100%;
   border-radius: 999px;
@@ -5264,7 +5266,7 @@ html.lh-public-page body {
   align-items: stretch;
 }
 
-.dataset-row-equal > [class*="ant-col"] {
+.dataset-row-equal>[class*="ant-col"] {
   display: flex;
   flex-direction: column;
 }
@@ -5325,7 +5327,7 @@ html.lh-public-page body {
   cursor: default;
 }
 
-.dataset-fields-title > span:first-child {
+.dataset-fields-title>span:first-child {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -5361,7 +5363,7 @@ html.lh-public-page body {
   flex-shrink: 0;
 }
 
-.dataset-fields-list li > span:not(.ant-tag) {
+.dataset-fields-list li>span:not(.ant-tag) {
   flex: 1 1 auto;
   color: #64748b;
 }
@@ -5658,7 +5660,7 @@ html.lh-public-page body {
 }
 
 :root[data-color-mode='dark'] .dataset-item-detail-drawer .dataset-pref-block-head,
-:root[data-color-mode='dark'] .dataset-item-detail-drawer .dataset-pref-block-head > span,
+:root[data-color-mode='dark'] .dataset-item-detail-drawer .dataset-pref-block-head>span,
 :root[data-color-mode='dark'] .dataset-item-detail-drawer .dataset-pref-block-body {
   color: #e5e7eb;
 }
@@ -5895,7 +5897,7 @@ html.lh-public-page body {
   overflow: hidden;
 }
 
-.market-quota-bar > span {
+.market-quota-bar>span {
   display: block;
   height: 100%;
   border-radius: 999px;
@@ -6585,8 +6587,8 @@ html.lh-public-page body {
   border-color: rgba(14, 165, 233, 0.18);
 }
 
-.field-card.is-layout > .field-card-head,
-.field-card.is-layout > .field-card-meta {
+.field-card.is-layout>.field-card-head,
+.field-card.is-layout>.field-card-meta {
   position: relative;
   z-index: 1;
 }
@@ -6670,7 +6672,7 @@ html.lh-public-page body {
   min-width: 0;
 }
 
-.field-card-inner-tab-label > span:last-child {
+.field-card-inner-tab-label>span:last-child {
   flex: 0 0 auto;
   min-width: 18px;
   height: 18px;
@@ -6775,7 +6777,7 @@ html.lh-public-page body {
 }
 
 .property-panel .ant-space-vertical,
-.property-panel .ant-space-vertical > .ant-space-item {
+.property-panel .ant-space-vertical>.ant-space-item {
   width: 100%;
   min-width: 0;
 }
@@ -6817,12 +6819,12 @@ html.lh-public-page body {
   min-width: 0;
 }
 
-.property-panel .property-field-control > .ant-input,
-.property-panel .property-field-control > .ant-input-number,
-.property-panel .property-field-control > .ant-input-affix-wrapper,
-.property-panel .property-field-control > .ant-select,
-.property-panel .property-field-control > .ant-picker,
-.property-panel .property-field-control > textarea {
+.property-panel .property-field-control>.ant-input,
+.property-panel .property-field-control>.ant-input-number,
+.property-panel .property-field-control>.ant-input-affix-wrapper,
+.property-panel .property-field-control>.ant-select,
+.property-panel .property-field-control>.ant-picker,
+.property-panel .property-field-control>textarea {
   width: 100%;
 }
 
@@ -7014,9 +7016,11 @@ html.lh-public-page body {
   .designer-meta-panel {
     grid-template-columns: 1fr;
   }
+
   .designer-grid {
     grid-template-columns: 1fr;
   }
+
   .designer-left,
   .designer-right {
     position: static;
@@ -7053,17 +7057,17 @@ html.lh-public-page body {
   align-items: stretch;
 }
 
-.dashboard-page .ant-row > [class*="ant-col"] {
+.dashboard-page .ant-row>[class*="ant-col"] {
   display: flex;
 }
 
-.dashboard-page .ant-row > [class*="ant-col"] > .ant-card {
+.dashboard-page .ant-row>[class*="ant-col"]>.ant-card {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
 }
 
-.dashboard-page .ant-row > [class*="ant-col"] > .ant-card > .ant-card-body {
+.dashboard-page .ant-row>[class*="ant-col"]>.ant-card>.ant-card-body {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
@@ -7074,7 +7078,7 @@ html.lh-public-page body {
   align-items: stretch;
 }
 
-.dashboard-kpi-row > [class*="ant-col"] {
+.dashboard-kpi-row>[class*="ant-col"] {
   display: flex;
 }
 
@@ -7496,7 +7500,7 @@ html.lh-public-page body {
   border-block-end: none;
 }
 
-.returned-item-list .returned-list-item + .returned-list-item {
+.returned-item-list .returned-list-item+.returned-list-item {
   margin-top: 14px;
 }
 
@@ -8242,7 +8246,7 @@ html.lh-public-page body {
   overflow: hidden;
 }
 
-.dispute-bar > span {
+.dispute-bar>span {
   display: block;
   height: 100%;
   border-radius: 999px;
@@ -8392,18 +8396,18 @@ html.lh-public-page body {
   align-items: stretch;
 }
 
-.labeler-overview .ant-row > [class*="ant-col"] {
+.labeler-overview .ant-row>[class*="ant-col"] {
   display: flex;
   flex-direction: column;
 }
 
-.labeler-overview .ant-row > [class*="ant-col"] > .ant-card {
+.labeler-overview .ant-row>[class*="ant-col"]>.ant-card {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
 }
 
-.labeler-overview .ant-row > [class*="ant-col"] > .ant-card > .ant-card-body {
+.labeler-overview .ant-row>[class*="ant-col"]>.ant-card>.ant-card-body {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
@@ -8481,18 +8485,18 @@ html.lh-public-page body {
   align-items: stretch;
 }
 
-.reviewer-overview .ant-row > [class*="ant-col"] {
+.reviewer-overview .ant-row>[class*="ant-col"] {
   display: flex;
   flex-direction: column;
 }
 
-.reviewer-overview .ant-row > [class*="ant-col"] > .ant-card {
+.reviewer-overview .ant-row>[class*="ant-col"]>.ant-card {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
 }
 
-.reviewer-overview .ant-row > [class*="ant-col"] > .ant-card > .ant-card-body {
+.reviewer-overview .ant-row>[class*="ant-col"]>.ant-card>.ant-card-body {
   flex: 1 1 auto;
 }
 
@@ -8586,7 +8590,7 @@ html.lh-public-page body {
   overflow: hidden;
 }
 
-.reviewer-quality-bar > span {
+.reviewer-quality-bar>span {
   display: block;
   height: 100%;
   border-radius: 999px;
@@ -8636,7 +8640,7 @@ html.lh-public-page body {
 }
 
 @media (max-width: 720px) {
-  .reviewer-overview > .ant-card .ant-card-head-wrapper {
+  .reviewer-overview>.ant-card .ant-card-head-wrapper {
     flex-wrap: wrap;
     gap: 10px;
   }
@@ -8671,7 +8675,7 @@ html.lh-public-page body {
   margin-top: 4px;
 }
 
-.reviewer-batch-bar > span {
+.reviewer-batch-bar>span {
   display: block;
   height: 100%;
   border-radius: 999px;
@@ -8788,7 +8792,7 @@ html.lh-public-page body {
 }
 
 /* 争议样本:复用 Reviewer AI 审核工作台骨架,只保留争议专属信息层级 */
-.dispute-wb .ai-wb-list-col > .ai-wb-list-inner {
+.dispute-wb .ai-wb-list-col>.ai-wb-list-inner {
   gap: 10px;
 }
 
@@ -8812,14 +8816,14 @@ html.lh-public-page body {
   box-shadow: none;
 }
 
-.dispute-wb .ai-wb-side-col > .ant-spin-nested-loading {
+.dispute-wb .ai-wb-side-col>.ant-spin-nested-loading {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
 
-.dispute-wb .ai-wb-side-col > .ant-spin-nested-loading > .ant-spin-container {
+.dispute-wb .ai-wb-side-col>.ant-spin-nested-loading>.ant-spin-container {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -8997,18 +9001,18 @@ html.lh-public-page body {
   align-items: stretch;
 }
 
-.answer-page .ant-row > [class*="ant-col"] {
+.answer-page .ant-row>[class*="ant-col"] {
   display: flex;
   flex-direction: column;
 }
 
-.answer-page .ant-row > [class*="ant-col"] > .ant-card {
+.answer-page .ant-row>[class*="ant-col"]>.ant-card {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
 }
 
-.answer-page .ant-row > [class*="ant-col"] > .ant-card > .ant-card-body {
+.answer-page .ant-row>[class*="ant-col"]>.ant-card>.ant-card-body {
   flex: 1 1 auto;
 }
 
@@ -9027,7 +9031,7 @@ html.lh-public-page body {
 
 /* 顶栏左右两组(面包屑 / 操作按钮)保持自身宽度,
    中间进度条由 space-between 自动居中,左右间距相等 */
-.answer-topbar > .ant-space {
+.answer-topbar>.ant-space {
   flex: 0 0 auto;
 }
 
@@ -9061,7 +9065,7 @@ html.lh-public-page body {
   flex-direction: column;
 }
 
-.answer-form-card.ant-card > .ant-card-body {
+.answer-form-card.ant-card>.ant-card-body {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
@@ -9289,12 +9293,12 @@ html.lh-public-page body {
   overflow: hidden;
 }
 
-.answer-split-pane:first-child .answer-raw-card.ant-card > .ant-card-body {
+.answer-split-pane:first-child .answer-raw-card.ant-card>.ant-card-body {
   flex: 1 1 auto;
   overflow-y: auto;
 }
 
-.answer-split-pane > .ant-card {
+.answer-split-pane>.ant-card {
   flex: 1 1 auto;
   width: 100%;
 }
@@ -9454,7 +9458,7 @@ html.lh-public-page body {
   gap: 12px;
 }
 
-.answer-raw-cols > .answer-raw-field {
+.answer-raw-cols>.answer-raw-field {
   min-width: 0;
 }
 
@@ -9535,7 +9539,7 @@ html.lh-public-page body {
   overflow: hidden;
 }
 
-.answer-insights-card.ant-card > .ant-card-body {
+.answer-insights-card.ant-card>.ant-card-body {
   padding: 18px 20px;
 }
 
@@ -9824,7 +9828,7 @@ html.lh-public-page body {
 }
 
 @media (max-width: 640px) {
-  .answer-insights-card.ant-card > .ant-card-body {
+  .answer-insights-card.ant-card>.ant-card-body {
     padding: 16px;
   }
 
@@ -10156,14 +10160,12 @@ html.lh-public-page body {
 }
 
 .style-version-preview--gradient::before {
-  background: linear-gradient(
-    90deg,
-    var(--lh-primary) 0%,
-    var(--lh-primary-light) 30%,
-    #ffffff 55%,
-    var(--lh-primary-light) 80%,
-    var(--lh-primary) 100%
-  );
+  background: linear-gradient(90deg,
+      var(--lh-primary) 0%,
+      var(--lh-primary-light) 30%,
+      #ffffff 55%,
+      var(--lh-primary-light) 80%,
+      var(--lh-primary) 100%);
 }
 
 .style-version-preview-header {
@@ -10184,9 +10186,11 @@ html.lh-public-page body {
 .style-version-preview-dot:nth-child(1) {
   background: #fb7185;
 }
+
 .style-version-preview-dot:nth-child(2) {
   background: #fbbf24;
 }
+
 .style-version-preview-dot:nth-child(3) {
   background: #4ade80;
 }
@@ -10231,30 +10235,24 @@ html.lh-public-page body {
 /* 渐变版本:用 浅 -> 主 -> 深 三段渐变,角度水平,差异更明显;
    即使在玫瑰粉这种深浅色差小的预设里也能一眼看出渐变方向 */
 .style-version-preview--gradient .style-version-preview-bar {
-  background: linear-gradient(
-    90deg,
-    var(--lh-primary-light) 0%,
-    var(--lh-primary) 50%,
-    var(--lh-primary-hover) 100%
-  );
+  background: linear-gradient(90deg,
+      var(--lh-primary-light) 0%,
+      var(--lh-primary) 50%,
+      var(--lh-primary-hover) 100%);
 }
 
 .style-version-preview--gradient .style-version-preview-bar.mid {
-  background: linear-gradient(
-    90deg,
-    var(--lh-primary-light) 0%,
-    var(--lh-primary) 100%
-  );
+  background: linear-gradient(90deg,
+      var(--lh-primary-light) 0%,
+      var(--lh-primary) 100%);
   opacity: 0.7;
 }
 
 .style-version-preview--gradient .style-version-preview-button {
-  background: linear-gradient(
-    135deg,
-    var(--lh-primary-light) 0%,
-    var(--lh-primary) 50%,
-    var(--lh-primary-hover) 100%
-  );
+  background: linear-gradient(135deg,
+      var(--lh-primary-light) 0%,
+      var(--lh-primary) 50%,
+      var(--lh-primary-hover) 100%);
   box-shadow: 0 8px 18px var(--lh-primary-bg-35);
 }
 
@@ -10443,21 +10441,18 @@ html.lh-public-page body {
 }
 
 /* 1. antd 主按钮:背景从纯色 -> 渐变 */
-:root[data-style-version='gradient']
-  .ant-btn.ant-btn-primary:not(:disabled):not(.ant-btn-disabled) {
+:root[data-style-version='gradient'] .ant-btn.ant-btn-primary:not(:disabled):not(.ant-btn-disabled) {
   background: var(--lh-primary-gradient-h) !important;
   background-clip: padding-box !important;
   border: none !important;
 }
 
-:root[data-style-version='gradient']
-  .ant-btn.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):hover {
+:root[data-style-version='gradient'] .ant-btn.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):hover {
   background: var(--lh-primary-gradient-h) !important;
   filter: brightness(1.06);
 }
 
-:root[data-style-version='gradient']
-  .ant-btn.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):active {
+:root[data-style-version='gradient'] .ant-btn.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):active {
   filter: brightness(0.95);
 }
 
@@ -10566,7 +10561,7 @@ html.lh-public-page body {
 /* 11. 进度条主体 / 已完成段:确保使用主色渐变(部分原本是纯色) */
 :root[data-style-version='gradient'] .review-bar-seg.is-pass,
 :root[data-style-version='gradient'] .ant-progress-bg,
-:root[data-style-version='gradient'] .dispute-bar > span {
+:root[data-style-version='gradient'] .dispute-bar>span {
   background: var(--lh-primary-gradient-h) !important;
 }
 
@@ -10925,7 +10920,7 @@ html.lh-public-page body {
   background: transparent;
 }
 
-.lh-rich-text-markdown :not(pre) > code {
+.lh-rich-text-markdown :not(pre)>code {
   padding: 1px 5px;
   border-radius: 5px;
   background: rgba(15, 23, 42, 0.08);
@@ -11289,12 +11284,12 @@ html.lh-public-page body {
   background: rgba(250, 246, 236, 0.7);
 }
 
-:root[data-color-mode='paper'] .ant-table-thead > tr > th {
+:root[data-color-mode='paper'] .ant-table-thead>tr>th {
   background: #f3ecd8 !important;
   color: #2a2a2a;
 }
 
-:root[data-color-mode='paper'] .ant-table-tbody > tr:hover > td {
+:root[data-color-mode='paper'] .ant-table-tbody>tr:hover>td {
   background: #f6efde !important;
 }
 
@@ -11390,7 +11385,7 @@ html.lh-public-page body {
   color: #cbd5e1;
 }
 
-:root[data-color-mode='dark'] .app-header-breadcrumb.ant-breadcrumb li:last-child > span {
+:root[data-color-mode='dark'] .app-header-breadcrumb.ant-breadcrumb li:last-child>span {
   color: #ffffff;
 }
 
@@ -11421,19 +11416,19 @@ html.lh-public-page body {
 }
 
 /* 暗色下表格 */
-:root[data-color-mode='dark'] .ant-table-thead > tr > th {
+:root[data-color-mode='dark'] .ant-table-thead>tr>th {
   background: #20242d !important;
   color: #e5e7eb;
   border-bottom-color: #262a33 !important;
 }
 
-:root[data-color-mode='dark'] .ant-table-tbody > tr > td {
+:root[data-color-mode='dark'] .ant-table-tbody>tr>td {
   background: #1a1d24 !important;
   color: #e5e7eb;
   border-bottom-color: #262a33 !important;
 }
 
-:root[data-color-mode='dark'] .ant-table-tbody > tr:hover > td {
+:root[data-color-mode='dark'] .ant-table-tbody>tr:hover>td {
   background: #232730 !important;
 }
 
@@ -11693,7 +11688,7 @@ html.lh-public-page body {
 }
 
 /* 表格 cell 文字、空状态 */
-:root[data-color-mode='dark'] .ant-table-tbody > tr > td {
+:root[data-color-mode='dark'] .ant-table-tbody>tr>td {
   color: #e5e7eb !important;
 }
 
@@ -11859,8 +11854,8 @@ html.lh-public-page body {
 }
 
 /* 数据集 / 任务列表里的浅蓝底 hover 在暗色下用主色低透明度 */
-:root[data-color-mode='dark'] .ant-table-tbody > tr.owner-task-row:hover > td,
-:root[data-color-mode='dark'] .ant-table-tbody > tr:hover > td {
+:root[data-color-mode='dark'] .ant-table-tbody>tr.owner-task-row:hover>td,
+:root[data-color-mode='dark'] .ant-table-tbody>tr:hover>td {
   background: var(--lh-primary-bg-12) !important;
 }
 
@@ -12026,7 +12021,7 @@ html.lh-public-page body {
   color: #cbd5e1;
 }
 
-:root[data-color-mode='dark'] .dataset-fields-list li > span:not(.ant-tag) {
+:root[data-color-mode='dark'] .dataset-fields-list li>span:not(.ant-tag) {
   color: #aeb8ca;
 }
 
@@ -12167,7 +12162,7 @@ html.lh-public-page body {
   color: #cbd5e1;
 }
 
-:root[data-color-mode='dark'] .lh-rich-text-markdown :not(pre) > code {
+:root[data-color-mode='dark'] .lh-rich-text-markdown :not(pre)>code {
   background: #20242d;
   color: #e5e7eb;
 }
@@ -12445,7 +12440,7 @@ html.lh-public-page body {
 
 /* 15. 边框分隔线整体压暗 */
 :root[data-color-mode='dark'] .ant-list-item,
-:root[data-color-mode='dark'] .app-content .ant-table-tbody > tr > td,
+:root[data-color-mode='dark'] .app-content .ant-table-tbody>tr>td,
 :root[data-color-mode='dark'] .ant-card-head,
 :root[data-color-mode='dark'] .ant-modal-header,
 :root[data-color-mode='dark'] .ant-drawer-header,
@@ -12455,7 +12450,7 @@ html.lh-public-page body {
 }
 
 /* 16. 数据集 / 任务管理 / 表格 hover 行去掉浅蓝 */
-:root[data-color-mode='dark'] .ant-table-tbody > tr:hover > td {
+:root[data-color-mode='dark'] .ant-table-tbody>tr:hover>td {
   background: #20242d !important;
 }
 
@@ -12484,7 +12479,7 @@ html.lh-public-page body {
 }
 
 /* 19. Form label */
-:root[data-color-mode='dark'] .ant-form-item-label > label {
+:root[data-color-mode='dark'] .ant-form-item-label>label {
   color: #cbd5e1;
 }
 
@@ -12610,7 +12605,7 @@ html.lh-public-page body {
 :root[data-color-mode='dark'] .ant-list-item,
 :root[data-color-mode='dark'] .ant-descriptions-item-label,
 :root[data-color-mode='dark'] .ant-descriptions-item-content,
-:root[data-color-mode='dark'] .ant-form-item-label > label,
+:root[data-color-mode='dark'] .ant-form-item-label>label,
 :root[data-color-mode='dark'] .ant-statistic-title,
 :root[data-color-mode='dark'] .ant-statistic-content,
 :root[data-color-mode='dark'] .ant-table-cell,
@@ -12621,7 +12616,7 @@ html.lh-public-page body {
 :root[data-color-mode='dark'] .ant-select-selection-item,
 :root[data-color-mode='dark'] .ant-select-selection-placeholder,
 :root[data-color-mode='dark'] .ant-input,
-:root[data-color-mode='dark'] .ant-input-affix-wrapper > input,
+:root[data-color-mode='dark'] .ant-input-affix-wrapper>input,
 :root[data-color-mode='dark'] .ant-picker,
 :root[data-color-mode='dark'] .ant-radio-wrapper,
 :root[data-color-mode='dark'] .ant-checkbox-wrapper {
@@ -12665,19 +12660,19 @@ html.lh-public-page body {
   background: #1a1d24 !important;
 }
 
-:root[data-color-mode='dark'] .ant-table-thead > tr > th,
-:root[data-color-mode='dark'] .ant-table-thead > tr > td {
+:root[data-color-mode='dark'] .ant-table-thead>tr>th,
+:root[data-color-mode='dark'] .ant-table-thead>tr>td {
   background: #20242d !important;
   color: #cbd5e1 !important;
   border-bottom: 1px solid #262a33 !important;
 }
 
-:root[data-color-mode='dark'] .ant-table-tbody > tr > td {
+:root[data-color-mode='dark'] .ant-table-tbody>tr>td {
   background: #1a1d24 !important;
   border-bottom: 1px solid #1f2228 !important;
 }
 
-:root[data-color-mode='dark'] .ant-table-tbody > tr:hover > td {
+:root[data-color-mode='dark'] .ant-table-tbody>tr:hover>td {
   background: #20242d !important;
 }
 
@@ -13030,8 +13025,8 @@ html.lh-public-page body {
 }
 
 /* Designer 顶部表单区(模板名称 / 模板描述 / 数据集选择) */
-:root[data-color-mode='dark'] .designer-shell > .ant-card,
-:root[data-color-mode='dark'] .designer-shell > div > .ant-card {
+:root[data-color-mode='dark'] .designer-shell>.ant-card,
+:root[data-color-mode='dark'] .designer-shell>div>.ant-card {
   background: #1a1d24 !important;
   border-color: #262a33 !important;
 }
@@ -13135,7 +13130,7 @@ html.lh-public-page body {
   color: #9aa6bd;
 }
 
-:root[data-color-mode='dark'] .field-card-inner-tab-label > span:last-child,
+:root[data-color-mode='dark'] .field-card-inner-tab-label>span:last-child,
 :root[data-color-mode='dark'] .layout-tabs-editor-index {
   background: var(--lh-primary-bg-18);
   color: var(--lh-primary-light);
@@ -13363,6 +13358,7 @@ html.lh-public-page body {
     opacity: 0;
     transform: translateY(-1px) scale(0.4);
   }
+
   100% {
     opacity: 1;
     transform: translateY(-1px) scale(1);
@@ -13484,11 +13480,11 @@ html.lh-public-page body {
 
 /* ========== Owner · AI 预审规则页 ========== */
 
-.ai-review-page .row-equal > .ant-col {
+.ai-review-page .row-equal>.ant-col {
   display: flex;
 }
 
-.ai-review-page .row-equal > .ant-col > .ant-card {
+.ai-review-page .row-equal>.ant-col>.ant-card {
   flex: 1 1 auto;
 }
 
@@ -13654,7 +13650,7 @@ html.lh-public-page body {
   overflow: hidden;
 }
 
-.ai-review-score-bar > span {
+.ai-review-score-bar>span {
   display: block;
   height: 100%;
   border-radius: 999px;
@@ -13935,7 +13931,7 @@ html.lh-public-page body {
     row-gap: 14px;
   }
 
-  .model-config-drawer .model-config-form-row > [class*="ant-col"] {
+  .model-config-drawer .model-config-form-row>[class*="ant-col"] {
     padding-left: 0 !important;
     padding-right: 0 !important;
   }
@@ -14167,7 +14163,7 @@ html.lh-public-page body {
   overflow: hidden;
 }
 
-.ai-review-card-progress-bar > span {
+.ai-review-card-progress-bar>span {
   display: block;
   height: 100%;
   border-radius: 999px;
@@ -14231,6 +14227,7 @@ html.lh-public-page body {
     grid-template-columns: 240px minmax(0, 1fr);
     justify-content: stretch;
   }
+
   .ai-wb-side-col {
     display: none;
   }
@@ -14266,7 +14263,7 @@ html.lh-public-page body {
 }
 
 /* 左栏内层填满父容器,纵向 flex,Tab/批量栏固定,列表区伸缩+内部滚动 */
-.ai-wb-list-col > .ai-wb-list-inner {
+.ai-wb-list-col>.ai-wb-list-inner {
   position: absolute;
   inset: 8px 10px 12px 10px;
   display: flex;
@@ -14275,12 +14272,12 @@ html.lh-public-page body {
   min-height: 0;
 }
 
-.ai-wb-list-col > .ai-wb-list-inner > .ai-wb-tabs,
-.ai-wb-list-col > .ai-wb-list-inner > .ai-wb-bulkbar {
+.ai-wb-list-col>.ai-wb-list-inner>.ai-wb-tabs,
+.ai-wb-list-col>.ai-wb-list-inner>.ai-wb-bulkbar {
   flex: 0 0 auto;
 }
 
-.ai-wb-list-col > .ai-wb-list-inner > .ai-wb-list {
+.ai-wb-list-col>.ai-wb-list-inner>.ai-wb-list {
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -14355,9 +14352,11 @@ html.lh-public-page body {
 .ai-wb-tab.is-active.is-pass {
   color: #16a34a;
 }
+
 .ai-wb-tab.is-active.is-human {
   color: #d97706;
 }
+
 .ai-wb-tab.is-active.is-reject {
   color: #dc2626;
 }
@@ -14375,6 +14374,7 @@ html.lh-public-page body {
     0 -1px 2px rgba(22, 163, 74, 0.18) inset,
     0 2px 6px rgba(22, 163, 74, 0.28);
 }
+
 .ai-wb-tab.is-active.is-human .ai-wb-tab-count {
   color: #b45309;
   background: linear-gradient(145deg, #fde6b8 0%, #f7c873 100%);
@@ -14384,6 +14384,7 @@ html.lh-public-page body {
     0 -1px 2px rgba(217, 119, 6, 0.18) inset,
     0 2px 6px rgba(217, 119, 6, 0.28);
 }
+
 .ai-wb-tab.is-active.is-reject .ai-wb-tab-count {
   color: #b91c1c;
   background: linear-gradient(145deg, #fbd2d2 0%, #f5a3a3 100%);
@@ -15325,14 +15326,17 @@ html.lh-public-page body {
   color: #f5f7fb;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
 }
+
 :root[data-color-mode='dark'] .ai-wb-score.is-good .ai-wb-score-num {
   color: #4ade80;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
 }
+
 :root[data-color-mode='dark'] .ai-wb-score.is-mid .ai-wb-score-num {
   color: #fbbf24;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
 }
+
 :root[data-color-mode='dark'] .ai-wb-score.is-low .ai-wb-score-num {
   color: #f87171;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
@@ -16112,13 +16116,13 @@ html.lh-public-page body {
   margin-top: 2px;
 }
 
-.ai-queue-evidence-raw.ant-collapse > .ant-collapse-item > .ant-collapse-header {
+.ai-queue-evidence-raw.ant-collapse>.ant-collapse-item>.ant-collapse-header {
   padding: 4px 0 !important;
   color: #64748b;
   font-size: 12px;
 }
 
-.ai-queue-evidence-raw.ant-collapse > .ant-collapse-item > .ant-collapse-content > .ant-collapse-content-box {
+.ai-queue-evidence-raw.ant-collapse>.ant-collapse-item>.ant-collapse-content>.ant-collapse-content-box {
   padding: 6px 0 0 !important;
 }
 
@@ -16285,7 +16289,7 @@ html.lh-public-page body {
     margin-right: 0 !important;
   }
 
-  .app-shell.is-mobile .ai-pre-review-kpi-row > [class*="ant-col"] {
+  .app-shell.is-mobile .ai-pre-review-kpi-row>[class*="ant-col"] {
     display: block;
     width: auto;
     max-width: none;
@@ -16344,12 +16348,12 @@ html.lh-public-page body {
     width: 100%;
   }
 
-  .app-shell.is-mobile .ai-pre-review-toolbar-inner > .ant-space-item {
+  .app-shell.is-mobile .ai-pre-review-toolbar-inner>.ant-space-item {
     min-width: 0;
     max-width: 100%;
   }
 
-  .app-shell.is-mobile .ai-pre-review-toolbar-inner > .ant-space-item:first-child {
+  .app-shell.is-mobile .ai-pre-review-toolbar-inner>.ant-space-item:first-child {
     grid-column: 1 / -1;
   }
 
@@ -16607,7 +16611,7 @@ html.lh-public-page body {
   color: rgba(255, 255, 255, 0.86);
 }
 
-:root[data-color-mode='dark'] .ai-queue-evidence-raw.ant-collapse > .ant-collapse-item > .ant-collapse-header {
+:root[data-color-mode='dark'] .ai-queue-evidence-raw.ant-collapse>.ant-collapse-item>.ant-collapse-header {
   color: rgba(255, 255, 255, 0.62);
 }
 
@@ -16642,6 +16646,7 @@ html.lh-public-page body {
 }
 
 @media (max-width: 768px) {
+
   :root[data-color-mode='dark'] .app-shell.is-mobile .ai-pre-review-kpi-row .owner-stat-card.ant-card,
   :root[data-color-mode='dark'] .app-shell.is-mobile .ai-queue-item {
     background: #1a1d24;
@@ -16762,7 +16767,7 @@ html.lh-public-page body {
   flex-shrink: 0;
 }
 
-.model-config-list > .ant-space-item {
+.model-config-list>.ant-space-item {
   width: 100%;
 }
 
@@ -16840,7 +16845,7 @@ html.lh-public-page body {
   align-items: stretch;
 }
 
-.ai-overview-metric-row > [class*="ant-col"] {
+.ai-overview-metric-row>[class*="ant-col"] {
   display: flex;
 }
 
@@ -17009,6 +17014,42 @@ html.lh-public-page body {
   line-height: 1.6;
 }
 
+/* 抽屉右上角操作区:历史对话 + 新建对话 并排 */
+.labeler-assistant-header-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* 历史对话下拉里的单行:标题单行省略,元信息弱化 */
+.labeler-assistant-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 260px;
+  padding: 2px 0;
+}
+
+.labeler-assistant-history-title {
+  overflow: hidden;
+  color: #334155;
+  font-size: 13px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.labeler-assistant-history-meta {
+  color: #94a3b8;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.labeler-assistant-history-item.is-active .labeler-assistant-history-title {
+  color: var(--lh-primary);
+  font-weight: 600;
+}
+
 /* 消息列表:占满抽屉中部,自动滚动,留底部间距给输入区遮挡阴影 */
 .labeler-assistant-messages {
   flex: 1 1 0;
@@ -17137,8 +17178,8 @@ html.lh-public-page body {
   color: #0f172a;
 }
 
-.labeler-assistant-md-heading + .labeler-assistant-md-p,
-.labeler-assistant-md-heading + .labeler-assistant-md-list {
+.labeler-assistant-md-heading+.labeler-assistant-md-p,
+.labeler-assistant-md-heading+.labeler-assistant-md-list {
   margin-top: 0;
 }
 
@@ -17184,11 +17225,11 @@ html.lh-public-page body {
   border-left: 2px solid rgba(148, 163, 184, 0.28);
 }
 
-.labeler-assistant-md li > p {
+.labeler-assistant-md li>p {
   margin: 0;
 }
 
-.labeler-assistant-md li > p + p {
+.labeler-assistant-md li>p+p {
   margin-top: 4px;
 }
 
@@ -17210,11 +17251,11 @@ html.lh-public-page body {
   border-radius: 0 8px 8px 0;
 }
 
-.labeler-assistant-md-quote > :first-child {
+.labeler-assistant-md-quote> :first-child {
   margin-top: 0;
 }
 
-.labeler-assistant-md-quote > :last-child {
+.labeler-assistant-md-quote> :last-child {
   margin-bottom: 0;
 }
 
@@ -17293,7 +17334,7 @@ html.lh-public-page body {
   font-size: inherit;
 }
 
-.labeler-assistant-md :not(pre) > code {
+.labeler-assistant-md :not(pre)>code {
   padding: 1px 5px;
   border-radius: 5px;
   background: rgba(15, 23, 42, 0.08);
@@ -17336,10 +17377,14 @@ html.lh-public-page body {
 }
 
 @keyframes labeler-assistant-dot {
-  0%, 70%, 100% {
+
+  0%,
+  70%,
+  100% {
     transform: translateY(0);
     opacity: 0.4;
   }
+
   35% {
     transform: translateY(-4px);
     opacity: 1;
@@ -17385,8 +17430,8 @@ html.lh-public-page body {
 }
 
 /* 隐藏 antd TextArea 自带的字数统计(我们用自定义 hint 替代) */
-.labeler-assistant-textarea + .ant-input-data-count,
-.labeler-assistant-textarea ~ .ant-input-data-count {
+.labeler-assistant-textarea+.ant-input-data-count,
+.labeler-assistant-textarea~.ant-input-data-count {
   display: none !important;
 }
 
@@ -17435,6 +17480,7 @@ html.lh-public-page body {
     from {
       opacity: 0;
     }
+
     to {
       opacity: 1;
     }
@@ -17470,7 +17516,7 @@ html.lh-public-page body {
     transform: none;
   }
 
-  .app-shell.is-mobile > .ant-layout {
+  .app-shell.is-mobile>.ant-layout {
     gap: 0;
     min-width: 0;
     width: 100%;
@@ -17479,7 +17525,7 @@ html.lh-public-page body {
     box-sizing: border-box;
   }
 
-  .app-shell.is-mobile > .ant-layout > .ant-layout {
+  .app-shell.is-mobile>.ant-layout>.ant-layout {
     gap: 0;
     min-width: 0;
     width: 100%;
@@ -17656,7 +17702,7 @@ html.lh-public-page body {
     gap: 8px;
   }
 
-  .app-shell.is-mobile .dashboard-page .page-title-row > .ant-space:first-child,
+  .app-shell.is-mobile .dashboard-page .page-title-row>.ant-space:first-child,
   .app-shell.is-mobile .dashboard-header-actions {
     width: 100%;
   }
@@ -17995,6 +18041,7 @@ html.lh-public-page body {
  * 仍统一在 768px 断点内,桌面端零影响。
  * ============================================================ */
 @media (max-width: 768px) {
+
   /*
    * 抽屉:桌面端用 width=400~560 的右侧抽屉,在手机上会溢出。
    * antd 把宽度写在 .ant-drawer-content-wrapper 的内联 style 上,
@@ -18029,7 +18076,7 @@ html.lh-public-page body {
     gap: 8px;
   }
 
-  .app-shell.is-mobile .ant-list-item .ant-list-item-action > li {
+  .app-shell.is-mobile .ant-list-item .ant-list-item-action>li {
     padding: 0;
   }
 
@@ -18040,11 +18087,11 @@ html.lh-public-page body {
     overflow-x: hidden;
   }
 
-  .app-shell.is-mobile .labeler-drafts-page .page-title-row > .ant-space:first-child {
+  .app-shell.is-mobile .labeler-drafts-page .page-title-row>.ant-space:first-child {
     width: 100%;
   }
 
-  .app-shell.is-mobile .labeler-drafts-page .page-title-row > .ant-btn {
+  .app-shell.is-mobile .labeler-drafts-page .page-title-row>.ant-btn {
     flex: 0 0 auto;
     min-width: 0;
   }
@@ -18055,7 +18102,7 @@ html.lh-public-page body {
     border-radius: 12px;
   }
 
-  .app-shell.is-mobile .labeler-drafts-card.ant-card > .ant-card-body {
+  .app-shell.is-mobile .labeler-drafts-card.ant-card>.ant-card-body {
     padding: 12px;
   }
 
@@ -18279,8 +18326,8 @@ html.lh-public-page body {
     font-size: 13px;
   }
 
-  .app-shell.is-mobile .overview-hero-cta.ant-btn > span:not(.anticon),
-  .app-shell.is-mobile .overview-hero-secondary.ant-btn > span:not(.anticon) {
+  .app-shell.is-mobile .overview-hero-cta.ant-btn>span:not(.anticon),
+  .app-shell.is-mobile .overview-hero-secondary.ant-btn>span:not(.anticon) {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -18348,7 +18395,7 @@ html.lh-public-page body {
     margin-right: 0 !important;
   }
 
-  .app-shell.is-mobile .labeler-overview-kpi-row > [class*="ant-col"] {
+  .app-shell.is-mobile .labeler-overview-kpi-row>[class*="ant-col"] {
     display: block;
     width: auto;
     max-width: none;
@@ -18415,8 +18462,8 @@ html.lh-public-page body {
     row-gap: 12px;
   }
 
-  .app-shell.is-mobile .labeler-overview-main-row > [class*="ant-col"],
-  .app-shell.is-mobile .labeler-overview-lower-row > [class*="ant-col"] {
+  .app-shell.is-mobile .labeler-overview-main-row>[class*="ant-col"],
+  .app-shell.is-mobile .labeler-overview-lower-row>[class*="ant-col"] {
     padding-left: 0 !important;
     padding-right: 0 !important;
   }
@@ -18436,7 +18483,7 @@ html.lh-public-page body {
     margin: 14px 0 0 !important;
   }
 
-  .app-shell.is-mobile .overview-progress-meta > [class*="ant-col"] {
+  .app-shell.is-mobile .overview-progress-meta>[class*="ant-col"] {
     width: auto;
     max-width: none;
     flex: initial;
@@ -18582,7 +18629,7 @@ html.lh-public-page body {
     display: contents;
   }
 
-  .app-shell.is-mobile .overview-batch-card .batch-item-action-row.ant-space > .ant-space-item {
+  .app-shell.is-mobile .overview-batch-card .batch-item-action-row.ant-space>.ant-space-item {
     display: contents;
   }
 
@@ -18765,6 +18812,7 @@ html.lh-public-page body {
  * 桌面优先,移动端保证不溢出、关键信息可读。统一 768px 断点。
  * ============================================================ */
 @media (max-width: 768px) {
+
   /*
    * 通用表格兜底:Owner/Reviewer 端大量表格未单独设 scroll.x。
    * 在移动端让表格在卡片内部横向滚动(而非压扁列或撑破页面):
@@ -18777,7 +18825,7 @@ html.lh-public-page body {
     scrollbar-width: thin;
   }
 
-  .app-shell.is-mobile .ant-table-wrapper .ant-table-content > table {
+  .app-shell.is-mobile .ant-table-wrapper .ant-table-content>table {
     min-width: max-content;
   }
 
@@ -18822,7 +18870,7 @@ html.lh-public-page body {
     margin-right: 0 !important;
   }
 
-  .app-shell.is-mobile .owner-export-page .owner-export-kpi-row > [class*="ant-col"] {
+  .app-shell.is-mobile .owner-export-page .owner-export-kpi-row>[class*="ant-col"] {
     display: block;
     width: auto;
     max-width: none;
@@ -18913,7 +18961,7 @@ html.lh-public-page body {
     margin-right: 0 !important;
   }
 
-  .app-shell.is-mobile .ai-reviewer-overview-page .ai-reviewer-overview-kpi-row > [class*="ant-col"] {
+  .app-shell.is-mobile .ai-reviewer-overview-page .ai-reviewer-overview-kpi-row>[class*="ant-col"] {
     display: block;
     width: auto;
     max-width: none;
@@ -19092,7 +19140,7 @@ html.lh-public-page body {
     margin-right: 0 !important;
   }
 
-  .app-shell.is-mobile .owner-review-page .owner-review-kpi-row > [class*="ant-col"] {
+  .app-shell.is-mobile .owner-review-page .owner-review-kpi-row>[class*="ant-col"] {
     display: block;
     width: auto;
     max-width: none;
@@ -19285,7 +19333,7 @@ html.lh-public-page body {
     min-width: 0;
   }
 
-  .owner-review-task-detail-drawer .owner-review-annotation-mobile-head > .ant-typography {
+  .owner-review-task-detail-drawer .owner-review-annotation-mobile-head>.ant-typography {
     flex: 1 1 auto;
     min-width: 0;
     overflow-wrap: anywhere;
@@ -19366,7 +19414,7 @@ html.lh-public-page body {
   }
 
   :root[data-color-mode='dark'] .owner-review-task-detail-drawer .owner-review-task-detail-title .ant-typography,
-  :root[data-color-mode='dark'] .owner-review-task-detail-drawer .owner-review-annotation-mobile-head > .ant-typography {
+  :root[data-color-mode='dark'] .owner-review-task-detail-drawer .owner-review-annotation-mobile-head>.ant-typography {
     color: #f8fafc;
   }
 
@@ -19426,7 +19474,7 @@ html.lh-public-page body {
     padding: 9px 10px;
   }
 
-  .app-shell.is-mobile .owner-review-page .owner-review-workload-item > .ant-space {
+  .app-shell.is-mobile .owner-review-page .owner-review-workload-item>.ant-space {
     min-width: 0;
     flex: 1 1 auto;
   }
@@ -19472,7 +19520,7 @@ html.lh-public-page body {
     gap: 6px !important;
   }
 
-  .app-shell.is-mobile .owner-review-page .owner-review-audit-card-extra > .ant-space-item:first-child {
+  .app-shell.is-mobile .owner-review-page .owner-review-audit-card-extra>.ant-space-item:first-child {
     min-width: 0;
     flex: 1 1 auto;
   }
@@ -19643,7 +19691,7 @@ html.lh-public-page body {
     margin-right: 0 !important;
   }
 
-  .app-shell.is-mobile .ai-review-page .ai-review-rule-kpi-row > [class*="ant-col"] {
+  .app-shell.is-mobile .ai-review-page .ai-review-rule-kpi-row>[class*="ant-col"] {
     display: block;
     width: auto;
     max-width: none;
@@ -19726,7 +19774,7 @@ html.lh-public-page body {
     margin-right: 0 !important;
   }
 
-  .app-shell.is-mobile .ai-review-page .ai-review-job-kpi-row > [class*="ant-col"] {
+  .app-shell.is-mobile .ai-review-page .ai-review-job-kpi-row>[class*="ant-col"] {
     display: block;
     width: auto;
     max-width: none;
@@ -19789,14 +19837,14 @@ html.lh-public-page body {
     width: 100%;
   }
 
-  .app-shell.is-mobile .ai-review-page .ai-review-jobs-toolbar-inner > .ant-space-item {
+  .app-shell.is-mobile .ai-review-page .ai-review-jobs-toolbar-inner>.ant-space-item {
     min-width: 0;
     max-width: 100%;
   }
 
-  .app-shell.is-mobile .ai-review-page .ai-review-jobs-toolbar-inner > .ant-space-item:first-child,
-  .app-shell.is-mobile .ai-review-page .ai-review-jobs-toolbar-inner > .ant-space-item:has(.ai-review-jobs-delete-selected),
-  .app-shell.is-mobile .ai-review-page .ai-review-jobs-toolbar-inner > .ant-space-item:has(.ai-review-jobs-fallback-tag) {
+  .app-shell.is-mobile .ai-review-page .ai-review-jobs-toolbar-inner>.ant-space-item:first-child,
+  .app-shell.is-mobile .ai-review-page .ai-review-jobs-toolbar-inner>.ant-space-item:has(.ai-review-jobs-delete-selected),
+  .app-shell.is-mobile .ai-review-page .ai-review-jobs-toolbar-inner>.ant-space-item:has(.ai-review-jobs-fallback-tag) {
     grid-column: 1 / -1;
   }
 
@@ -19984,7 +20032,7 @@ html.lh-public-page body {
     line-height: 1.45;
   }
 
-  .app-shell.is-mobile .ai-review-page .ai-review-job-mobile-meta > span {
+  .app-shell.is-mobile .ai-review-page .ai-review-job-mobile-meta>span {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     align-items: baseline;
@@ -20005,7 +20053,7 @@ html.lh-public-page body {
     white-space: nowrap;
   }
 
-  .app-shell.is-mobile .ai-review-page .ai-review-job-mobile-meta > span,
+  .app-shell.is-mobile .ai-review-page .ai-review-job-mobile-meta>span,
   .app-shell.is-mobile .ai-review-page .ai-review-job-mobile-error {
     min-width: 0;
     overflow-wrap: anywhere;
@@ -20328,7 +20376,7 @@ html.lh-public-page body {
     box-sizing: border-box;
   }
 
-  .app-shell.is-mobile .owner-task-page > .ant-space-item,
+  .app-shell.is-mobile .owner-task-page>.ant-space-item,
   .app-shell.is-mobile .owner-task-page .ant-row,
   .app-shell.is-mobile .owner-task-page [class*="ant-col"],
   .app-shell.is-mobile .owner-task-page .ant-card,
@@ -20366,7 +20414,7 @@ html.lh-public-page body {
     margin-right: 0 !important;
   }
 
-  .app-shell.is-mobile .owner-task-page .owner-task-stat-row > [class*="ant-col"] {
+  .app-shell.is-mobile .owner-task-page .owner-task-stat-row>[class*="ant-col"] {
     display: block;
     width: auto;
     max-width: none;
@@ -20757,7 +20805,7 @@ html.lh-public-page body {
     box-sizing: border-box;
   }
 
-  .app-shell.is-mobile .template-page > .ant-space-item,
+  .app-shell.is-mobile .template-page>.ant-space-item,
   .app-shell.is-mobile .template-page .ant-row,
   .app-shell.is-mobile .template-page [class*="ant-col"],
   .app-shell.is-mobile .template-page .ant-card,
@@ -20795,7 +20843,7 @@ html.lh-public-page body {
     margin-right: 0 !important;
   }
 
-  .app-shell.is-mobile .template-page .template-stat-row > [class*="ant-col"] {
+  .app-shell.is-mobile .template-page .template-stat-row>[class*="ant-col"] {
     display: block;
     width: auto;
     max-width: none;
@@ -20862,7 +20910,7 @@ html.lh-public-page body {
     margin-right: 0 !important;
   }
 
-  .app-shell.is-mobile .template-page .template-list-row > [class*="ant-col"] {
+  .app-shell.is-mobile .template-page .template-list-row>[class*="ant-col"] {
     padding-left: 0 !important;
     padding-right: 0 !important;
   }
@@ -21038,9 +21086,9 @@ html.lh-public-page body {
     overflow-x: hidden;
   }
 
-  .app-shell.is-mobile .designer-grid > .designer-left,
-  .app-shell.is-mobile .designer-grid > .designer-center,
-  .app-shell.is-mobile .designer-grid > .designer-right {
+  .app-shell.is-mobile .designer-grid>.designer-left,
+  .app-shell.is-mobile .designer-grid>.designer-center,
+  .app-shell.is-mobile .designer-grid>.designer-right {
     display: none;
     width: 100%;
     max-width: 100%;
@@ -21052,9 +21100,9 @@ html.lh-public-page body {
     box-sizing: border-box;
   }
 
-  .app-shell.is-mobile .designer-grid.designer-mobile-section-materials > .designer-left,
-  .app-shell.is-mobile .designer-grid.designer-mobile-section-canvas > .designer-center,
-  .app-shell.is-mobile .designer-grid.designer-mobile-section-properties > .designer-right {
+  .app-shell.is-mobile .designer-grid.designer-mobile-section-materials>.designer-left,
+  .app-shell.is-mobile .designer-grid.designer-mobile-section-canvas>.designer-center,
+  .app-shell.is-mobile .designer-grid.designer-mobile-section-properties>.designer-right {
     display: block;
   }
 
@@ -21215,7 +21263,7 @@ html.lh-public-page body {
     box-sizing: border-box;
   }
 
-  .app-shell.is-mobile .dataset-page > .ant-space-item,
+  .app-shell.is-mobile .dataset-page>.ant-space-item,
   .app-shell.is-mobile .dataset-page .ant-space,
   .app-shell.is-mobile .dataset-page .ant-space-item,
   .app-shell.is-mobile .dataset-page .ant-row,
@@ -21236,7 +21284,7 @@ html.lh-public-page body {
     box-sizing: border-box;
   }
 
-  .app-shell.is-mobile .dataset-page .page-title-row > .ant-space:first-child {
+  .app-shell.is-mobile .dataset-page .page-title-row>.ant-space:first-child {
     width: 100%;
     min-width: 0;
   }
@@ -21247,12 +21295,12 @@ html.lh-public-page body {
     word-break: break-word;
   }
 
-  .app-shell.is-mobile .dataset-page .page-title-row > .ant-space:last-child {
+  .app-shell.is-mobile .dataset-page .page-title-row>.ant-space:last-child {
     width: 100%;
     min-width: 0;
   }
 
-  .app-shell.is-mobile .dataset-page .page-title-row > .ant-space:last-child .ant-btn {
+  .app-shell.is-mobile .dataset-page .page-title-row>.ant-space:last-child .ant-btn {
     width: 100%;
     max-width: 100%;
   }
@@ -21266,7 +21314,7 @@ html.lh-public-page body {
     margin-right: 0 !important;
   }
 
-  .app-shell.is-mobile .dataset-page .dataset-row-equal > [class*="ant-col"] {
+  .app-shell.is-mobile .dataset-page .dataset-row-equal>[class*="ant-col"] {
     display: block;
     width: 100%;
     max-width: 100%;
@@ -21361,7 +21409,7 @@ html.lh-public-page body {
     word-break: break-word;
   }
 
-  .app-shell.is-mobile .dataset-page .dataset-list-head > .ant-space {
+  .app-shell.is-mobile .dataset-page .dataset-list-head>.ant-space {
     flex: 0 0 auto;
     max-width: 48%;
     flex-wrap: wrap;
@@ -21412,9 +21460,9 @@ html.lh-public-page body {
     max-width: 100%;
   }
 
-  .app-shell.is-mobile .dataset-page .dataset-meta-card.ant-card .ant-card-head-title .ant-space > .ant-space-item,
-  .app-shell.is-mobile .dataset-page .dataset-meta-card.ant-card .ant-card-extra .ant-space > .ant-space-item,
-  .app-shell.is-mobile .dataset-page .dataset-preview-toolbar > .ant-space-item {
+  .app-shell.is-mobile .dataset-page .dataset-meta-card.ant-card .ant-card-head-title .ant-space>.ant-space-item,
+  .app-shell.is-mobile .dataset-page .dataset-meta-card.ant-card .ant-card-extra .ant-space>.ant-space-item,
+  .app-shell.is-mobile .dataset-page .dataset-preview-toolbar>.ant-space-item {
     max-width: 100%;
     min-width: 0;
   }
@@ -21443,7 +21491,7 @@ html.lh-public-page body {
     margin-right: 0 !important;
   }
 
-  .app-shell.is-mobile .dataset-page .dataset-meta-row > [class*="ant-col"] {
+  .app-shell.is-mobile .dataset-page .dataset-meta-row>[class*="ant-col"] {
     flex: initial;
     max-width: none;
     width: auto;
@@ -21523,7 +21571,7 @@ html.lh-public-page body {
     grid-column: 1;
   }
 
-  .app-shell.is-mobile .dataset-page .dataset-fields-list li > span:not(.ant-tag) {
+  .app-shell.is-mobile .dataset-page .dataset-fields-list li>span:not(.ant-tag) {
     grid-column: 1 / -1;
     line-height: 1.6;
     min-width: 0;
@@ -21578,17 +21626,17 @@ html.lh-public-page body {
     min-width: 0;
   }
 
-  .app-shell.is-mobile .dataset-page .dataset-mobile-preview-item-head > .ant-space {
+  .app-shell.is-mobile .dataset-page .dataset-mobile-preview-item-head>.ant-space {
     justify-content: flex-end;
     max-width: 58%;
   }
 
   .app-shell.is-mobile .dataset-page .dataset-mobile-preview-summary,
-  .app-shell.is-mobile .dataset-page .dataset-mobile-preview-grid > div {
+  .app-shell.is-mobile .dataset-page .dataset-mobile-preview-grid>div {
     min-width: 0;
   }
 
-  .app-shell.is-mobile .dataset-page .dataset-mobile-preview-summary > span,
+  .app-shell.is-mobile .dataset-page .dataset-mobile-preview-summary>span,
   .app-shell.is-mobile .dataset-page .dataset-mobile-preview-grid span {
     display: block;
     margin-bottom: 3px;
@@ -21631,7 +21679,7 @@ html.lh-public-page body {
     gap: 8px;
   }
 
-  .app-shell.is-mobile .dataset-page .dataset-mobile-preview-more > span {
+  .app-shell.is-mobile .dataset-page .dataset-mobile-preview-more>span {
     min-width: 0;
     overflow-wrap: anywhere;
   }
@@ -21653,6 +21701,7 @@ html.lh-public-page body {
   }
 
 }
+
 .lh-file-upload {
   display: flex;
   flex-direction: column;
@@ -21897,14 +21946,12 @@ html.lh-public-page body {
 }
 
 :root[data-color-mode='dark'] .style-version-preview--gradient::before {
-  background: linear-gradient(
-    90deg,
-    var(--lh-primary) 0%,
-    var(--lh-primary-light) 32%,
-    rgba(148, 163, 184, 0.22) 56%,
-    var(--lh-primary-bg-40) 78%,
-    var(--lh-primary) 100%
-  );
+  background: linear-gradient(90deg,
+      var(--lh-primary) 0%,
+      var(--lh-primary-light) 32%,
+      rgba(148, 163, 184, 0.22) 56%,
+      var(--lh-primary-bg-40) 78%,
+      var(--lh-primary) 100%);
 }
 
 :root[data-color-mode='dark'] .style-version-preview--default .style-version-preview-body {
@@ -21974,7 +22021,7 @@ html.lh-public-page body {
     inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
-:root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn > span,
+:root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn>span,
 :root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn .anticon {
   color: #ffffff !important;
 }
@@ -21990,9 +22037,9 @@ html.lh-public-page body {
     inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
-:root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn:hover > span,
+:root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn:hover>span,
 :root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn:hover .anticon,
-:root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn:focus-visible > span,
+:root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn:focus-visible>span,
 :root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn:focus-visible .anticon {
   color: #ffffff !important;
 }
@@ -22013,9 +22060,9 @@ html.lh-public-page body {
   box-shadow: none;
 }
 
-:root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn:disabled > span,
+:root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn:disabled>span,
 :root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn:disabled .anticon,
-:root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn:disabled:hover > span,
+:root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn:disabled:hover>span,
 :root[data-color-mode='dark'] .labeler-overview .overview-hero-cta.ant-btn:disabled:hover .anticon {
   color: rgba(255, 255, 255, 0.58) !important;
 }
@@ -22225,17 +22272,17 @@ html.lh-public-page body {
   box-shadow: 0 14px 30px rgba(0, 0, 0, 0.24);
 }
 
-:root[data-color-mode='dark'] .answer-page .answer-section.ant-card > .ant-card-head,
-:root[data-color-mode='dark'] .answer-page .answer-form-card.ant-card > .ant-card-head,
-:root[data-color-mode='dark'] .answer-page .answer-raw-card.ant-card > .ant-card-head,
-:root[data-color-mode='dark'] .answer-page .answer-insights-card.ant-card > .ant-card-head {
+:root[data-color-mode='dark'] .answer-page .answer-section.ant-card>.ant-card-head,
+:root[data-color-mode='dark'] .answer-page .answer-form-card.ant-card>.ant-card-head,
+:root[data-color-mode='dark'] .answer-page .answer-raw-card.ant-card>.ant-card-head,
+:root[data-color-mode='dark'] .answer-page .answer-insights-card.ant-card>.ant-card-head {
   background: #1a1d24;
   border-bottom-color: #2c313b;
 }
 
-:root[data-color-mode='dark'] .answer-page .answer-section.ant-card > .ant-card-head .ant-card-head-title,
-:root[data-color-mode='dark'] .answer-page .answer-form-card.ant-card > .ant-card-head .ant-card-head-title,
-:root[data-color-mode='dark'] .answer-page .answer-raw-card.ant-card > .ant-card-head .ant-card-head-title {
+:root[data-color-mode='dark'] .answer-page .answer-section.ant-card>.ant-card-head .ant-card-head-title,
+:root[data-color-mode='dark'] .answer-page .answer-form-card.ant-card>.ant-card-head .ant-card-head-title,
+:root[data-color-mode='dark'] .answer-page .answer-raw-card.ant-card>.ant-card-head .ant-card-head-title {
   color: #f5f7fb;
 }
 

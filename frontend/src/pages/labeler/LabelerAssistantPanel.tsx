@@ -4,17 +4,24 @@ import { createPortal } from 'react-dom';
 import {
   CloseOutlined,
   CopyOutlined,
-  DeleteOutlined,
+  HistoryOutlined,
+  PlusOutlined,
   SendOutlined,
   ThunderboltFilled,
 } from '@ant-design/icons';
-import { App as AntdApp, Button, Drawer, Input, Tooltip, Typography } from 'antd';
+import { App as AntdApp, Button, Drawer, Dropdown, Input, Spin, Tooltip, Typography } from 'antd';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
+import { getStoredAuthUser } from '../../api/auth';
+import { getApiErrorMessage } from '../../api/client';
 import { labelerApi } from '../../api/labeler';
 import { AiAssistantIcon } from '../../components/icons';
-import type { AssignmentItem } from '../../types/labeler';
+import type {
+  AssignmentItem,
+  AssistantConversation,
+  AssistantConversationSummary,
+} from '../../types/labeler';
 
 /**
  * Labeler 答题页的 LLM 助手面板。
@@ -23,6 +30,8 @@ import type { AssignmentItem } from '../../types/labeler';
  *   - 入口:右下角浮动按钮(只在 item.llmAssistEnabled === true 时渲染);
  *   - 展开:antd Drawer 从右滑入,360px 宽,与系统其它 Drawer(报告问题 / 任务发布)风格一致;
  *   - 数据流:调用后端 LLM 助手接口,后端负责模型配置、上下文裁剪与审计。
+ *   - 会话:历史存在服务端,按标注员隔离、跨作业共享;打开面板即拉取当前会话,
+ *     切换作业不会清空对话,只有点「新建对话」才会换一条新会话。
  *   - 安全边界:助手只能"复制到剪贴板",绝不直接写答案字段,避免污染人类标注。
  *   - 上下文:把 raw_payload 的非媒体字段 + 当前 schema 字段名作为系统提示发给 LLM(后端落地时实现)。
  *
@@ -57,6 +66,32 @@ const ASSISTANT_TRIGGER_DEFAULT_RIGHT_GAP = 32;
 const ASSISTANT_TRIGGER_DEFAULT_BOTTOM_GAP = 36;
 const ASSISTANT_TRIGGER_STORAGE_KEY = 'labelhub:labeler-assistant-trigger-position';
 const ASSISTANT_TRIGGER_DRAG_THRESHOLD = 6;
+/** 记住当前选中的会话键(按用户区分),换作业重新挂载时能接回同一个对话 */
+const ASSISTANT_SESSION_STORAGE_PREFIX = 'labelhub:labeler-assistant-session:';
+
+function selectedSessionStorageKey(): string | null {
+  const user = getStoredAuthUser();
+  return user ? `${ASSISTANT_SESSION_STORAGE_PREFIX}${user.id}` : null;
+}
+
+function readSelectedSessionKey(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const storageKey = selectedSessionStorageKey();
+    return storageKey ? window.localStorage.getItem(storageKey) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSelectedSessionKey(sessionKey: string) {
+  try {
+    const storageKey = selectedSessionStorageKey();
+    if (storageKey) window.localStorage.setItem(storageKey, sessionKey);
+  } catch {
+    /* localStorage 不可用时忽略:只影响下次打开时的默认会话 */
+  }
+}
 
 interface TriggerPosition {
   x: number;
@@ -149,6 +184,15 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
   const [input, setInput] = useState('');
   const [pending, setPending] = useState(false);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
+  /** 当前会话键;为空时后端会使用该标注员的当前会话 */
+  const [sessionKey, setSessionKey] = useState<string | null>(null);
+  /** 首次加载历史期间禁用发送,避免服务端历史覆盖刚发出的消息 */
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [creatingConversation, setCreatingConversation] = useState(false);
+  /** 历史会话列表(下拉展示),打开下拉时才刷新 */
+  const [conversations, setConversations] = useState<AssistantConversationSummary[]>([]);
+  const [conversationListLoading, setConversationListLoading] = useState(false);
+  const [conversationListOpen, setConversationListOpen] = useState(false);
   const [triggerPosition, setTriggerPosition] = useState<TriggerPosition>(() => loadTriggerPosition());
   const [triggerDragging, setTriggerDragging] = useState(false);
   const idSeed = useRef(1);
@@ -182,10 +226,60 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
     });
   }, []);
 
+  /** 用服务端会话覆盖本地消息:打开面板、新建会话时都以服务端为准 */
+  const applyConversation = useCallback(
+    (conversation: AssistantConversation) => {
+      setSessionKey(conversation.sessionKey);
+      writeSelectedSessionKey(conversation.sessionKey);
+      setMessages(
+        conversation.messages.map((msg) => ({
+          id: idSeed.current++,
+          role: msg.role,
+          content: msg.content,
+          createdAt: msg.createdAt ?? new Date().toISOString(),
+        })),
+      );
+      scrollToBottom();
+    },
+    [scrollToBottom],
+  );
+
+  /**
+   * 打开面板即拉取该标注员的会话。
+   *
+   * 依赖为空数组:同一面板在多个作业之间切换时不重新拉取,
+   * 保证「切换作业不切换消息」。优先打开上次选中的会话:
+   * 服务端可能已删除或不属于当前账号,失败时退回当前会话。
+   * 加载失败也不阻断提问:不带 sessionKey 时后端会自动使用当前会话。
+   */
+  useEffect(() => {
+    let cancelled = false;
+    setHistoryLoading(true);
+    const storedKey = readSelectedSessionKey();
+    const request = storedKey
+      ? labelerApi
+        .getAssistantConversationByKey(storedKey)
+        .catch(() => labelerApi.getAssistantConversation())
+      : labelerApi.getAssistantConversation();
+    request
+      .then((conversation) => {
+        if (!cancelled) applyConversation(conversation);
+      })
+      .catch((error) => {
+        if (!cancelled) console.warn('labeler assistant history load failed', error);
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyConversation]);
+
   const send = useCallback(
     async (raw?: string) => {
       const text = (raw ?? input).trim();
-      if (!text || pending) return;
+      if (!text || pending || historyLoading) return;
       const now = new Date();
       const time = now.toISOString();
       const userMsg: AssistantMessage = {
@@ -212,7 +306,7 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
       try {
         await labelerApi.streamAssistant(
           item.assignmentId,
-          { question: text, history },
+          { question: text, history, sessionKey: sessionKey ?? undefined },
           {
             signal: controller.signal,
             onDelta: (delta) => {
@@ -242,11 +336,11 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
           prev.map((msg) =>
             msg.id === assistantId
               ? {
-                  ...msg,
-                  content: msg.content || fallbackText,
-                  streaming: false,
-                  failed: true,
-                }
+                ...msg,
+                content: msg.content || fallbackText,
+                streaming: false,
+                failed: true,
+              }
               : msg,
           ),
         );
@@ -261,13 +355,143 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
         scrollToBottom();
       }
     },
-    [input, item.assignmentId, message, messages, pending, scrollToBottom],
+    [historyLoading, input, item.assignmentId, message, messages, pending, scrollToBottom, sessionKey],
   );
 
-  const clearAll = useCallback(() => {
-    if (messages.length === 0) return;
-    setMessages([]);
-  }, [messages.length]);
+  /**
+   * 新建对话:在服务端创建一条新会话,旧会话仍然保留。
+   * 不删除旧数据,避免标注员误点后丢失历史。
+   */
+  const startNewConversation = useCallback(async () => {
+    if (pending || creatingConversation) return;
+    setCreatingConversation(true);
+    try {
+      const conversation = await labelerApi.createAssistantConversation();
+      writeSelectedSessionKey(conversation.sessionKey);
+      setSessionKey(conversation.sessionKey);
+      setMessages([]);
+    } catch (error) {
+      message.error(getApiErrorMessage(error, '新建对话失败,请稍后重试。'));
+    } finally {
+      setCreatingConversation(false);
+    }
+  }, [creatingConversation, message, pending]);
+
+  /** 历史对话列表:只在打开下拉时刷新,避免面板每次渲染都打一次接口 */
+  const refreshConversations = useCallback(async () => {
+    setConversationListLoading(true);
+    try {
+      setConversations(await labelerApi.listAssistantConversations());
+    } catch (error) {
+      console.warn('labeler assistant conversation list load failed', error);
+    } finally {
+      setConversationListLoading(false);
+    }
+  }, []);
+
+  const handleConversationListOpenChange = useCallback(
+    (next: boolean) => {
+      setConversationListOpen(next);
+      if (next) void refreshConversations();
+    },
+    [refreshConversations],
+  );
+
+  /** 切到另一条历史会话;同一标注员的不同作业共享同一条会话 */
+  const openConversation = useCallback(
+    async (key: string) => {
+      setConversationListOpen(false);
+      if (pending || historyLoading || key === sessionKey) return;
+      setHistoryLoading(true);
+      try {
+        applyConversation(await labelerApi.getAssistantConversationByKey(key));
+      } catch (error) {
+        message.error(getApiErrorMessage(error, '打开历史对话失败,请稍后重试。'));
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [applyConversation, historyLoading, message, pending, sessionKey],
+  );
+
+  const conversationMenuItems = useMemo(() => {
+    if (conversations.length === 0) {
+      return [
+        {
+          key: '__placeholder__',
+          disabled: true,
+          label: conversationListLoading ? '正在加载历史对话…' : '暂无历史对话',
+        },
+      ];
+    }
+    return conversations.map((conversation) => {
+      const text =
+        conversation.title?.trim() ||
+        conversation.lastMessagePreview?.trim() ||
+        '未命名对话';
+      const active = conversation.sessionKey === sessionKey;
+      return {
+        key: conversation.sessionKey,
+        label: (
+          <div className={`labeler-assistant-history-item${active ? ' is-active' : ''}`}>
+            <span className="labeler-assistant-history-title">{text}</span>
+            <span className="labeler-assistant-history-meta">
+              {active ? '当前 · ' : ''}
+              {formatConversationTime(conversation.updatedAt)} · {conversation.turnCount} 轮
+            </span>
+          </div>
+        ),
+      };
+    });
+  }, [conversationListLoading, conversations, sessionKey]);
+
+  const headerExtra = useMemo(
+    () => (
+      <div className="labeler-assistant-header-extra">
+        <Dropdown
+          open={conversationListOpen}
+          onOpenChange={handleConversationListOpenChange}
+          trigger={['click']}
+          placement="bottomRight"
+          menu={{
+            items: conversationMenuItems,
+            onClick: ({ key }) => {
+              if (key.startsWith('__')) return;
+              void openConversation(key);
+            },
+          }}
+        >
+          <Tooltip title="历史对话">
+            <Button
+              type="text"
+              size="small"
+              icon={<HistoryOutlined />}
+              disabled={pending || creatingConversation}
+            />
+          </Tooltip>
+        </Dropdown>
+        <Tooltip title="新建对话">
+          <Button
+            type="text"
+            size="small"
+            icon={<PlusOutlined />}
+            disabled={pending || creatingConversation || historyLoading}
+            onClick={() => void startNewConversation()}
+          />
+        </Tooltip>
+      </div>
+    ),
+    [
+      conversationListOpen,
+      conversationMenuItems,
+      creatingConversation,
+      handleConversationListOpenChange,
+      historyLoading,
+      openConversation,
+      pending,
+      startNewConversation,
+    ],
+  );
 
   const copyToClipboard = useCallback(
     (text: string) => {
@@ -295,21 +519,6 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
       }
     },
     [message],
-  );
-
-  const headerExtra = useMemo(
-    () => (
-      <Tooltip title={messages.length === 0 ? '暂无对话记录' : '清空对话'}>
-        <Button
-          type="text"
-          size="small"
-          icon={<DeleteOutlined />}
-          disabled={messages.length === 0}
-          onClick={clearAll}
-        />
-      </Tooltip>
-    ),
-    [clearAll, messages.length],
   );
 
   const handleTriggerPointerDown = useCallback(
@@ -417,12 +626,20 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
           <span>
             助手可以解释题目、Schema 字段和判断思路,只给参考,
             <Typography.Text strong>不会直接写入答案</Typography.Text>。
+            对话跟随账号,切换作业不会丢失。
           </span>
         </div>
 
         {/* 消息列表 */}
         <div className="labeler-assistant-messages" ref={listRef}>
-          {messages.length === 0 ? (
+          {historyLoading ? (
+            <div className="labeler-assistant-empty">
+              <p className="labeler-assistant-empty-title">
+                <Spin size="small" style={{ marginRight: 8 }} />
+                正在加载历史对话…
+              </p>
+            </div>
+          ) : messages.length === 0 ? (
             <div className="labeler-assistant-empty">
               <p className="labeler-assistant-empty-title">还没有对话,试试这些问题:</p>
               <div className="labeler-assistant-suggestions">
@@ -498,14 +715,14 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
               }}
               placeholder="输入你的问题…"
               autoSize={{ minRows: 1, maxRows: 4 }}
-              disabled={pending}
+              disabled={pending || historyLoading}
               maxLength={500}
               className="labeler-assistant-textarea"
             />
             <button
               type="button"
               className="labeler-assistant-send-btn"
-              disabled={!input.trim() || pending}
+              disabled={!input.trim() || pending || historyLoading}
               onClick={() => send()}
               aria-label="发送"
             >
@@ -528,6 +745,17 @@ function formatHHmm(iso: string): string {
   const hh = String(date.getHours()).padStart(2, '0');
   const mm = String(date.getMinutes()).padStart(2, '0');
   return `${hh}:${mm}`;
+}
+
+/** 会话列表的时间:当天只显示时分,更早的补上日期,保持列表紧凑 */
+function formatConversationTime(iso?: string | null): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const hhmm = formatHHmm(iso);
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) return hhmm;
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${hhmm}`;
 }
 
 function AssistantMarkdown({ source }: { source: string }) {

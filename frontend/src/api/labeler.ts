@@ -13,6 +13,8 @@ import type {
   Annotation,
   Assignment,
   AssistantAskRequest,
+  AssistantConversation,
+  AssistantConversationSummary,
   AssignmentItem,
   BatchSubmitResponse,
   Draft,
@@ -207,6 +209,33 @@ export const labelerApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+
+  /**
+   * AI 助手会话:读取该标注员的当前会话与历史消息。
+   * 会话按标注员隔离、跨作业共享,切换作业不会换会话。
+   */
+  getAssistantConversation(): Promise<AssistantConversation> {
+    return apiRequest<AssistantConversation>('/labeler/assistant/conversation');
+  },
+
+  /** AI 助手会话:新建一条会话,旧会话仍保留在服务端 */
+  createAssistantConversation(): Promise<AssistantConversation> {
+    return apiRequest<AssistantConversation>('/labeler/assistant/conversation', {
+      method: 'POST',
+    });
+  },
+
+  /** AI 助手会话:该标注员最近的会话列表,用于在多个对话之间切换 */
+  listAssistantConversations(): Promise<AssistantConversationSummary[]> {
+    return apiRequest<AssistantConversationSummary[]>('/labeler/assistant/conversations');
+  },
+
+  /** AI 助手会话:按会话键打开自己的历史会话;键含冒号,用查询参数传递 */
+  getAssistantConversationByKey(sessionKey: string): Promise<AssistantConversation> {
+    return apiRequest<AssistantConversation>(
+      `/labeler/assistant/conversation?sessionKey=${encodeURIComponent(sessionKey)}`,
+    );
   },
 
   /** LLM 标注助手:直接读取 text/event-stream,不做普通 JSON 回退 */

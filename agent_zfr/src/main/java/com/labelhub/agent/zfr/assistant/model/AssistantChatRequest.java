@@ -18,6 +18,8 @@ public record AssistantChatRequest(
     String status,
     boolean editable,
     String labelerId,
+    /** 会话标识，由 backend 按「作业 + 标注员」派生；为空时本次调用不落盘。 */
+    String sessionKey,
     String question,
     List<HistoryItem> history,
     JsonNode rawPayload,
