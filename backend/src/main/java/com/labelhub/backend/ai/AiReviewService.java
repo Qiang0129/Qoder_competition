@@ -41,18 +41,24 @@ public class AiReviewService {
   private static final double DEFAULT_NEED_HUMAN_THRESHOLD = 70.0;
   private static final List<String> DASHBOARD_DECISIONS =
       List.of("PASS", "NEED_HUMAN_REVIEW", "REJECT");
+  /** 重试也不可能成功的错误码，用于老 agent 未上报 retryable 时的兜底判定。 */
+  private static final List<String> NON_RETRYABLE_ERROR_CODES =
+      List.of("AGENT_CONFIG_INVALID", "AGENT_AUTH_FAILED", "AGENT_INPUT_TOO_LARGE");
 
   private final AiReviewRepository aiReviewRepository;
   private final StateMachineService stateMachineService;
   private final ObjectMapper objectMapper;
+  private final AiReviewProperties aiReviewProperties;
 
   public AiReviewService(
       AiReviewRepository aiReviewRepository,
       StateMachineService stateMachineService,
-      ObjectMapper objectMapper) {
+      ObjectMapper objectMapper,
+      AiReviewProperties aiReviewProperties) {
     this.aiReviewRepository = aiReviewRepository;
     this.stateMachineService = stateMachineService;
     this.objectMapper = objectMapper;
+    this.aiReviewProperties = aiReviewProperties;
   }
 
   public PageResponse<AiReviewRuleResponse> listRules(
@@ -234,7 +240,9 @@ public class AiReviewService {
   }
 
   @Transactional
-  public AiReviewJobClaimResponse claimNext(Authentication authentication) {
+  public AiReviewJobClaimResponse claimNext(
+      Authentication authentication,
+      AiReviewJobClaimRequest request) {
     AuthenticatedUser operator = requireAiOperator(authentication);
     AiReviewRepository.AiReviewJobRecord job = aiReviewRepository.findNextPendingJob()
         .orElseThrow(() -> new ApiException(
@@ -242,7 +250,10 @@ public class AiReviewService {
             "AI_REVIEW_JOB_NOT_FOUND",
             "pending ai review job not found"));
     String runToken = UUID.randomUUID().toString();
-    aiReviewRepository.markRunning(job.id(), runToken);
+    // 只有声明支持心跳的持有者才设租约；老 agent 不发 body，租约留空，回收器天然跳过。
+    boolean heartbeatEnabled = request != null && Boolean.TRUE.equals(request.heartbeatEnabled());
+    Integer leaseSeconds = heartbeatEnabled ? aiReviewProperties.getLeaseSeconds() : null;
+    aiReviewRepository.markRunning(job.id(), runToken, leaseSeconds);
     stateMachineService.audit(
         WorkflowEntityType.AI_REVIEW_JOB,
         job.id(),
@@ -253,7 +264,7 @@ public class AiReviewService {
         "running",
         "ai review job claimed",
         Map.of("jobId", job.id(), "status", job.status()),
-        Map.of("jobId", job.id(), "status", "running"),
+        Map.of("jobId", job.id(), "status", "running", "heartbeatEnabled", heartbeatEnabled),
         null);
     AiReviewRepository.AiReviewJobRecord running = lockJob(job.id());
     AiReviewRepository.AiReviewJobPayloadRecord payload = aiReviewRepository.findJobPayload(job.id())
@@ -271,6 +282,22 @@ public class AiReviewService {
         readJson(payload.answerJson()),
         readJson(payload.schemaSnapshotJson()),
         normalizeRuleSnapshot(payload.ruleSnapshotJson()));
+  }
+
+  /** 心跳续租。高频操作，不写审计，只延长 lease_expires_at。 */
+  @Transactional
+  public AiReviewJobResponse heartbeat(
+      Authentication authentication,
+      long jobId,
+      AiReviewHeartbeatRequest request) {
+    requireAiOperator(authentication);
+    AiReviewRepository.AiReviewJobRecord job = lockJob(jobId);
+    if (!"running".equals(job.status())) {
+      throw new ApiException(HttpStatus.CONFLICT, "AI_REVIEW_JOB_NOT_RUNNING", "ai review job is not running");
+    }
+    ensureFreshRunToken(authentication, job, request == null ? null : request.runToken(), "heartbeat");
+    aiReviewRepository.renewLease(job.id(), aiReviewProperties.getLeaseSeconds());
+    return toResponse(lockJob(job.id()));
   }
 
   @Transactional
@@ -302,7 +329,10 @@ public class AiReviewService {
         request == null ? null : request.promptSnapshot(),
         writeNullableJson(request == null ? null : request.responseJson()),
         request == null ? null : request.modelName(),
-        request == null ? null : request.latencyMs());
+        request == null ? null : request.latencyMs(),
+        request == null ? null : request.inputTokens(),
+        request == null ? null : request.outputTokens(),
+        request == null ? null : request.totalTokens());
     aiReviewRepository.markSucceeded(job.id());
     aiReviewRepository.updateAnnotationStatus(job.annotationId(), "reviewing");
     stateMachineService.audit(
@@ -346,6 +376,9 @@ public class AiReviewService {
       ensureFreshRunToken(authentication, job, request == null ? null : request.runToken(), "fail");
     }
     String errorSummary = request == null ? null : request.errorSummary();
+    boolean retryable = request != null && request.retryable() != null
+        ? request.retryable()
+        : inferRetryableFromSummary(errorSummary);
     aiReviewRepository.markFailed(job.id(), errorSummary);
     stateMachineService.audit(
         WorkflowEntityType.AI_REVIEW_JOB,
@@ -357,11 +390,12 @@ public class AiReviewService {
         "failed",
         errorSummary,
         Map.of("jobId", job.id(), "status", job.status()),
-        Map.of("jobId", job.id(), "status", "failed"),
+        Map.of("jobId", job.id(), "status", "failed", "retryable", retryable),
         null);
 
     RetryPolicy policy = parseRetryPolicy(job.ruleSnapshotJson());
-    if (job.retryCount() < policy.maxRetry()) {
+    // 不可重试的失败（配置错误、鉴权失败、输入超限）直接走耗尽路径落人工，重试只会重复失败。
+    if (retryable && job.retryCount() < policy.maxRetry()) {
       AiReviewRepository.AiReviewJobRecord failed = lockJob(job.id());
       aiReviewRepository.retry(job.id(), policy.retryBackoffSec());
       stateMachineService.audit(
@@ -672,6 +706,19 @@ public class AiReviewService {
         snapshot.path("retryBackoffSec").asInt(30));
   }
 
+  /** errorSummary 形如 "错误码: 描述"，取前缀错误码判定；无法识别时保守认为可重试。 */
+  private boolean inferRetryableFromSummary(String errorSummary) {
+    if (errorSummary == null || errorSummary.isBlank()) {
+      return true;
+    }
+    String code = errorSummary.trim();
+    int separator = code.indexOf(':');
+    if (separator > 0) {
+      code = code.substring(0, separator);
+    }
+    return !NON_RETRYABLE_ERROR_CODES.contains(code.trim().toUpperCase(Locale.ROOT));
+  }
+
   private AiReviewRuleResponse toRuleResponse(AiReviewRepository.AiReviewRuleRecord record) {
     return new AiReviewRuleResponse(
         Long.toString(record.id()),
@@ -709,7 +756,11 @@ public class AiReviewService {
         formatDateTime(record.createdAt()),
         formatDateTime(record.availableAt()),
         formatDateTime(record.startedAt()),
-        formatDateTime(record.finishedAt()));
+        formatDateTime(record.finishedAt()),
+        record.reclaimCount(),
+        record.inputTokens(),
+        record.outputTokens(),
+        record.totalTokens());
   }
 
   private AiReviewResultResponse toResultResponse(AiReviewRepository.AiReviewResultRecord record) {
@@ -723,7 +774,10 @@ public class AiReviewService {
         normalizeDisplayText(record.promptSnapshot()),
         readJson(record.responseJson()),
         normalizeDisplayText(record.modelName()),
-        record.latencyMs());
+        record.latencyMs(),
+        record.inputTokens(),
+        record.outputTokens(),
+        record.totalTokens());
   }
 
   private List<AiReviewJobTimelineItem> buildTimelineItems(

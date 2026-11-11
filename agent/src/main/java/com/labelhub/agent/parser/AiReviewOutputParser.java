@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.agent.model.AiReviewLlmResult;
+import com.labelhub.agent.runtime.AgentUsage;
 import com.labelhub.agent.runtime.ModelOutputText;
 import org.springframework.stereotype.Component;
 
@@ -18,7 +19,8 @@ public class AiReviewOutputParser {
     this.objectMapper = objectMapper;
   }
 
-  public AiReviewLlmResult parse(JsonNode responseJson, long latencyMs, String modelName) {
+  public AiReviewLlmResult parse(
+      JsonNode responseJson, long latencyMs, String modelName, AgentUsage usage) {
     JsonNode result = parseOutputJson(responseJson);
     return new AiReviewLlmResult(
         objectOrEmpty(result.path("scores")),
@@ -29,7 +31,8 @@ public class AiReviewOutputParser {
         arrayOrEmpty(result.path("evidence")),
         responseJson,
         modelName,
-        Math.toIntExact(Math.min(latencyMs, Integer.MAX_VALUE)));
+        Math.toIntExact(Math.min(latencyMs, Integer.MAX_VALUE)),
+        usage == null ? AgentUsage.empty() : usage);
   }
 
   private JsonNode parseOutputJson(JsonNode responseJson) {

@@ -13,4 +13,7 @@ public record AiReviewCompleteRequest(
     String promptSnapshot,
     JsonNode responseJson,
     String modelName,
-    Integer latencyMs) {}
+    Integer latencyMs,
+    Integer inputTokens,
+    Integer outputTokens,
+    Integer totalTokens) {}

@@ -114,7 +114,13 @@ public class ResponsesModelClient implements ModelClient {
         AgentRuntimeException.MODEL_HTTP_ERROR,
         "Model API returned status " + exception.getStatusCode().value()
             + (detail.isEmpty() ? "" : ": " + detail),
-        exception);
+        exception,
+        isRetryableStatus(exception.getStatusCode().value()));
+  }
+
+  /** 4xx 是请求本身有问题，重试只会重复失败；408/409/429 与 5xx 属可恢复的瞬时故障。 */
+  private boolean isRetryableStatus(int status) {
+    return status == 408 || status == 409 || status == 429 || status >= 500;
   }
 
   private AgentRuntimeException translateIoError(ResourceAccessException exception, ModelConfig model) {

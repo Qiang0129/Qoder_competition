@@ -8,12 +8,16 @@ import com.labelhub.agent.model.AiReviewLlmResult;
 import com.labelhub.agent.model.AiModelRuntimeConfig;
 import com.labelhub.agent.review.AiReviewOrchestrator;
 import com.labelhub.agent.runtime.AgentRuntimeException;
+import com.labelhub.agent.runtime.AgentUsage;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
@@ -34,6 +38,8 @@ public class AiReviewWorker implements ApplicationRunner, DisposableBean {
   private final AtomicInteger threadSequence = new AtomicInteger(1);
   private volatile boolean running;
   private ExecutorService executorService;
+  /** 心跳独立于工作线程：模型调用阻塞期间仍需续租，否则会被回收器误判为崩溃。 */
+  private ScheduledExecutorService heartbeatScheduler;
 
   public AiReviewWorker(
       BackendClient backendClient,
@@ -52,6 +58,11 @@ public class AiReviewWorker implements ApplicationRunner, DisposableBean {
     }
     int concurrency = resolveWorkerConcurrency();
     running = true;
+    heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
+      Thread thread = new Thread(runnable, "labelhub-ai-heartbeat");
+      thread.setDaemon(true);
+      return thread;
+    });
     executorService = Executors.newFixedThreadPool(concurrency, runnable -> {
       Thread thread = new Thread(runnable, "labelhub-ai-worker-" + threadSequence.getAndIncrement());
       thread.setDaemon(false);
@@ -69,6 +80,9 @@ public class AiReviewWorker implements ApplicationRunner, DisposableBean {
   @Override
   public void destroy() throws Exception {
     running = false;
+    if (heartbeatScheduler != null) {
+      heartbeatScheduler.shutdownNow();
+    }
     if (executorService == null) {
       return;
     }
@@ -111,44 +125,101 @@ public class AiReviewWorker implements ApplicationRunner, DisposableBean {
     String jobId = claimed.job().jobId();
     String runToken = claimed.runToken();
     log.info("AI review worker {} claimed job {} for annotation {}", workerId, jobId, claimed.annotationId());
-    AiReviewLlmResult result;
+    ScheduledFuture<?> heartbeat = startHeartbeat(workerId, jobId, runToken);
     try {
-      result = reviewOrchestrator.review(claimed);
-    } catch (AgentRuntimeException exception) {
-      // runtime 层已归一化失败原因，直接透传错误码，便于后端区分鉴权/限流/超时。
-      String summary = exception.errorCode() + ": " + describe(exception);
-      log.warn("AI review worker {} job {} agent runtime failed with {}", workerId, jobId, exception.errorCode());
-      reportFailure(workerId, jobId, runToken, summary);
-      return;
-    } catch (Exception exception) {
-      String summary = "LLM_CALL_FAILED: " + describe(exception);
-      log.warn("AI review worker {} job {} LLM call failed", workerId, jobId, exception);
-      reportFailure(workerId, jobId, runToken, summary);
-      return;
-    }
-
-    try {
-      backendClient.complete(jobId, new AiReviewCompleteRequest(
-          runToken,
-          result.scores(),
-          result.totalScore(),
-          result.decision(),
-          result.comment(),
-          result.riskFlags(),
-          result.evidence(),
-          claimed.ruleSnapshot().toString(),
-          result.rawResponse(),
-          result.modelName(),
-          result.latencyMs()));
-      log.info("AI review worker {} completed job {} with decision {}", workerId, jobId, result.decision());
-    } catch (Exception exception) {
-      String summary = "BACKEND_COMPLETE_FAILED: " + describe(exception);
-      if (isStaleRun(exception)) {
-        log.warn("AI review worker {} job {} complete writeback ignored because run token is stale", workerId, jobId);
+      AiReviewLlmResult result;
+      try {
+        result = reviewOrchestrator.review(claimed);
+      } catch (AgentRuntimeException exception) {
+        // runtime 层已归一化失败原因，直接透传错误码与可重试性，便于后端区分鉴权/限流/超时。
+        String summary = exception.errorCode() + ": " + describe(exception);
+        log.warn(
+            "AI review worker {} job {} agent runtime failed with {} retryable={}",
+            workerId,
+            jobId,
+            exception.errorCode(),
+            exception.retryable());
+        reportFailure(workerId, jobId, runToken, summary, exception.retryable());
+        return;
+      } catch (Exception exception) {
+        String summary = "LLM_CALL_FAILED: " + describe(exception);
+        log.warn("AI review worker {} job {} LLM call failed", workerId, jobId, exception);
+        reportFailure(workerId, jobId, runToken, summary, null);
         return;
       }
-      log.warn("AI review worker {} job {} backend complete writeback failed", workerId, jobId, exception);
-      reportFailure(workerId, jobId, runToken, summary);
+
+      try {
+        AgentUsage usage = result.usage();
+        backendClient.complete(jobId, new AiReviewCompleteRequest(
+            runToken,
+            result.scores(),
+            result.totalScore(),
+            result.decision(),
+            result.comment(),
+            result.riskFlags(),
+            result.evidence(),
+            claimed.ruleSnapshot().toString(),
+            result.rawResponse(),
+            result.modelName(),
+            result.latencyMs(),
+            usage.inputTokens(),
+            usage.outputTokens(),
+            usage.totalTokens()));
+        log.info("AI review worker {} completed job {} with decision {}", workerId, jobId, result.decision());
+      } catch (Exception exception) {
+        String summary = "BACKEND_COMPLETE_FAILED: " + describe(exception);
+        if (isStaleRun(exception)) {
+          log.warn("AI review worker {} job {} complete writeback ignored because run token is stale", workerId, jobId);
+          return;
+        }
+        log.warn("AI review worker {} job {} backend complete writeback failed", workerId, jobId, exception);
+        reportFailure(workerId, jobId, runToken, summary, null);
+      }
+    } finally {
+      stopHeartbeat(heartbeat);
+    }
+  }
+
+  /**
+   * 为在途任务启动周期心跳。
+   *
+   * <p>首次执行延迟一个间隔，因此 {@code futureRef} 一定在任务体运行前完成赋值。
+   */
+  private ScheduledFuture<?> startHeartbeat(int workerId, String jobId, String runToken) {
+    long intervalMs = properties.getWorker().getHeartbeatIntervalMs();
+    if (heartbeatScheduler == null || intervalMs <= 0) {
+      return null;
+    }
+    AtomicReference<ScheduledFuture<?>> futureRef = new AtomicReference<>();
+    ScheduledFuture<?> future = heartbeatScheduler.scheduleAtFixedRate(
+        () -> {
+          try {
+            backendClient.heartbeat(jobId, runToken);
+          } catch (Exception exception) {
+            if (isStaleRun(exception)) {
+              // 任务已被回收，续租无意义；后续写回也会被 runToken 拦下。
+              log.warn("AI review worker {} job {} heartbeat stopped because run token is stale", workerId, jobId);
+              ScheduledFuture<?> self = futureRef.get();
+              if (self != null) {
+                self.cancel(false);
+              }
+            } else {
+              // 网络抖动不应中断正在进行的模型调用，只告警。
+              log.warn(
+                  "AI review worker {} job {} heartbeat failed: {}", workerId, jobId, describe(exception));
+            }
+          }
+        },
+        intervalMs,
+        intervalMs,
+        TimeUnit.MILLISECONDS);
+    futureRef.set(future);
+    return future;
+  }
+
+  private void stopHeartbeat(ScheduledFuture<?> heartbeat) {
+    if (heartbeat != null) {
+      heartbeat.cancel(false);
     }
   }
 
@@ -183,9 +254,10 @@ public class AiReviewWorker implements ApplicationRunner, DisposableBean {
     return Math.max(1, Math.min(10, value));
   }
 
-  private void reportFailure(int workerId, String jobId, String runToken, String summary) {
+  private void reportFailure(
+      int workerId, String jobId, String runToken, String summary, Boolean retryable) {
     try {
-      backendClient.fail(jobId, runToken, truncate(summary, 1000));
+      backendClient.fail(jobId, runToken, truncate(summary, 1000), retryable);
     } catch (Exception exception) {
       if (isStaleRun(exception)) {
         log.warn("AI review worker {} job {} fail writeback ignored because run token is stale", workerId, jobId);

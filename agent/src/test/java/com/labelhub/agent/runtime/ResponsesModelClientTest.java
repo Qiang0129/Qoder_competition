@@ -17,6 +17,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.web.client.RestClient;
 
 /**
@@ -131,6 +133,19 @@ class ResponsesModelClientTest {
         .hasMessageContaining("500")
         .extracting(exception -> ((AgentRuntimeException) exception).errorCode())
         .isEqualTo(AgentRuntimeException.MODEL_HTTP_ERROR);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "400,false", "401,false", "403,false", "404,false",
+      "408,true", "409,true", "429,true", "500,true", "503,true"
+  })
+  void classifiesRetryabilityByHttpStatus(int status, boolean retryable) {
+    stub(status, "{\"error\":\"upstream says no\"}");
+
+    assertThatThrownBy(() -> callLocal())
+        .isInstanceOfSatisfying(AgentRuntimeException.class, exception ->
+            assertThat(exception.retryable()).isEqualTo(retryable));
   }
 
   @Test

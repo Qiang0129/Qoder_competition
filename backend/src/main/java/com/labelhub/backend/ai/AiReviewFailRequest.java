@@ -2,4 +2,5 @@ package com.labelhub.backend.ai;
 
 public record AiReviewFailRequest(
     String runToken,
-    String errorSummary) {}
+    String errorSummary,
+    Boolean retryable) {}

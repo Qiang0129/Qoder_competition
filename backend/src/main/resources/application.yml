@@ -71,6 +71,12 @@ labelhub:
       password: ${LABELHUB_SYSTEM_AGENT_PASSWORD:}
   model-config:
     secret: ${LABELHUB_MODEL_CONFIG_SECRET:}
+  ai-review:
+    # 租约回收：agent 崩溃后把停在 running 的任务放回队列，回收次数与模型重试预算独立。
+    reaper-enabled: ${LABELHUB_AI_REVIEW_REAPER_ENABLED:true}
+    lease-seconds: ${LABELHUB_AI_REVIEW_LEASE_SECONDS:90}
+    max-reclaim: ${LABELHUB_AI_REVIEW_MAX_RECLAIM:3}
+    reaper-batch-size: ${LABELHUB_AI_REVIEW_REAPER_BATCH_SIZE:50}
   agent-assistant:
     enabled: ${LABELHUB_AGENT_ASSISTANT_ENABLED:true}
     base-url: ${LABELHUB_AGENT_BASE_URL:http://localhost:8092}

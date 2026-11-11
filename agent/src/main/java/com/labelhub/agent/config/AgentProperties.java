@@ -74,6 +74,7 @@ public class AgentProperties {
     private int concurrency = 3;
     private long pollIntervalMs = 5000;
     private long idleDelayMs = 1500;
+    private long heartbeatIntervalMs = 30000;
 
     public boolean isEnabled() {
       return enabled;
@@ -106,6 +107,14 @@ public class AgentProperties {
     public void setIdleDelayMs(long idleDelayMs) {
       this.idleDelayMs = idleDelayMs;
     }
+
+    public long getHeartbeatIntervalMs() {
+      return heartbeatIntervalMs;
+    }
+
+    public void setHeartbeatIntervalMs(long heartbeatIntervalMs) {
+      this.heartbeatIntervalMs = heartbeatIntervalMs;
+    }
   }
 
   public static class Llm {
@@ -115,6 +124,11 @@ public class AgentProperties {
     private String reasoningEffort = "high";
     private String wireApi = "responses";
     private long timeoutMs = 120000;
+    private final Prompt prompt = new Prompt();
+
+    public Prompt getPrompt() {
+      return prompt;
+    }
 
     public String getBaseUrl() {
       return baseUrl;
@@ -162,6 +176,58 @@ public class AgentProperties {
 
     public void setTimeoutMs(long timeoutMs) {
       this.timeoutMs = timeoutMs;
+    }
+  }
+
+  /**
+   * Prompt 体量上限，单位为字符数而非 token 数（不引入 tokenizer，属近似控制）。
+   * 任一字段或整体超限即 fail-fast，不做截断，避免模型基于不完整数据打分。
+   */
+  public static class Prompt {
+    private int maxRawPayloadChars = 60000;
+    private int maxAnswerChars = 40000;
+    private int maxSchemaChars = 20000;
+    private int maxRuleChars = 20000;
+    private int maxTotalChars = 120000;
+
+    public int getMaxRawPayloadChars() {
+      return maxRawPayloadChars;
+    }
+
+    public void setMaxRawPayloadChars(int maxRawPayloadChars) {
+      this.maxRawPayloadChars = maxRawPayloadChars;
+    }
+
+    public int getMaxAnswerChars() {
+      return maxAnswerChars;
+    }
+
+    public void setMaxAnswerChars(int maxAnswerChars) {
+      this.maxAnswerChars = maxAnswerChars;
+    }
+
+    public int getMaxSchemaChars() {
+      return maxSchemaChars;
+    }
+
+    public void setMaxSchemaChars(int maxSchemaChars) {
+      this.maxSchemaChars = maxSchemaChars;
+    }
+
+    public int getMaxRuleChars() {
+      return maxRuleChars;
+    }
+
+    public void setMaxRuleChars(int maxRuleChars) {
+      this.maxRuleChars = maxRuleChars;
+    }
+
+    public int getMaxTotalChars() {
+      return maxTotalChars;
+    }
+
+    public void setMaxTotalChars(int maxTotalChars) {
+      this.maxTotalChars = maxTotalChars;
     }
   }
 

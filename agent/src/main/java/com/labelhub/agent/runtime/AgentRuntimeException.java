@@ -21,21 +21,43 @@ public class AgentRuntimeException extends RuntimeException {
   public static final String MODEL_UNAVAILABLE = "AGENT_MODEL_UNAVAILABLE";
   /** 模型响应为空或不含文本输出。 */
   public static final String EMPTY_OUTPUT = "AGENT_EMPTY_OUTPUT";
+  /** 输入超出 prompt 体量上限，重试必然再次超限。 */
+  public static final String INPUT_TOO_LARGE = "AGENT_INPUT_TOO_LARGE";
   /** 其他未分类的调用失败。 */
   public static final String CALL_FAILED = "AGENT_CALL_FAILED";
 
   private final String errorCode;
+  private final boolean retryable;
 
   public AgentRuntimeException(String errorCode, String message) {
     this(errorCode, message, null);
   }
 
   public AgentRuntimeException(String errorCode, String message, Throwable cause) {
+    this(errorCode, message, cause, defaultRetryable(errorCode));
+  }
+
+  /** 显式指定 retryable，用于同一错误码下按 HTTP 状态码细分的场景。 */
+  public AgentRuntimeException(
+      String errorCode, String message, Throwable cause, boolean retryable) {
     super(message, cause);
     this.errorCode = errorCode;
+    this.retryable = retryable;
   }
 
   public String errorCode() {
     return errorCode;
+  }
+
+  /** 是否值得重试。配置/鉴权/输入超限类失败重试无意义，应直接落人工。 */
+  public boolean retryable() {
+    return retryable;
+  }
+
+  private static boolean defaultRetryable(String errorCode) {
+    return switch (errorCode) {
+      case CONFIG_INVALID, AUTH_FAILED, INPUT_TOO_LARGE -> false;
+      default -> true;
+    };
   }
 }

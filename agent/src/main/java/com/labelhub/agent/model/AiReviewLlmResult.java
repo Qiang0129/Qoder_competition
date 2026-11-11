@@ -1,6 +1,7 @@
 package com.labelhub.agent.model;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.labelhub.agent.runtime.AgentUsage;
 
 public record AiReviewLlmResult(
     JsonNode scores,
@@ -11,4 +12,5 @@ public record AiReviewLlmResult(
     JsonNode evidence,
     JsonNode rawResponse,
     String modelName,
-    int latencyMs) {}
+    int latencyMs,
+    AgentUsage usage) {}

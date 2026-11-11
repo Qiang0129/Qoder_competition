@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.labelhub.agent.model.AiReviewLlmResult;
+import com.labelhub.agent.runtime.AgentUsage;
 import org.junit.jupiter.api.Test;
 
 class AiReviewOutputParserTest {
@@ -28,7 +29,7 @@ class AiReviewOutputParserTest {
         }
         """.formatted(escape(VALID_JSON)));
 
-    AiReviewLlmResult result = parser.parse(response, 12, "deepseek-flash");
+    AiReviewLlmResult result = parser.parse(response, 12, "deepseek-flash", AgentUsage.empty());
 
     assertThat(result.decision()).isEqualTo("PASS");
     assertThat(result.totalScore()).isEqualTo(90);
@@ -40,7 +41,7 @@ class AiReviewOutputParserTest {
     JsonNode response = objectMapper.readTree(
         "{\"output_text\": \"%s\"}".formatted(escape(VALID_JSON)));
 
-    AiReviewLlmResult result = parser.parse(response, 12, "openai");
+    AiReviewLlmResult result = parser.parse(response, 12, "openai", AgentUsage.empty());
 
     assertThat(result.decision()).isEqualTo("PASS");
   }
@@ -55,7 +56,7 @@ class AiReviewOutputParserTest {
         }
         """.formatted(escape(VALID_JSON)));
 
-    AiReviewLlmResult result = parser.parse(response, 12, "compatible");
+    AiReviewLlmResult result = parser.parse(response, 12, "compatible", AgentUsage.empty());
 
     assertThat(result.decision()).isEqualTo("PASS");
   }
@@ -72,7 +73,7 @@ class AiReviewOutputParserTest {
         }
         """.formatted(escape(VALID_JSON), escape(rejected)));
 
-    AiReviewLlmResult result = parser.parse(response, 12, "multi-message");
+    AiReviewLlmResult result = parser.parse(response, 12, "multi-message", AgentUsage.empty());
 
     assertThat(result.decision()).isEqualTo("REJECT");
     assertThat(result.totalScore()).isEqualTo(20);
@@ -88,7 +89,7 @@ class AiReviewOutputParserTest {
         }
         """);
 
-    assertThatThrownBy(() -> parser.parse(response, 12, "reasoning-only"))
+    assertThatThrownBy(() -> parser.parse(response, 12, "reasoning-only", AgentUsage.empty()))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("does not contain output text");
   }

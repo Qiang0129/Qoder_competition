@@ -18,4 +18,8 @@ public record AiReviewJobResponse(
     String createdAt,
     String availableAt,
     String startedAt,
-    String finishedAt) {}
+    String finishedAt,
+    int reclaimCount,
+    Integer inputTokens,
+    Integer outputTokens,
+    Integer totalTokens) {}

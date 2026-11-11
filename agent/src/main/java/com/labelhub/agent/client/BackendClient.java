@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.labelhub.agent.config.AgentProperties;
 import com.labelhub.agent.model.AiReviewCompleteRequest;
 import com.labelhub.agent.model.AiReviewFailRequest;
+import com.labelhub.agent.model.AiReviewHeartbeatRequest;
+import com.labelhub.agent.model.AiReviewJobClaimRequest;
 import com.labelhub.agent.model.AiReviewJobClaimResponse;
 import com.labelhub.agent.model.AiModelRuntimeConfig;
 import java.time.Duration;
@@ -42,7 +44,12 @@ public class BackendClient {
 
   public AiReviewJobClaimResponse claimNext() {
     try {
-      return postAuthorized("/api/ai-review/jobs/claim-next", null, AiReviewJobClaimResponse.class);
+      // 心跳被配置关掉时不能声明支持心跳，否则后端设了租约却收不到续租，在途任务会被误回收。
+      boolean heartbeatEnabled = properties.getWorker().getHeartbeatIntervalMs() > 0;
+      return postAuthorized(
+          "/api/ai-review/jobs/claim-next",
+          new AiReviewJobClaimRequest(heartbeatEnabled),
+          AiReviewJobClaimResponse.class);
     } catch (HttpClientErrorException exception) {
       if (exception.getStatusCode() == HttpStatus.NOT_FOUND) {
         return null;
@@ -55,14 +62,18 @@ public class BackendClient {
     postAuthorized("/api/ai-review/jobs/" + jobId + "/complete", request, JsonNode.class);
   }
 
-  public void fail(String jobId, String errorSummary) {
-    fail(jobId, null, errorSummary);
-  }
-
-  public void fail(String jobId, String runToken, String errorSummary) {
+  public void fail(String jobId, String runToken, String errorSummary, Boolean retryable) {
     postAuthorized(
         "/api/ai-review/jobs/" + jobId + "/fail",
-        new AiReviewFailRequest(runToken, errorSummary),
+        new AiReviewFailRequest(runToken, errorSummary, retryable),
+        JsonNode.class);
+  }
+
+  /** 续租。任务已被回收时后端返回 409 AI_REVIEW_RUN_STALE，由调用方决定停止心跳。 */
+  public void heartbeat(String jobId, String runToken) {
+    postAuthorized(
+        "/api/ai-review/jobs/" + jobId + "/heartbeat",
+        new AiReviewHeartbeatRequest(runToken),
         JsonNode.class);
   }
 

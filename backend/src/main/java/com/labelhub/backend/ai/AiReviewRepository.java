@@ -214,6 +214,37 @@ public class AiReviewRepository {
         .findFirst();
   }
 
+  /**
+   * 扫描租约已过期的 running 任务，供回收器逐条处理。
+   * 这里只取候选，不加锁；真正的行锁在每条独立事务里由 lockExpiredLeaseJob 获取。
+   * 只匹配显式设置过租约的任务，未开启心跳的旧持有者不受影响。
+   */
+  public List<AiReviewJobRecord> findExpiredLeaseJobs(int limit) {
+    return queryJobs(
+        """
+        WHERE aj.status = 'running'
+          AND aj.lease_expires_at IS NOT NULL
+          AND aj.lease_expires_at < CURRENT_TIMESTAMP
+        """,
+        List.of(limit),
+        "ORDER BY aj.lease_expires_at ASC, aj.id ASC LIMIT ?");
+  }
+
+  /** 在事务内锁定并复核租约确实过期，过期判定以数据库时钟为准。 */
+  public Optional<AiReviewJobRecord> lockExpiredLeaseJob(long jobId) {
+    return queryJobs(
+        """
+        WHERE aj.id = ?
+          AND aj.status = 'running'
+          AND aj.lease_expires_at IS NOT NULL
+          AND aj.lease_expires_at < CURRENT_TIMESTAMP
+        """,
+        List.of(jobId),
+        "FOR UPDATE")
+        .stream()
+        .findFirst();
+  }
+
   public Optional<AiReviewJobRecord> lockJob(long jobId) {
     return queryJobs("WHERE aj.id = ?", List.of(jobId), "FOR UPDATE").stream().findFirst();
   }
@@ -265,7 +296,12 @@ public class AiReviewRepository {
         .findFirst();
   }
 
-  public int markRunning(long jobId, String runToken) {
+  /**
+   * 置为 running 并按需设置租约。
+   *
+   * @param leaseSeconds 为 null 表示持有者不支持心跳，租约留空，回收器会跳过该任务
+   */
+  public int markRunning(long jobId, String runToken, Integer leaseSeconds) {
     return jdbcTemplate.update(
         """
         UPDATE ai_review_jobs
@@ -275,10 +311,26 @@ public class AiReviewRepository {
             error_summary = NULL,
             started_at = CURRENT_TIMESTAMP,
             finished_at = NULL,
+            lease_expires_at = IF(? IS NULL, NULL, DATE_ADD(CURRENT_TIMESTAMP, INTERVAL ? SECOND)),
             updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
         """,
         runToken,
+        leaseSeconds,
+        leaseSeconds,
+        jobId);
+  }
+
+  /** 心跳续租。只对 running 生效，避免把已回收的任务重新续上租约。 */
+  public int renewLease(long jobId, int leaseSeconds) {
+    return jdbcTemplate.update(
+        """
+        UPDATE ai_review_jobs
+        SET lease_expires_at = DATE_ADD(CURRENT_TIMESTAMP, INTERVAL ? SECOND),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND status = 'running'
+        """,
+        leaseSeconds,
         jobId);
   }
 
@@ -315,6 +367,7 @@ public class AiReviewRepository {
         SET status = 'pending',
             retry_count = retry_count + 1,
             run_token = NULL,
+            lease_expires_at = NULL,
             error_summary = NULL,
             cancel_reason = NULL,
             available_at = DATE_ADD(CURRENT_TIMESTAMP, INTERVAL ? SECOND),
@@ -333,6 +386,7 @@ public class AiReviewRepository {
         UPDATE ai_review_jobs
         SET status = 'pending',
             run_token = NULL,
+            lease_expires_at = NULL,
             cancel_reason = ?,
             error_summary = NULL,
             available_at = CURRENT_TIMESTAMP,
@@ -342,6 +396,29 @@ public class AiReviewRepository {
         WHERE id = ?
         """,
         reason,
+        jobId);
+  }
+
+  /**
+   * 租约过期回收：任务回到 pending 重新排队，但不消耗 retry_count。
+   * 进程崩溃属于基础设施故障，不应占用模型失败的重试预算，改由 reclaim_count 单独限流。
+   */
+  public int reclaim(long jobId) {
+    return jdbcTemplate.update(
+        """
+        UPDATE ai_review_jobs
+        SET status = 'pending',
+            run_token = NULL,
+            lease_expires_at = NULL,
+            reclaim_count = reclaim_count + 1,
+            error_summary = NULL,
+            cancel_reason = NULL,
+            available_at = CURRENT_TIMESTAMP,
+            started_at = NULL,
+            finished_at = NULL,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
         jobId);
   }
 
@@ -356,7 +433,10 @@ public class AiReviewRepository {
       String promptSnapshot,
       String responseJson,
       String modelName,
-      Integer latencyMs) {
+      Integer latencyMs,
+      Integer inputTokens,
+      Integer outputTokens,
+      Integer totalTokens) {
     jdbcTemplate.update(
         """
         UPDATE ai_review_jobs
@@ -370,6 +450,9 @@ public class AiReviewRepository {
             response_json = ?,
             model_name = ?,
             latency_ms = ?,
+            input_tokens = ?,
+            output_tokens = ?,
+            total_tokens = ?,
             result_created_at = COALESCE(result_created_at, CURRENT_TIMESTAMP),
             updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
@@ -384,6 +467,9 @@ public class AiReviewRepository {
         responseJson,
         modelName,
         latencyMs,
+        inputTokens,
+        outputTokens,
+        totalTokens,
         jobId);
   }
 
@@ -409,7 +495,10 @@ public class AiReviewRepository {
           aj.prompt_snapshot,
           CAST(aj.response_json AS CHAR) AS response_json,
           aj.model_name,
-          aj.latency_ms
+          aj.latency_ms,
+          aj.input_tokens,
+          aj.output_tokens,
+          aj.total_tokens
         FROM ai_review_jobs aj
         WHERE aj.annotation_id = ?
           AND aj.decision IS NOT NULL
@@ -683,15 +772,20 @@ public class AiReviewRepository {
           aj.status,
           aj.run_token,
           aj.retry_count,
+          aj.reclaim_count,
           aj.error_summary,
           aj.cancel_reason,
           aj.available_at,
           aj.started_at,
           aj.finished_at,
+          aj.lease_expires_at,
           aj.created_at,
           aj.updated_at,
           aj.decision,
-          aj.total_score
+          aj.total_score,
+          aj.input_tokens,
+          aj.output_tokens,
+          aj.total_tokens
         FROM ai_review_jobs aj
         JOIN annotations an ON an.id = aj.annotation_id
         JOIN assignments a ON a.id = an.assignment_id
@@ -737,15 +831,20 @@ public class AiReviewRepository {
         rs.getString("status"),
         rs.getString("run_token"),
         rs.getInt("retry_count"),
+        rs.getInt("reclaim_count"),
         rs.getString("error_summary"),
         rs.getString("cancel_reason"),
         toLocalDateTime(rs.getTimestamp("available_at")),
         toLocalDateTime(rs.getTimestamp("started_at")),
         toLocalDateTime(rs.getTimestamp("finished_at")),
+        toLocalDateTime(rs.getTimestamp("lease_expires_at")),
         toLocalDateTime(rs.getTimestamp("created_at")),
         toLocalDateTime(rs.getTimestamp("updated_at")),
         rs.getString("decision"),
-        toDouble(rs.getObject("total_score")));
+        toDouble(rs.getObject("total_score")),
+        toInteger(rs.getObject("input_tokens")),
+        toInteger(rs.getObject("output_tokens")),
+        toInteger(rs.getObject("total_tokens")));
   }
 
   private AiReviewResultRecord mapResult(java.sql.ResultSet rs, int rowNum)
@@ -762,7 +861,10 @@ public class AiReviewRepository {
         rs.getString("prompt_snapshot"),
         rs.getString("response_json"),
         rs.getString("model_name"),
-        toInteger(rs.getObject("latency_ms")));
+        toInteger(rs.getObject("latency_ms")),
+        toInteger(rs.getObject("input_tokens")),
+        toInteger(rs.getObject("output_tokens")),
+        toInteger(rs.getObject("total_tokens")));
   }
 
   private LocalDateTime toLocalDateTime(Timestamp timestamp) {
@@ -812,15 +914,20 @@ public class AiReviewRepository {
       String status,
       String runToken,
       int retryCount,
+      int reclaimCount,
       String errorSummary,
       String cancelReason,
       LocalDateTime availableAt,
       LocalDateTime startedAt,
       LocalDateTime finishedAt,
+      LocalDateTime leaseExpiresAt,
       LocalDateTime createdAt,
       LocalDateTime updatedAt,
       String decision,
-      Double totalScore) {}
+      Double totalScore,
+      Integer inputTokens,
+      Integer outputTokens,
+      Integer totalTokens) {}
 
   public record AiReviewJobPayloadRecord(
       long jobId,
@@ -847,7 +954,10 @@ public class AiReviewRepository {
       String promptSnapshot,
       String responseJson,
       String modelName,
-      Integer latencyMs) {}
+      Integer latencyMs,
+      Integer inputTokens,
+      Integer outputTokens,
+      Integer totalTokens) {}
 
   public record DashboardKpiRecord(
       long totalJobs,

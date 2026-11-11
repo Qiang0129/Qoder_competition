@@ -101,8 +101,18 @@ public class AiReviewController {
   }
 
   @PostMapping("/jobs/claim-next")
-  public AiReviewJobClaimResponse claimNext(Authentication authentication) {
-    return aiReviewService.claimNext(authentication);
+  public AiReviewJobClaimResponse claimNext(
+      Authentication authentication,
+      @RequestBody(required = false) AiReviewJobClaimRequest request) {
+    return aiReviewService.claimNext(authentication, request);
+  }
+
+  @PostMapping("/jobs/{jobId}/heartbeat")
+  public AiReviewJobResponse heartbeat(
+      Authentication authentication,
+      @PathVariable long jobId,
+      @RequestBody(required = false) AiReviewHeartbeatRequest request) {
+    return aiReviewService.heartbeat(authentication, jobId, request);
   }
 
   @PostMapping("/jobs/{jobId}/complete")
