@@ -212,6 +212,9 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       MYSQL_ROOT_PASSWORD: ${LABELHUB_MYSQL_ROOT_PASSWORD:?set LABELHUB_MYSQL_ROOT_PASSWORD}
       LABELHUB_DEMO_USERS_ENABLED: ${LABELHUB_DEMO_USERS_ENABLED:-false}
+      # 仅用于「库已按 README 逐个灌 SQL 建好、但没有版本登记表」的场景。
+      # 填已核实到达的版本号（如 25），容器对 V1..V25 只登记不重放，再继续执行后续脚本。
+      LABELHUB_DB_BASELINE_VERSION: ${LABELHUB_DB_BASELINE_VERSION:-}
     volumes:
       - ./db/migration:/app/db/migration:ro
     entrypoint: ["sh", "-ec"]
@@ -219,17 +222,42 @@ services:
       - |
         export MYSQL_PWD="$${MYSQL_ROOT_PASSWORD}"
         mysql --ssl-mode=DISABLED -h mysql -uroot -e "CREATE DATABASE IF NOT EXISTS labelhub CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+        tracked=$$(mysql --ssl-mode=DISABLED -N -B -h mysql -uroot labelhub -e "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='labelhub' AND TABLE_NAME='schema_migrations';")
+        existing=$$(mysql --ssl-mode=DISABLED -N -B -h mysql -uroot labelhub -e "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='labelhub' AND TABLE_NAME='users';")
+        baseline=0
+        if [ "$${tracked}" = "0" ] && [ "$${existing}" != "0" ]; then
+          # 业务表已存在却无登记表：库是外部建的。重放 V1 会撞上非幂等脚本（如 V23 的 ADD COLUMN）而中断，
+          # 因此默认拒绝执行，要求人工核实版本后显式基线化，不猜、不吞错。
+          if [ -z "$${LABELHUB_DB_BASELINE_VERSION}" ]; then
+            echo "ERROR: labelhub 已有业务表但缺少 schema_migrations 登记表，拒绝重放历史脚本。" >&2
+            echo "这通常是用 README「逐个灌 SQL」方式建的库。请先核实结构实际到达的版本，再显式基线化后重跑：" >&2
+            echo "  LABELHUB_DB_BASELINE_VERSION=<版本号> docker compose --env-file .env --profile migrate run --rm db-migrate" >&2
+            exit 1
+          fi
+          case "$${LABELHUB_DB_BASELINE_VERSION}" in
+            *[!0-9]*)
+              echo "ERROR: LABELHUB_DB_BASELINE_VERSION 必须是纯数字版本号，当前为 '$${LABELHUB_DB_BASELINE_VERSION}'。" >&2
+              exit 1
+              ;;
+          esac
+          baseline=$${LABELHUB_DB_BASELINE_VERSION}
+          echo "WARNING: 基线化到 V$${baseline}，V1..V$${baseline} 只登记不重放。请确认库结构确实已到达该版本。"
+        fi
         mysql --ssl-mode=DISABLED -h mysql -uroot labelhub -e "CREATE TABLE IF NOT EXISTS schema_migrations (version VARCHAR(64) NOT NULL PRIMARY KEY, script VARCHAR(255) NOT NULL, executed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
         for file in $$(ls /app/db/migration/V*.sql | sort -V); do
           script=$$(basename "$${file}")
           version="$${script%%__*}"
+          number="$${version#V}"
           applied=$$(mysql --ssl-mode=DISABLED -N -B -h mysql -uroot labelhub -e "SELECT COUNT(*) FROM schema_migrations WHERE version='$${version}';")
-          if [ "$${applied}" = "0" ]; then
+          if [ "$${applied}" != "0" ]; then
+            echo "Skipping $${script}"
+          elif [ "$${baseline}" != "0" ] && [ "$${number}" -le "$${baseline}" ]; then
+            echo "Baselining $${script}"
+            mysql --ssl-mode=DISABLED -h mysql -uroot labelhub -e "INSERT INTO schema_migrations (version, script) VALUES ('$${version}', '$${script}');"
+          else
             echo "Applying $${script}"
             mysql --ssl-mode=DISABLED -h mysql -uroot labelhub < "$${file}"
             mysql --ssl-mode=DISABLED -h mysql -uroot labelhub -e "INSERT INTO schema_migrations (version, script) VALUES ('$${version}', '$${script}');"
-          else
-            echo "Skipping $${script}"
           fi
         done
         if [ "$${LABELHUB_DEMO_USERS_ENABLED}" = "false" ]; then

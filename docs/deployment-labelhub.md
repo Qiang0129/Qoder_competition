@@ -105,7 +105,44 @@ docker compose --env-file .env up -d
 docker compose --env-file .env --profile migrate run --rm db-migrate
 ```
 
-如果不是新库，而是接入已有手工初始化过的 `labelhub` 库，先不要直接运行迁移容器；需要先核对已执行到的 `V*.sql` 版本并补齐 `schema_migrations` 记录，避免重复执行非幂等的 `ALTER TABLE` 迁移。
+### 已有库升级与基线化
+
+迁移容器靠 `schema_migrations` 判断哪些脚本跑过。**如果库里有业务表却没有这张登记表**（早期 README 的「逐个灌 SQL」方式建出来的库就是这样），容器会拒绝执行并退出，不会盲目从 V1 重放——重放会撞上非幂等脚本（如 `V23__compact_schema_tables.sql` 的 `ADD COLUMN`）而中途失败，留下半迁移状态。
+
+此时按下面三步处理：
+
+1. **备份**：
+
+   ```bash
+   docker compose --env-file .env exec mysql sh -c \
+     'mysqldump --ssl-mode=DISABLED -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction --databases labelhub' \
+     > labelhub-backup-$(date +%Y%m%d).sql
+   ```
+
+2. **核实结构实际到达的版本**。逐个检查各版本引入的表或列是否存在，例如：
+
+   ```bash
+   docker compose --env-file .env exec mysql sh -c 'mysql --ssl-mode=DISABLED -uroot -p"$MYSQL_ROOT_PASSWORD" -N -B labelhub -e "
+     SELECT \"V25_owner_invitations\", COUNT(*) FROM information_schema.TABLES
+       WHERE TABLE_SCHEMA=\"labelhub\" AND TABLE_NAME=\"owner_invitations\"
+     UNION ALL SELECT \"V26_agent_sessions\", COUNT(*) FROM information_schema.TABLES
+       WHERE TABLE_SCHEMA=\"labelhub\" AND TABLE_NAME=\"agent_sessions\"
+     UNION ALL SELECT \"V27_lease\", COUNT(*) FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA=\"labelhub\" AND TABLE_NAME=\"ai_review_jobs\" AND COLUMN_NAME=\"lease_expires_at\";"'
+   ```
+
+   取「标记已存在的最高版本」作为基线。上例若 V25 为 1、V26 与 V27 为 0，则基线是 25。
+
+3. **显式基线化后重跑**。容器会把 V1..V25 只登记不重放，再正常执行 V26 及之后：
+
+   ```bash
+   LABELHUB_DB_BASELINE_VERSION=25 \
+     docker compose --env-file .env --profile migrate run --rm db-migrate
+   ```
+
+`LABELHUB_DB_BASELINE_VERSION` 只在「无登记表 + 有业务表」时生效，必须是纯数字，非法值直接报错退出。库已有登记表时该变量被忽略，正常增量升级不受影响。**基线号填错会导致该版本的脚本被跳过、结构缺失，所以第 2 步的核实不能省。**
+
+基线化只需做一次。之后库有了登记表，常规升级直接跑 `db-migrate` 即可。
 
 ## 4. Nginx 子路径接入
 

@@ -66,15 +66,37 @@ Redis 6+
 
 ### 2. 初始化数据库
 
-按版本顺序执行 `backend/src/main/resources/db/migration/` 下的 SQL。`V1__init_labelhub_schema.sql` 会创建并切换到 `labelhub` 数据库。
+按版本顺序执行 `backend/src/main/resources/db/migration/` 下的 SQL，并把已执行版本登记到 `schema_migrations` 表。`V1__init_labelhub_schema.sql` 会创建并切换到 `labelhub` 数据库。
 
-PowerShell 示例：
+**登记表不能省**：部署用的 `db-migrate` 容器靠它判断哪些脚本跑过。只灌 SQL 不登记，以后升级时容器会从 V1 重放，撞上非幂等脚本（如 V23 的 `ADD COLUMN`）直接中断。
+
+用 Docker 的话推荐直接走 [部署文档](docs/deployment-labelhub.md) 的 `db-migrate` 容器，与线上完全一致。本地装了 MySQL 客户端时可用下面的 PowerShell：
 
 ```powershell
-Get-ChildItem backend\src\main\resources\db\migration\V*.sql |
+$env:MYSQL_PWD = '你的数据库密码'
+$dir = 'backend\src\main\resources\db\migration'
+
+mysql -uroot -e "CREATE DATABASE IF NOT EXISTS labelhub CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+mysql -uroot labelhub -e "CREATE TABLE IF NOT EXISTS schema_migrations (version VARCHAR(64) NOT NULL PRIMARY KEY, script VARCHAR(255) NOT NULL, executed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
+
+Get-ChildItem "$dir\V*.sql" |
   Sort-Object { [int]($_.BaseName -replace '^V(\d+)__.*$', '$1') } |
-  ForEach-Object { cmd /c "mysql -uroot -p < `"$($_.FullName)`"" }
+  ForEach-Object {
+    $version = $_.BaseName.Split('__')[0]
+    $applied = mysql -uroot -N -B labelhub -e "SELECT COUNT(*) FROM schema_migrations WHERE version='$version';"
+    if ($applied -eq '0') {
+      Write-Host "Applying $($_.Name)"
+      cmd /c "mysql -uroot labelhub < `"$($_.FullName)`""
+      mysql -uroot labelhub -e "INSERT INTO schema_migrations (version, script) VALUES ('$version', '$($_.Name)');"
+    } else {
+      Write-Host "Skipping $($_.Name)"
+    }
+  }
 ```
+
+重复执行只会跳过已登记版本，可安全用于后续升级。
+
+**旧库没有登记表怎么办**：早期版本的本文档只灌 SQL 不登记，这样建出来的库缺少 `schema_migrations`。不要直接跑 `db-migrate`，先按 [部署文档的「已有库升级与基线化」](docs/deployment-labelhub.md) 核实结构版本再基线化。
 
 ### 3. 启动后端
 
