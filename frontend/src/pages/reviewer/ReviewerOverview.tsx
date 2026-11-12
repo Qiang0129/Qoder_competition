@@ -333,7 +333,7 @@ export default function ReviewerOverview() {
           <Card title="质量指标">
             <Space direction="vertical" size={14} style={{ width: '100%' }}>
               <QualityRow
-                label="双审一致率"
+                label="AI 一致率"
                 value={loading ? '-' : `${(overview.consistencyRate * 100).toFixed(1)}%`}
                 ratio={loading ? 0 : overview.consistencyRate}
                 color="#22c55e"

@@ -1,5 +1,7 @@
 package com.labelhub.backend.review;
 
+import com.labelhub.backend.ai.AiQualityMetrics;
+import com.labelhub.backend.ai.AiReviewQualityRepository;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -13,9 +15,11 @@ import org.springframework.stereotype.Repository;
 public class ReviewRepository {
 
   private final JdbcTemplate jdbcTemplate;
+  private final AiReviewQualityRepository qualityRepository;
 
-  public ReviewRepository(JdbcTemplate jdbcTemplate) {
+  public ReviewRepository(JdbcTemplate jdbcTemplate, AiReviewQualityRepository qualityRepository) {
     this.jdbcTemplate = jdbcTemplate;
+    this.qualityRepository = qualityRepository;
   }
 
   public long countPendingBatches(long reviewerId) {
@@ -112,74 +116,33 @@ public class ReviewRepository {
         Timestamp.valueOf(startAt));
   }
 
-  public ReviewerAiConsistencyCounts countReviewerAiConsistency(long reviewerId, LocalDateTime startAt) {
-    return jdbcTemplate.queryForObject(
-        """
-        SELECT
-          COUNT(*) AS total_count,
-          SUM(CASE
-            WHEN aj.decision = 'PASS' AND LOWER(hr.decision) IN ('approve', 'revise') THEN 1
-            WHEN aj.decision = 'REJECT' AND LOWER(hr.decision) IN ('return', 'escalate') THEN 1
-            ELSE 0
-          END) AS consistent_count
-        FROM human_reviews hr
-        JOIN annotations an ON an.id = hr.annotation_id
-        JOIN assignments a ON a.id = an.assignment_id
-        JOIN tasks t ON t.id = a.task_id
-        JOIN ai_review_jobs aj ON aj.id = (
-          SELECT latest_job.id
-          FROM ai_review_jobs latest_job
-          WHERE latest_job.annotation_id = an.id
-          ORDER BY latest_job.finished_at DESC, latest_job.id DESC
-          LIMIT 1
-        )
-        WHERE hr.reviewer_id = ?
-          AND hr.created_at >= ?
-          AND aj.decision IN ('PASS', 'REJECT')
-          AND an.status <> 'voided'
-          AND a.status <> 'voided'
-          AND t.deleted_at IS NULL
-        """,
-        (rs, rowNum) -> new ReviewerAiConsistencyCounts(
-            rs.getLong("consistent_count"),
-            rs.getLong("total_count")),
-        reviewerId,
-        Timestamp.valueOf(startAt));
+  /**
+   * AI×人工严格一致率，口径统一委托 {@link AiQualityMetrics}。
+   *
+   * <p>分母含 AI 弃权样本，revise / escalate 不算一致，同一 annotation 多轮裁决只取最终一次。
+   * 复核员作用域由 reviewerId 表达，不需要额外的条目级分派过滤器。
+   */
+  public ReviewerAiConsistencyCounts countReviewerAiConsistency(
+      long reviewerId, LocalDateTime startAt, LocalDateTime endExclusive) {
+    AiQualityMetrics.Summary summary = AiQualityMetrics.summarize(
+        qualityRepository.getQualityMatrix(new AiReviewQualityRepository.QualityFilter(
+            startAt, endExclusive, null, reviewerId, null, null, "", "")));
+    return new ReviewerAiConsistencyCounts(summary.strictAgreeCount(), summary.reviewedSamples());
   }
 
-  public ReviewerSamplingCoverageCounts countReviewerSamplingCoverage(long reviewerId, LocalDateTime startAt) {
-    return jdbcTemplate.queryForObject(
-        """
-        SELECT
-          COUNT(DISTINCT an.id) AS total_pass_count,
-          COUNT(DISTINCT CASE WHEN EXISTS (
-            SELECT 1
-            FROM human_reviews hr_done
-            WHERE hr_done.annotation_id = an.id
-              AND hr_done.reviewer_id = ?
-              AND hr_done.created_at >= ?
-          ) THEN an.id END) AS sampled_pass_count
-        FROM annotations an
-        JOIN assignments a ON a.id = an.assignment_id
-        JOIN tasks t ON t.id = a.task_id
-        JOIN ai_review_jobs aj ON aj.id = (
-          SELECT latest_job.id
-          FROM ai_review_jobs latest_job
-          WHERE latest_job.annotation_id = an.id
-          ORDER BY latest_job.finished_at DESC, latest_job.id DESC
-          LIMIT 1
-        )
-        WHERE aj.decision = 'PASS'
-          AND an.status <> 'voided'
-          AND a.status <> 'voided'
-          AND t.deleted_at IS NULL
-          AND """ + reviewerAssignmentFilter(reviewerId) + """
-        """,
-        (rs, rowNum) -> new ReviewerSamplingCoverageCounts(
-            rs.getLong("sampled_pass_count"),
-            rs.getLong("total_pass_count")),
-        reviewerId,
-        Timestamp.valueOf(startAt));
+  /**
+   * PASS 抽检覆盖率，分母收敛到窗口内出结论的 PASS（旧口径的分母是全量历史 PASS）。
+   *
+   * <p>这里的作用域是条目级分派过滤器，只引用 assignments 别名；出结论窗口查询外层没有
+   * human_reviews 行，因此不能传引用 hr 的谓词。
+   */
+  public ReviewerSamplingCoverageCounts countReviewerSamplingCoverage(
+      long reviewerId, LocalDateTime startAt, LocalDateTime endExclusive) {
+    AiReviewQualityRepository.DecisionWindowCountsRecord counts =
+        qualityRepository.getDecisionWindowCounts(new AiReviewQualityRepository.QualityFilter(
+            startAt, endExclusive, null, reviewerId, null, null,
+            "  AND " + reviewerAssignmentFilter(reviewerId), ""));
+    return new ReviewerSamplingCoverageCounts(counts.passReviewed(), counts.passTotal());
   }
 
   public List<ReviewerReviewDetailRecord> listReviewerReviewDetails(

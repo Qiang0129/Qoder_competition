@@ -11,7 +11,7 @@ import { AiAssistantIcon } from '../../components/icons';
 /**
  * 审核报表(占位骨架)。
  * 真实数据由 GET /reviewer/reports 提供;计划书 4.6 重点指标:
- *   - 审核通过率 / 打回率 / 双审一致率
+ *   - 审核通过率 / 打回率 / AI 一致率
  *   - 各任务类型的争议数趋势
  *   - 审核员人均处理量
  */

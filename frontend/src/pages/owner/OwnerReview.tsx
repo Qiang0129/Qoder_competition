@@ -57,7 +57,7 @@ import type {
  *
  * 对齐《项目实施计划书》4.5 / 4.6:
  *   - Owner 视角是「跟踪 + 审计」,不是替代 Reviewer 逐条裁决;
- *   - 顶部 KPI 概览 (待审、今日通过/打回、争议、抽检覆盖、双审一致率、返工率);
+ *   - 顶部 KPI 概览 (待审、今日通过/打回、争议、抽检覆盖、AI 一致率、返工率);
  *   - 任务级进度表:审核结果计数 + 抽检比例 + SLA;
  *   - 任务详情抽屉:条目明细表 (只读);
  *   - 审计日志侧栏:操作时间线,可按审核员过滤。
@@ -787,7 +787,7 @@ function OverviewKpi({
       <Col xs={24} sm={12} xl={6}>
         <Card className="owner-stat-card" loading={loading}>
           <div className="owner-stat-label">
-            <TeamOutlined /> 双审一致率 / 返工率
+            <TeamOutlined /> AI 一致率 / 返工率
           </div>
           <div className="owner-stat-value">
             {pct(safe.consistencyRate)}
@@ -842,7 +842,7 @@ function ReviewerWorkloadCard({
                 </span>
               </Space>
               <Tooltip
-                title={`平均处理 ${Math.round(w.avgDurationSec)} 秒 / 条`}
+                title={`AI 一致率 ${Math.round(w.consistencyRate * 100)}% · 平均处理 ${Math.round(w.avgDurationSec)} 秒 / 条`}
               >
                 <Progress
                   className="owner-review-workload-progress"

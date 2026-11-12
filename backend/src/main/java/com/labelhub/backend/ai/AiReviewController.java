@@ -100,6 +100,24 @@ public class AiReviewController {
     return aiReviewService.getDashboardTaskVolumes(authentication);
   }
 
+  @GetMapping("/dashboard/quality")
+  public AiQualityOverviewResponse getDashboardQuality(
+      Authentication authentication,
+      @RequestParam(required = false) Integer days,
+      @RequestParam(required = false) String taskId,
+      @RequestParam(required = false) String ruleId) {
+    return aiReviewService.getQualityOverview(authentication, days, taskId, ruleId);
+  }
+
+  @GetMapping("/dashboard/quality/groups")
+  public List<AiQualityGroupResponse> getDashboardQualityGroups(
+      Authentication authentication,
+      @RequestParam(required = false) String groupBy,
+      @RequestParam(required = false) Integer days,
+      @RequestParam(required = false) String taskId) {
+    return aiReviewService.getQualityGroups(authentication, groupBy, days, taskId);
+  }
+
   @PostMapping("/jobs/claim-next")
   public AiReviewJobClaimResponse claimNext(
       Authentication authentication,

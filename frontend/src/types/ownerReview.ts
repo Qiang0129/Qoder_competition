@@ -4,7 +4,7 @@
  * 字段命名严格对齐《项目实施计划书》4.5 / 4.6 / 5.1:
  *   - 状态机:DRAFT → SUBMITTED → AI_REVIEWING → REVIEWING → APPROVED / RETURNED / REVISED → ACCEPTED / EXPORTED
  *   - 审核动作:APPROVE / RETURN / REVISE / ESCALATE
- *   - 4.6 数据看板核心指标:抽检比例、双审一致率、争议样本、返工率
+ *   - 4.6 数据看板核心指标:抽检比例、AI 一致率、争议样本、返工率
  *
  * Owner 视角是「跟踪 + 审计」,不是替代审核员逐条裁决,因此:
  *   - 列表是按任务聚合的进度,而不是逐条标注;
@@ -24,7 +24,7 @@ export interface ReviewerWorkload {
   reviewedToday: number;
   /** 平均处理时长(秒) */
   avgDurationSec: number;
-  /** 与本组其他人对比的一致率 0-1 */
+  /** AI 预审与该审核员最终裁决的严格一致率 0-1 */
   consistencyRate: number;
 }
 
@@ -42,7 +42,7 @@ export interface OwnerReviewOverview {
   todayDisputes: number;
   /** 当前抽检覆盖率 0-1 */
   samplingCoverage: number;
-  /** 双审一致率 0-1 */
+  /** AI 一致率 0-1:AI 预审与人工最终裁决的严格一致比例 */
   consistencyRate: number;
   /** 累计返工率 0-1 */
   returnRate: number;

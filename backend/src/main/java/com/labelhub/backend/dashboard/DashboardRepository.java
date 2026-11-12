@@ -1,5 +1,7 @@
 package com.labelhub.backend.dashboard;
 
+import com.labelhub.backend.ai.AiQualityMetrics;
+import com.labelhub.backend.ai.AiReviewQualityRepository;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.Arrays;
@@ -12,9 +14,12 @@ import org.springframework.stereotype.Repository;
 public class DashboardRepository {
 
   private final JdbcTemplate jdbcTemplate;
+  private final AiReviewQualityRepository qualityRepository;
 
-  public DashboardRepository(JdbcTemplate jdbcTemplate) {
+  public DashboardRepository(
+      JdbcTemplate jdbcTemplate, AiReviewQualityRepository qualityRepository) {
     this.jdbcTemplate = jdbcTemplate;
+    this.qualityRepository = qualityRepository;
   }
 
   public long countActiveTasks(long ownerId) {
@@ -606,46 +611,14 @@ public class DashboardRepository {
         consistency.total() == 0 ? 0D : (double) consistency.matched() / consistency.total());
   }
 
+  /** AI×人工严格一致率，与 owner review / reviewer 侧共用同一份口径。 */
   private ConsistencyCounts getConsistencyCounts(long ownerId, LocalDateTime start, LocalDateTime end) {
-    return jdbcTemplate.queryForObject(
-        """
-        SELECT
-          SUM(CASE
-            WHEN aj.decision = 'PASS'
-             AND LOWER(hr.decision) IN ('approve', 'approved', 'revise', 'revised')
-            THEN 1
-            WHEN aj.decision = 'REJECT'
-             AND LOWER(hr.decision) IN ('return', 'returned', 'reject', 'rejected')
-            THEN 1
-            ELSE 0
-          END) AS matched,
-          COUNT(*) AS total
-        FROM human_reviews hr
-        JOIN annotations an ON an.id = hr.annotation_id
-        JOIN assignments a ON a.id = an.assignment_id
-        JOIN tasks t ON t.id = a.task_id
-        JOIN ai_review_jobs aj ON aj.annotation_id = an.id
-        WHERE t.owner_id = ?
-          AND t.deleted_at IS NULL
-          AND a.status <> 'voided'
-          AND an.status <> 'voided'
-          AND aj.decision IN ('PASS', 'REJECT')
-        """ + allocatedReviewerFilter("hr", "a") + """
-          AND hr.id = (
-            SELECT latest_hr.id
-            FROM human_reviews latest_hr
-            WHERE latest_hr.annotation_id = an.id
-        """ + allocatedReviewerFilter("latest_hr", "a") + """
-            ORDER BY latest_hr.round_no DESC, latest_hr.id DESC
-            LIMIT 1
-          )
-          AND hr.created_at >= ?
-          AND hr.created_at < ?
-        """,
-        (rs, rowNum) -> new ConsistencyCounts(rs.getLong("matched"), rs.getLong("total")),
-        ownerId,
-        Timestamp.valueOf(start),
-        Timestamp.valueOf(end));
+    // 两份谓词都要传：最终裁决必须在已分配复核员的裁决里选，只在外层套会改变样本集合。
+    AiQualityMetrics.Summary summary = AiQualityMetrics.summarize(
+        qualityRepository.getQualityMatrix(new AiReviewQualityRepository.QualityFilter(
+            start, end, ownerId, null, null, null,
+            allocatedReviewerFilter("hr", "a"), allocatedReviewerFilter("hr2", "a"))));
+    return new ConsistencyCounts(summary.strictAgreeCount(), summary.reviewedSamples());
   }
 
   private long queryLong(String sql, Object... args) {

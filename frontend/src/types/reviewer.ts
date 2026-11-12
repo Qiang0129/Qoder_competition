@@ -3,7 +3,7 @@
  * 字段命名严格对齐《项目实施计划书》4.5 / 5.1 / 5.2 与《LabelHub 课题实现要求》:
  *   - 状态机:DRAFT → SUBMITTED → AI_REVIEWING → REVIEWING → APPROVED / RETURNED / REVISED → ACCEPTED / EXPORTED
  *   - 审核动作:APPROVE / RETURN / REVISE / ESCALATE_TO_DISPUTE
- *   - 抽检比例 / 双审一致率 / 争议样本是 4.6 数据看板的核心指标
+ *   - 抽检比例 / AI 一致率 / 争议样本是 4.6 数据看板的核心指标
  */
 
 import type { SchemaField, SchemaTab } from './schema';
@@ -196,9 +196,9 @@ export interface ReviewerOverview {
   todayDisputes: number;
   /** 我审核的累计条数 */
   reviewedTotal: number;
-  /** 与本组其他人对比的一致率 */
+  /** AI 一致率:AI 预审与我的人工最终裁决的严格一致比例 */
   consistencyRate: number;
-  /** 抽检覆盖率 */
+  /** PASS 抽检覆盖率:已复核的 PASS 样本 / 出结论窗口内全部 PASS 样本 */
   samplingCoverage: number;
 }
 
@@ -208,6 +208,7 @@ export interface ReviewerReportSummary {
   approveRate: number;
   returnRate: number;
   disputeRate: number;
+  /** AI 一致率:与 ReviewerOverview.consistencyRate 同口径 */
   aiConsistencyRate: number;
   reviewedTotal: number;
   trend: Array<{

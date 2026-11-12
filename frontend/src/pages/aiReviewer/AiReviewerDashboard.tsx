@@ -7,6 +7,7 @@ import {
   DashboardOutlined,
   ExclamationCircleFilled,
   LineChartOutlined,
+  QuestionCircleOutlined,
   ReloadOutlined,
   ThunderboltFilled,
 } from '@ant-design/icons';
@@ -15,6 +16,7 @@ import {
   Button,
   Card,
   Col,
+  Empty,
   Row,
   Segmented,
   Select,
@@ -50,6 +52,9 @@ import type {
   AiDailyTrend,
   AiDashboardKpi,
   AiDecisionDistribution,
+  AiQualityGroup,
+  AiQualityGroupBy,
+  AiQualityOverview,
   AiTaskVolume,
 } from '../../types/aiDashboard';
 import { AiAssistantIcon } from '../../components/icons';
@@ -65,15 +70,19 @@ const { Paragraph, Text, Title } = Typography;
  *   - 每日趋势折线图:近 7/30 天每日处理量(按决策分色)
  *   - 任务维度柱状图:各任务审核量对比
  *   - AI 通过率圆环进度图
+ *   - 预审质量:误杀率 / 漏检率 / 严格一致率 / AI 弃权率 + 按规则或任务分组的裁决对比
  *   - 最近作业列表
  *
- * 后端接口(拆成 4 个小接口):
+ * 后端接口(拆成 6 个小接口):
  *   GET /ai-review/dashboard/kpi
  *   GET /ai-review/dashboard/decisions
  *   GET /ai-review/dashboard/trend?days=7
  *   GET /ai-review/dashboard/tasks
+ *   GET /ai-review/dashboard/quality?days=30
+ *   GET /ai-review/dashboard/quality/groups?groupBy=rule&days=30
  *
  * 后端未实现时从现有 GET /ai-review/jobs 本地计算回落。
+ * 质量指标依赖人工最终裁决,jobs 列表算不出来,因此质量接口失败时显示空态而不是假数字。
  */
 
 /** 决策颜色:与 Owner 数据看板配色系一致,柔和不刺眼 */
@@ -83,7 +92,12 @@ const DECISION_COLORS: Record<string, string> = {
   REJECT: '#ef4444',
 };
 
-type AiOverviewChartKey = 'trend' | 'decisions' | 'passRate' | 'efficiency' | 'tasks';
+/** 质量比率统一保留 1 位小数,与 ReviewerOverview / OwnerDashboard 的展示精度一致 */
+function qualityPct(rate: number): string {
+  return `${(rate * 100).toFixed(1)}%`;
+}
+
+type AiOverviewChartKey = 'trend' | 'decisions' | 'passRate' | 'efficiency' | 'tasks' | 'quality';
 
 const AI_OVERVIEW_CHART_OPTIONS: { label: string; value: AiOverviewChartKey }[] = [
   { label: '每日审核量趋势', value: 'trend' },
@@ -91,6 +105,7 @@ const AI_OVERVIEW_CHART_OPTIONS: { label: string; value: AiOverviewChartKey }[] 
   { label: 'AI 通过率', value: 'passRate' },
   { label: '处理效率', value: 'efficiency' },
   { label: '任务审核量对比', value: 'tasks' },
+  { label: 'AI × 人工裁决分组', value: 'quality' },
 ];
 
 export default function AiReviewerDashboard() {
@@ -161,6 +176,15 @@ function AiReviewerOverview() {
   const [taskVolumes, setTaskVolumes] = useState<AiTaskVolume[]>([]);
   const [jobs, setJobs] = useState<AiReviewJob[]>([]);
 
+  // 预审质量:与运行量 KPI 分开加载,质量接口未就绪时只让质量区块显示空态
+  const [quality, setQuality] = useState<AiQualityOverview | null>(null);
+  const [qualityGroups, setQualityGroups] = useState<AiQualityGroup[]>([]);
+  const [qualityDays, setQualityDays] = useState<7 | 30>(30);
+  const [qualityGroupBy, setQualityGroupBy] = useState<AiQualityGroupBy>('rule');
+  const [qualityLoading, setQualityLoading] = useState(false);
+  /** 切换规则/任务分组时只让分组图表转圈,质量 KPI 卡不动 */
+  const [qualityGroupsLoading, setQualityGroupsLoading] = useState(false);
+
   /** 从仪表盘接口加载,失败时回落到 jobs 列表本地计算 */
   const load = useCallback(async (days: number) => {
     setLoading(true);
@@ -219,9 +243,44 @@ function AiReviewerOverview() {
     }
   }, [message]);
 
+  /**
+   * 加载预审质量概览与分组数据。
+   * 质量指标必须有人工最终裁决才算得出来,jobs 列表回落算不出,
+   * 因此失败时清空数据让卡片显示空态,绝不填假数字。
+   */
+  const loadQuality = useCallback(async (days: number, groupBy: AiQualityGroupBy) => {
+    setQualityLoading(true);
+    try {
+      const [overview, groups] = await Promise.all([
+        aiDashboardApi.getQuality({ days }),
+        aiDashboardApi.getQualityGroups(groupBy, { days }),
+      ]);
+      setQuality(overview);
+      setQualityGroups(groups);
+    } catch {
+      setQuality(null);
+      setQualityGroups([]);
+    } finally {
+      setQualityLoading(false);
+    }
+  }, []);
+
+  /** 仅刷新分组数据:切换规则/任务维度时质量 KPI 卡保持不动 */
+  const loadQualityGroups = useCallback(async (groupBy: AiQualityGroupBy, days: number) => {
+    setQualityGroupsLoading(true);
+    try {
+      setQualityGroups(await aiDashboardApi.getQualityGroups(groupBy, { days }));
+    } catch {
+      setQualityGroups([]);
+    } finally {
+      setQualityGroupsLoading(false);
+    }
+  }, []);
+
   // 仅首次挂载时整页加载一次;后续切换近 7/30 天只刷新趋势卡片
   useEffect(() => {
     void load(trendDays);
+    void loadQuality(30, 'rule');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -231,6 +290,17 @@ function AiReviewerOverview() {
     void loadTrend(days);
   }, [loadTrend]);
 
+  /** 切换质量窗口:概览与分组同源同窗口,必须一起刷新 */
+  const handleQualityDaysChange = useCallback((days: 7 | 30) => {
+    setQualityDays(days);
+    void loadQuality(days, qualityGroupBy);
+  }, [loadQuality, qualityGroupBy]);
+
+  const handleQualityGroupByChange = useCallback((groupBy: AiQualityGroupBy) => {
+    setQualityGroupBy(groupBy);
+    void loadQualityGroups(groupBy, qualityDays);
+  }, [loadQualityGroups, qualityDays]);
+
   /** 通过率圆环数据 */
   const passRateData = useMemo(() => {
     const rate = kpi?.passRate ?? 0;
@@ -239,6 +309,17 @@ function AiReviewerOverview() {
       { name: '其他', value: 100 - Math.round(rate * 100), fill: '#f1f5f9' },
     ];
   }, [kpi]);
+
+  /** 分组堆叠图数据:直接用后端计数,不在前端反推口径 */
+  const qualityChartData = useMemo(
+    () => qualityGroups.map((group) => ({
+      name: group.ruleVersion ? `${group.groupName} v${group.ruleVersion}` : group.groupName,
+      agree: group.strictAgreeCount,
+      miss: group.missCount,
+      falseReject: group.falseRejectCount,
+    })),
+    [qualityGroups],
+  );
 
   const renderTrendChartCard = () => (
     <Card
@@ -451,6 +532,71 @@ function AiReviewerOverview() {
     </Card>
   );
 
+  const renderQualityChartCard = () => (
+    <Card
+      title="AI × 人工裁决分组"
+      loading={qualityLoading}
+      className="ai-overview-chart-card"
+      extra={
+        <Space size={8} wrap>
+          {quality && (
+            <Tag color="processing">
+              已抽检 {quality.passReviewed}/{quality.passTotal}
+            </Tag>
+          )}
+          <Segmented
+            size="small"
+            value={qualityDays}
+            onChange={(v) => handleQualityDaysChange(v as 7 | 30)}
+            options={[
+              { label: '近 7 天', value: 7 },
+              { label: '近 30 天', value: 30 },
+            ]}
+          />
+          <Segmented
+            size="small"
+            value={qualityGroupBy}
+            onChange={(v) => handleQualityGroupByChange(v as AiQualityGroupBy)}
+            options={[
+              { label: '按规则', value: 'rule' },
+              { label: '按任务', value: 'task' },
+            ]}
+          />
+        </Space>
+      }
+    >
+      <Spin spinning={qualityGroupsLoading}>
+        {qualityChartData.length === 0 ? (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={quality ? '窗口内暂无已复核样本' : '质量接口未就绪'}
+          />
+        ) : (
+          <ResponsiveContainer width="100%" height={300}>
+            <BarChart data={qualityChartData} margin={{ top: 10, right: 30, left: 0, bottom: 0 }} barCategoryGap="32%">
+              <CartesianGrid strokeDasharray="3 3" stroke="#f0f2f7" vertical={false} />
+              <XAxis
+                dataKey="name"
+                tick={{ fontSize: 11, fill: '#94a3b8' }}
+                axisLine={{ stroke: '#e2e8f0' }}
+                tickLine={false}
+              />
+              <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} allowDecimals={false} />
+              <Tooltip
+                cursor={{ fill: 'rgba(47, 123, 255, 0.04)' }}
+                contentStyle={{ borderRadius: 10, border: '1px solid #eef0f5', fontSize: 12 }}
+              />
+              <Legend wrapperStyle={{ fontSize: 12 }} />
+              <Bar dataKey="agree" name="一致" stackId="a" fill="#22c55e" maxBarSize={32} />
+              <Bar dataKey="miss" name="漏检" stackId="a" fill="#f59e0b" maxBarSize={32} />
+              <Bar dataKey="falseReject" name="误杀" stackId="a" fill="#ef4444" maxBarSize={32} radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        )}
+      </Spin>
+    </Card>
+  );
+
   const renderOverviewChartCard = (chartKey: AiOverviewChartKey) => {
     switch (chartKey) {
       case 'decisions':
@@ -461,6 +607,8 @@ function AiReviewerOverview() {
         return renderEfficiencyChartCard();
       case 'tasks':
         return renderTaskVolumeChartCard();
+      case 'quality':
+        return renderQualityChartCard();
       case 'trend':
       default:
         return renderTrendChartCard();
@@ -478,7 +626,13 @@ function AiReviewerOverview() {
         <Button type="primary" icon={<AiAssistantIcon />} onClick={() => navigate('/ai-reviewer/jobs')}>
           查看 Job 队列
         </Button>
-        <Button icon={<ReloadOutlined />} onClick={() => void load(trendDays)}>
+        <Button
+          icon={<ReloadOutlined />}
+          onClick={() => {
+            void load(trendDays);
+            void loadQuality(qualityDays, qualityGroupBy);
+          }}
+        >
           刷新
         </Button>
         {usingFallback && <Tag color="gold">本地计算模式 · 仪表盘接口未就绪</Tag>}
@@ -523,6 +677,66 @@ function AiReviewerOverview() {
           </Card>
         </Col>
       </Row>
+
+      {/* 质量 KPI 行:复用运行量 KPI 行的样式类,移动端自动变 2×2。
+          质量接口失败时整行换成空态,不用假数字或 4 张「-」卡冒充有数据。 */}
+      {quality ? (
+        <Row gutter={16} className="row-equal ai-reviewer-overview-kpi-row ai-reviewer-overview-quality-row">
+          <Col xs={12} md={6}>
+            <Card className="owner-stat-card" loading={qualityLoading}>
+              <div className="owner-stat-label">
+                <CloseCircleFilled style={{ color: '#ef4444' }} /> 误杀率
+              </div>
+              <div className="owner-stat-value">{qualityPct(quality.falseRejectRate)}</div>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                AI 打回但人工通过 · 分母 {quality.rejectSamples} 条
+              </Text>
+            </Card>
+          </Col>
+          <Col xs={12} md={6}>
+            <Card className="owner-stat-card" loading={qualityLoading}>
+              <div className="owner-stat-label">
+                <ExclamationCircleFilled style={{ color: '#f59e0b' }} /> 漏检率
+              </div>
+              <div className="owner-stat-value">
+                {quality.passReviewed === 0 ? '无抽检样本' : qualityPct(quality.missRate)}
+              </div>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                AI 通过但人工打回 · 分母 {quality.passSamples} 条
+              </Text>
+            </Card>
+          </Col>
+          <Col xs={12} md={6}>
+            <Card className="owner-stat-card" loading={qualityLoading}>
+              <div className="owner-stat-label">
+                <CheckCircleFilled style={{ color: '#22c55e' }} /> 严格一致率
+              </div>
+              <div className="owner-stat-value owner-stat-primary">{qualityPct(quality.agreementRate)}</div>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                已复核 {quality.reviewedSamples} 条 · 含弃权样本做分母
+              </Text>
+            </Card>
+          </Col>
+          <Col xs={12} md={6}>
+            <Card className="owner-stat-card" loading={qualityLoading}>
+              <div className="owner-stat-label">
+                <QuestionCircleOutlined style={{ color: '#a855f7' }} /> AI 弃权率
+              </div>
+              <div className="owner-stat-value">{qualityPct(quality.needHumanRate)}</div>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                已出结论 {quality.decidedSamples} 条 · 含未复核
+              </Text>
+            </Card>
+          </Col>
+        </Row>
+      ) : (
+        <Card className="ai-overview-chart-card" loading={qualityLoading}>
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description="质量接口未就绪，无法统计 AI 与人工裁决的一致性"
+          />
+        </Card>
+      )}
 
       <div className="ai-reviewer-mobile-chart-panel">
         <div className="ai-reviewer-mobile-chart-switcher">
@@ -750,6 +964,9 @@ function AiReviewerOverview() {
           </BarChart>
         </ResponsiveContainer>
       </Card>
+
+      {/* 图表行 4:AI × 人工裁决分组(质量指标回流) */}
+      {renderQualityChartCard()}
       </div>
     </AiReviewerShell>
   );

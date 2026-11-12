@@ -9,8 +9,10 @@ import com.labelhub.backend.auth.ApiException;
 import com.labelhub.backend.auth.AuthenticatedUser;
 import com.labelhub.backend.task.TaskDeadlineSettlementService;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -97,6 +99,35 @@ class OwnerReviewServiceTest {
         .isInstanceOf(ApiException.class)
         .extracting("status")
         .isEqualTo(HttpStatus.BAD_REQUEST);
+  }
+
+  @Test
+  void workloadConsistencyUsesFinalVerdictSamplesAndZeroWhenReviewerHasNoAiSamples() {
+    LocalDateTime todayStart = LocalDate.now().atStartOfDay();
+    LocalDateTime tomorrowStart = LocalDate.now().plusDays(1).atStartOfDay();
+    LocalDateTime rangeStart = tomorrowStart.minusDays(7);
+    when(repository.countConsistency(1L, rangeStart, tomorrowStart))
+        .thenReturn(new OwnerReviewRepository.ConsistencyCounts(5, 11));
+    when(repository.countConsistencyByReviewer(1L, todayStart, tomorrowStart))
+        .thenReturn(Map.of(4L, new OwnerReviewRepository.ConsistencyCounts(4, 10)));
+    when(repository.listReviewerWorkloads(1L, todayStart, tomorrowStart, 8)).thenReturn(List.of(
+        new OwnerReviewRepository.ReviewerWorkloadRecord(4L, "Reviewer A", 12, 30),
+        new OwnerReviewRepository.ReviewerWorkloadRecord(5L, "Reviewer B", 3, 45)));
+
+    OwnerReviewOverviewResponse response = service.getOverview(ownerAuth(), 7);
+
+    assertThat(response.consistencyRate()).isEqualTo(0.455);
+    assertThat(response.reviewerWorkloads()).hasSize(2);
+    ReviewerWorkloadResponse withAiSamples = response.reviewerWorkloads().get(0);
+    assertThat(withAiSamples.reviewerId()).isEqualTo("4");
+    assertThat(withAiSamples.reviewerName()).isEqualTo("Reviewer A");
+    assertThat(withAiSamples.pending()).isZero();
+    assertThat(withAiSamples.reviewedToday()).isEqualTo(12);
+    assertThat(withAiSamples.avgDurationSec()).isEqualTo(30);
+    // 分母是 10 个最终裁决样本，不是 12 次裁决工作量，两个数字本来就不该相同。
+    assertThat(withAiSamples.consistencyRate()).isEqualTo(0.4);
+    assertThat(response.reviewerWorkloads().get(1).consistencyRate()).isZero();
+    verify(settlementService).settleExpiredTasks();
   }
 
   private OwnerReviewRepository.AuditLogRecord auditLog(String operatorRole) {

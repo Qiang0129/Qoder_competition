@@ -61,10 +61,11 @@ public class ReviewService {
     AuthenticatedUser reviewer = requireReviewer(authentication);
     int rangeDays = days == null || days < 1 ? 30 : Math.min(days, 365);
     LocalDateTime startAt = reportStartAt(rangeDays);
+    LocalDateTime endExclusive = reportEndExclusive();
     ReviewRepository.ReviewerAiConsistencyCounts consistency =
-        reviewRepository.countReviewerAiConsistency(reviewer.id(), startAt);
+        reviewRepository.countReviewerAiConsistency(reviewer.id(), startAt, endExclusive);
     ReviewRepository.ReviewerSamplingCoverageCounts coverage =
-        reviewRepository.countReviewerSamplingCoverage(reviewer.id(), startAt);
+        reviewRepository.countReviewerSamplingCoverage(reviewer.id(), startAt, endExclusive);
     return new ReviewerOverviewResponse(
         rangeDays,
         reviewRepository.countPendingBatches(reviewer.id()),
@@ -84,7 +85,7 @@ public class ReviewService {
         reviewRepository.countReviewerDecisions(reviewer.id(), startAt);
     long total = counts.approve() + counts.returnCount() + counts.dispute();
     ReviewRepository.ReviewerAiConsistencyCounts consistency =
-        reviewRepository.countReviewerAiConsistency(reviewer.id(), startAt);
+        reviewRepository.countReviewerAiConsistency(reviewer.id(), startAt, reportEndExclusive());
     List<ReviewerReportTrendPointResponse> trend = buildTrend(rangeDays, startAt, reviewer.id());
     return new ReviewerReportSummaryResponse(
         rangeDays,
@@ -248,6 +249,11 @@ public class ReviewService {
 
   private LocalDateTime reportStartAt(int rangeDays) {
     return LocalDate.now().minusDays(rangeDays - 1L).atStartOfDay();
+  }
+
+  /** 质量指标窗口上界取明日零点，与 owner / dashboard 侧的自然日窗口算法一致。 */
+  private LocalDateTime reportEndExclusive() {
+    return LocalDate.now().plusDays(1).atStartOfDay();
   }
 
   private double ratio(long value, long total) {

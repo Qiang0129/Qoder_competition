@@ -10,6 +10,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
@@ -55,18 +56,24 @@ public class OwnerReviewService {
     long humanReviewsInRange = repository.countHumanReviews(owner.id(), rangeStart, rangeEnd, HUMAN_DECISIONS);
     long returnedInRange = repository.countHumanReviews(owner.id(), rangeStart, rangeEnd, RETURN_DECISIONS);
 
+    // 工作量条统计的是「今日」，一致率必须用同一窗口，否则两个数字对不上。
+    Map<Long, OwnerReviewRepository.ConsistencyCounts> consistencyByReviewer =
+        repository.countConsistencyByReviewer(owner.id(), todayStart, tomorrowStart);
     List<ReviewerWorkloadResponse> workloads = repository
         .listReviewerWorkloads(owner.id(), todayStart, tomorrowStart, 8)
         .stream()
-        .map(record -> new ReviewerWorkloadResponse(
-            Long.toString(record.reviewerId()),
-            blankToDefault(record.reviewerName(), "Reviewer"),
-            0,
-            record.reviewedToday(),
-            record.avgDurationSec(),
-            record.consistencyTotal() == 0
-                ? 0D
-                : roundRate((double) record.consistencyMatched() / record.consistencyTotal())))
+        .map(record -> {
+          OwnerReviewRepository.ConsistencyCounts counts = consistencyByReviewer.get(record.reviewerId());
+          return new ReviewerWorkloadResponse(
+              Long.toString(record.reviewerId()),
+              blankToDefault(record.reviewerName(), "Reviewer"),
+              0,
+              record.reviewedToday(),
+              record.avgDurationSec(),
+              counts == null || counts.total() == 0
+                  ? 0D
+                  : roundRate((double) counts.matched() / counts.total()));
+        })
         .toList();
 
     return new OwnerReviewOverviewResponse(

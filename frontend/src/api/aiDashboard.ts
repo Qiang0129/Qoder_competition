@@ -5,6 +5,8 @@
  *   - GET /ai-review/dashboard/decisions    决策分布
  *   - GET /ai-review/dashboard/trend        每日趋势(支持 days 参数)
  *   - GET /ai-review/dashboard/tasks        任务维度审核量
+ *   - GET /ai-review/dashboard/quality      预审质量概览(裁决矩阵 + 误拒/漏放/弃权/抽检覆盖率)
+ *   - GET /ai-review/dashboard/quality/groups  按规则或任务分组的质量指标
  */
 
 import { apiRequest } from './client';
@@ -12,8 +14,28 @@ import type {
   AiDailyTrend,
   AiDashboardKpi,
   AiDecisionDistribution,
+  AiQualityGroup,
+  AiQualityGroupBy,
+  AiQualityOverview,
   AiTaskVolume,
 } from '../types/aiDashboard';
+
+/** 质量接口的可选过滤条件,undefined 表示不传该参数 */
+export interface AiQualityQuery {
+  days?: number;
+  taskId?: string;
+  ruleId?: string;
+}
+
+function buildQualityQuery(params: AiQualityQuery & { groupBy?: AiQualityGroupBy }) {
+  const searchParams = new URLSearchParams();
+  if (params.groupBy) searchParams.set('groupBy', params.groupBy);
+  if (params.days) searchParams.set('days', String(params.days));
+  if (params.taskId) searchParams.set('taskId', params.taskId);
+  if (params.ruleId) searchParams.set('ruleId', params.ruleId);
+  const query = searchParams.toString();
+  return query ? `?${query}` : '';
+}
 
 export const aiDashboardApi = {
   /** KPI 概览 */
@@ -34,5 +56,17 @@ export const aiDashboardApi = {
   /** 任务维度审核量(柱状图) */
   getTaskVolumes(): Promise<AiTaskVolume[]> {
     return apiRequest<AiTaskVolume[]>('/ai-review/dashboard/tasks');
+  },
+
+  /** 预审质量概览 */
+  getQuality(params: AiQualityQuery = {}): Promise<AiQualityOverview> {
+    return apiRequest<AiQualityOverview>(`/ai-review/dashboard/quality${buildQualityQuery(params)}`);
+  },
+
+  /** 按规则或任务分组的质量指标 */
+  getQualityGroups(groupBy: AiQualityGroupBy, params: AiQualityQuery = {}): Promise<AiQualityGroup[]> {
+    return apiRequest<AiQualityGroup[]>(
+      `/ai-review/dashboard/quality/groups${buildQualityQuery({ ...params, groupBy })}`,
+    );
   },
 };

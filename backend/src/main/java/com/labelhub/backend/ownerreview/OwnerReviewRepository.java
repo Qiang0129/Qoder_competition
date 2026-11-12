@@ -1,12 +1,16 @@
 package com.labelhub.backend.ownerreview;
 
+import com.labelhub.backend.ai.AiQualityMetrics;
+import com.labelhub.backend.ai.AiReviewQualityRepository;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -74,9 +78,12 @@ public class OwnerReviewRepository {
         """;
 
   private final JdbcTemplate jdbcTemplate;
+  private final AiReviewQualityRepository qualityRepository;
 
-  public OwnerReviewRepository(JdbcTemplate jdbcTemplate) {
+  public OwnerReviewRepository(
+      JdbcTemplate jdbcTemplate, AiReviewQualityRepository qualityRepository) {
     this.jdbcTemplate = jdbcTemplate;
+    this.qualityRepository = qualityRepository;
   }
 
   public long countPendingAnnotations(long ownerId) {
@@ -207,48 +214,42 @@ public class OwnerReviewRepository {
         Timestamp.valueOf(end));
   }
 
+  /** 任务发布者作用域下的 AI×人工严格一致率，口径统一委托 {@link AiQualityMetrics}。 */
   public ConsistencyCounts countConsistency(long ownerId, LocalDateTime start, LocalDateTime end) {
-    return jdbcTemplate.queryForObject(
-        """
-        SELECT
-          SUM(CASE
-            WHEN aj.decision = 'PASS'
-             AND LOWER(latest_hr.decision) IN ('approve', 'approved', 'revise', 'revised')
-            THEN 1
-            WHEN aj.decision = 'REJECT'
-             AND LOWER(latest_hr.decision) IN ('return', 'returned', 'reject', 'rejected')
-            THEN 1
-            ELSE 0
-          END) AS matched,
-          COUNT(*) AS total
-        FROM human_reviews latest_hr
-        JOIN annotations an ON an.id = latest_hr.annotation_id
-        JOIN assignments a ON a.id = an.assignment_id
-        JOIN tasks t ON t.id = a.task_id
-        JOIN ai_review_jobs aj ON aj.annotation_id = an.id
-        WHERE t.owner_id = ?
-          AND t.deleted_at IS NULL
-          AND a.status <> 'voided'
-          AND an.status <> 'voided'
-          AND aj.decision IN ('PASS', 'REJECT')
-        """ + allocatedReviewerFilter("latest_hr", "a") + """
-          AND latest_hr.id = (
-            SELECT hr2.id
-            FROM human_reviews hr2
-            WHERE hr2.annotation_id = an.id
-        """ + allocatedReviewerFilter("hr2", "a") + """
-            ORDER BY hr2.round_no DESC, hr2.id DESC
-            LIMIT 1
-          )
-          AND latest_hr.created_at >= ?
-          AND latest_hr.created_at < ?
-        """,
-        (rs, rowNum) -> new ConsistencyCounts(rs.getLong("matched"), rs.getLong("total")),
-        ownerId,
-        Timestamp.valueOf(start),
-        Timestamp.valueOf(end));
+    AiQualityMetrics.Summary summary = AiQualityMetrics.summarize(
+        qualityRepository.getQualityMatrix(ownerQualityFilter(ownerId, start, end)));
+    return new ConsistencyCounts(summary.strictAgreeCount(), summary.reviewedSamples());
   }
 
+  /**
+   * 按最终裁决人拆分的一致率，供复核员工作量条使用。
+   *
+   * <p>多轮复核时样本只归属最终裁决人；没有 AI 样本的复核员不会出现在结果里，由调用方补 0。
+   */
+  public Map<Long, ConsistencyCounts> countConsistencyByReviewer(
+      long ownerId, LocalDateTime start, LocalDateTime end) {
+    Map<Long, AiQualityMetrics.Summary> summaries = AiQualityMetrics.summarizeByReviewer(
+        qualityRepository.getQualityMatrixByReviewer(ownerQualityFilter(ownerId, start, end)));
+    Map<Long, ConsistencyCounts> counts = new LinkedHashMap<>();
+    summaries.forEach((reviewerId, summary) -> counts.put(
+        reviewerId, new ConsistencyCounts(summary.strictAgreeCount(), summary.reviewedSamples())));
+    return counts;
+  }
+
+  private AiReviewQualityRepository.QualityFilter ownerQualityFilter(
+      long ownerId, LocalDateTime start, LocalDateTime end) {
+    // 两份谓词都要传：最终裁决必须在已分配复核员的裁决里选，只在外层套会改变样本集合。
+    return new AiReviewQualityRepository.QualityFilter(
+        start, end, ownerId, null, null, null,
+        allocatedReviewerFilter("hr", "a"), allocatedReviewerFilter("hr2", "a"));
+  }
+
+  /**
+   * 复核员工作量：只统计裁决次数与平均耗时。
+   *
+   * <p>一致率由 {@link #countConsistencyByReviewer} 单独提供——工作量按裁决次数计，
+   * 准确率按最终裁决样本计，两者分母本来就不该相同。
+   */
   public List<ReviewerWorkloadRecord> listReviewerWorkloads(
       long ownerId,
       LocalDateTime start,
@@ -265,29 +266,12 @@ public class OwnerReviewRepository {
               WHEN an.submitted_at IS NOT NULL THEN TIMESTAMPDIFF(SECOND, an.submitted_at, hr.created_at)
               ELSE NULL
             END
-          )), 0) AS avg_duration_sec,
-          SUM(CASE
-            WHEN aj.decision = 'PASS'
-             AND LOWER(hr.decision) IN ('approve', 'approved', 'revise', 'revised')
-            THEN 1
-            WHEN aj.decision = 'REJECT'
-             AND LOWER(hr.decision) IN ('return', 'returned', 'reject', 'rejected')
-            THEN 1
-            ELSE 0
-          END) AS consistency_matched,
-          SUM(CASE WHEN aj.decision IN ('PASS', 'REJECT') THEN 1 ELSE 0 END) AS consistency_total
+          )), 0) AS avg_duration_sec
         FROM human_reviews hr
         JOIN users reviewer ON reviewer.id = hr.reviewer_id
         JOIN annotations an ON an.id = hr.annotation_id
         JOIN assignments a ON a.id = an.assignment_id
         JOIN tasks t ON t.id = a.task_id
-        LEFT JOIN ai_review_jobs aj ON aj.id = (
-          SELECT latest_job.id
-          FROM ai_review_jobs latest_job
-          WHERE latest_job.annotation_id = an.id
-          ORDER BY latest_job.finished_at DESC, latest_job.id DESC
-          LIMIT 1
-        )
         WHERE t.owner_id = ?
           AND t.deleted_at IS NULL
           AND a.status <> 'voided'
@@ -303,9 +287,7 @@ public class OwnerReviewRepository {
             rs.getLong("reviewer_id"),
             rs.getString("reviewer_name"),
             rs.getLong("reviewed_today"),
-            rs.getLong("avg_duration_sec"),
-            rs.getLong("consistency_matched"),
-            rs.getLong("consistency_total")),
+            rs.getLong("avg_duration_sec")),
         ownerId,
         Timestamp.valueOf(start),
         Timestamp.valueOf(end),
@@ -865,9 +847,7 @@ public class OwnerReviewRepository {
       long reviewerId,
       String reviewerName,
       long reviewedToday,
-      long avgDurationSec,
-      long consistencyMatched,
-      long consistencyTotal) {}
+      long avgDurationSec) {}
 
   public record ReviewerRecord(
       long reviewerId,

@@ -44,6 +44,9 @@ class AiReviewServiceLeaseTest {
   private AiReviewRepository repository;
 
   @Mock
+  private AiReviewQualityRepository qualityRepository;
+
+  @Mock
   private StateMachineService stateMachineService;
 
   private AiReviewProperties properties;
@@ -52,7 +55,8 @@ class AiReviewServiceLeaseTest {
   @BeforeEach
   void setUp() {
     properties = new AiReviewProperties();
-    service = new AiReviewService(repository, stateMachineService, new ObjectMapper(), properties);
+    service = new AiReviewService(
+        repository, qualityRepository, stateMachineService, new ObjectMapper(), properties);
     when(repository.lockJob(JOB_ID)).thenReturn(Optional.of(job("running", RUN_TOKEN, 0, 0)));
   }
 

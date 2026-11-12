@@ -13,6 +13,9 @@ import com.labelhub.backend.workflow.WorkflowEntityType;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -41,21 +44,28 @@ public class AiReviewService {
   private static final double DEFAULT_NEED_HUMAN_THRESHOLD = 70.0;
   private static final List<String> DASHBOARD_DECISIONS =
       List.of("PASS", "NEED_HUMAN_REVIEW", "REJECT");
+  /** 质量指标默认 30 天：7 天窗口内人工复核样本通常不足，比率噪声过大。 */
+  private static final int DEFAULT_QUALITY_DAYS = 30;
+  private static final int QUALITY_RULE_GROUP_LIMIT = 20;
+  private static final int QUALITY_TASK_GROUP_LIMIT = 10;
   /** 重试也不可能成功的错误码，用于老 agent 未上报 retryable 时的兜底判定。 */
   private static final List<String> NON_RETRYABLE_ERROR_CODES =
       List.of("AGENT_CONFIG_INVALID", "AGENT_AUTH_FAILED", "AGENT_INPUT_TOO_LARGE");
 
   private final AiReviewRepository aiReviewRepository;
+  private final AiReviewQualityRepository aiReviewQualityRepository;
   private final StateMachineService stateMachineService;
   private final ObjectMapper objectMapper;
   private final AiReviewProperties aiReviewProperties;
 
   public AiReviewService(
       AiReviewRepository aiReviewRepository,
+      AiReviewQualityRepository aiReviewQualityRepository,
       StateMachineService stateMachineService,
       ObjectMapper objectMapper,
       AiReviewProperties aiReviewProperties) {
     this.aiReviewRepository = aiReviewRepository;
+    this.aiReviewQualityRepository = aiReviewQualityRepository;
     this.stateMachineService = stateMachineService;
     this.objectMapper = objectMapper;
     this.aiReviewProperties = aiReviewProperties;
@@ -236,6 +246,71 @@ public class AiReviewService {
             record.pass(),
             record.needHuman(),
             record.reject()))
+        .toList();
+  }
+
+  public AiQualityOverviewResponse getQualityOverview(
+      Authentication authentication, Integer days, String taskId, String ruleId) {
+    requireAiManager(authentication);
+    int windowDays = normalizeDashboardDays(days == null ? DEFAULT_QUALITY_DAYS : days);
+    Long parsedTaskId = parseOptionalLong(taskId, "INVALID_TASK_ID");
+    Long parsedRuleId = parseOptionalLong(ruleId, "INVALID_AI_REVIEW_RULE_ID");
+    AiReviewQualityRepository.QualityFilter filter = qualityWindow(windowDays, parsedTaskId, parsedRuleId);
+    List<AiReviewQualityRepository.QualityMatrixRecord> cells = aiReviewQualityRepository.getQualityMatrix(filter);
+    AiQualityMetrics.Summary summary = AiQualityMetrics.summarize(cells);
+    AiReviewQualityRepository.DecisionWindowCountsRecord decided =
+        aiReviewQualityRepository.getDecisionWindowCounts(filter);
+    return new AiQualityOverviewResponse(
+        windowDays,
+        summary.reviewedSamples(),
+        summary.rejectSamples(),
+        summary.passSamples(),
+        summary.falseRejectCount(),
+        summary.missCount(),
+        summary.strictAgreeCount(),
+        summary.falseRejectRate(),
+        summary.missRate(),
+        summary.agreementRate(),
+        toMatrixCells(cells),
+        decided.decidedTotal(),
+        decided.needHumanTotal(),
+        ratio(decided.needHumanTotal(), decided.decidedTotal()),
+        decided.passTotal(),
+        decided.passReviewed(),
+        ratio(decided.passReviewed(), decided.passTotal()));
+  }
+
+  public List<AiQualityGroupResponse> getQualityGroups(
+      Authentication authentication, String groupBy, Integer days, String taskId) {
+    requireAiManager(authentication);
+    String normalizedGroupBy = normalizeQualityGroupBy(groupBy);
+    int windowDays = normalizeDashboardDays(days == null ? DEFAULT_QUALITY_DAYS : days);
+    Long parsedTaskId = parseOptionalLong(taskId, "INVALID_TASK_ID");
+    AiReviewQualityRepository.QualityFilter filter = qualityWindow(windowDays, parsedTaskId, null);
+    List<AiQualityMetrics.GroupSummary> summaries = AiQualityMetrics.summarizeByGroup(
+        aiReviewQualityRepository.getQualityGroupMatrix(normalizedGroupBy, filter));
+    int limit = "rule".equals(normalizedGroupBy) ? QUALITY_RULE_GROUP_LIMIT : QUALITY_TASK_GROUP_LIMIT;
+    // 立方体按「组 × 12 格」展开，SQL 里 LIMIT 会切掉某些组的格子，因此排序截断放在聚合之后。
+    return summaries.stream()
+        .sorted(Comparator
+            .comparingLong((AiQualityMetrics.GroupSummary group) -> group.summary().reviewedSamples())
+            .reversed()
+            .thenComparing(group -> Long.parseLong(group.groupKey()), Comparator.reverseOrder()))
+        .limit(limit)
+        .map(group -> new AiQualityGroupResponse(
+            group.groupKey(),
+            group.groupName(),
+            group.ruleVersion(),
+            group.summary().reviewedSamples(),
+            group.summary().rejectSamples(),
+            group.summary().falseRejectCount(),
+            group.summary().passSamples(),
+            group.summary().missCount(),
+            group.summary().needHumanCount(),
+            group.summary().strictAgreeCount(),
+            group.summary().falseRejectRate(),
+            group.summary().missRate(),
+            group.summary().agreementRate()))
         .toList();
   }
 
@@ -995,6 +1070,47 @@ public class AiReviewService {
 
   private String normalizeFrontendJobStatus(String status) {
     return "succeeded".equals(status) ? "success" : status;
+  }
+
+  private String normalizeQualityGroupBy(String groupBy) {
+    String normalized = groupBy == null ? "" : groupBy.trim().toLowerCase(Locale.ROOT);
+    if (!List.of("rule", "task").contains(normalized)) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "INVALID_AI_QUALITY_GROUP_BY",
+          "quality groupBy must be rule or task");
+    }
+    return normalized;
+  }
+
+  /** 质量窗口按自然日对齐，与 reviewer / owner 侧现有窗口算法一致；AI 管理员不限作用域。 */
+  private AiReviewQualityRepository.QualityFilter qualityWindow(int windowDays, Long taskId, Long ruleId) {
+    LocalDateTime endExclusive = LocalDate.now().plusDays(1).atStartOfDay();
+    return new AiReviewQualityRepository.QualityFilter(
+        endExclusive.minusDays(windowDays), endExclusive, null, null, taskId, ruleId, "", "");
+  }
+
+  /** 固定补零为 3×4=12 格，前端不需要处理稀疏数组。 */
+  private List<AiQualityMatrixCellResponse> toMatrixCells(
+      List<AiReviewQualityRepository.QualityMatrixRecord> cells) {
+    Map<String, Long> counts = new HashMap<>();
+    for (AiReviewQualityRepository.QualityMatrixRecord cell : cells) {
+      counts.put(cell.aiDecision() + "|" + cell.humanDecision(), cell.count());
+    }
+    List<AiQualityMatrixCellResponse> matrix = new ArrayList<>();
+    for (String aiDecision : AiQualityMetrics.AI_DECISIONS) {
+      for (String humanDecision : AiQualityMetrics.HUMAN_DECISIONS) {
+        matrix.add(new AiQualityMatrixCellResponse(
+            aiDecision,
+            humanDecision,
+            counts.getOrDefault(aiDecision + "|" + humanDecision, 0L)));
+      }
+    }
+    return matrix;
+  }
+
+  private double ratio(long value, long total) {
+    return total <= 0 ? 0D : (double) value / (double) total;
   }
 
   private Long parseOptionalLong(String value, String code) {

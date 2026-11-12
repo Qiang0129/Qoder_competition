@@ -1263,7 +1263,7 @@ function DisputeStatsCard({
           </div>
         </div>
         <div className="dispute-cell">
-          <div className="dispute-label">双审一致率</div>
+          <div className="dispute-label">AI 一致率</div>
           <div className="dispute-value">{(consistency * 100).toFixed(1)}%</div>
           <div className="dispute-bar">
             <span style={{ width: `${consistency * 100}%`, background: '#22c55e' }} />
