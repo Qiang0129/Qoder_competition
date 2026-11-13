@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftOutlined,
   CheckCircleFilled,
@@ -45,6 +45,10 @@ import type {
 
 type AiTab = 'PASS' | 'REJECT' | 'NEED_HUMAN_REVIEW';
 
+/** 待审分组按优先级展示：AI 建议打回最优先，人工复核其次，建议通过最后。 */
+const TAB_PRIORITY: AiTab[] = ['REJECT', 'NEED_HUMAN_REVIEW', 'PASS'];
+const PAGE_SIZE = 20;
+
 const decisionMeta: Record<AiReviewResult['decision'], { color: string; label: string }> = {
   PASS: { color: 'success', label: '建议通过' },
   REJECT: { color: 'error', label: '建议打回' },
@@ -84,7 +88,18 @@ export default function ReviewerAiWorkbench() {
   const [items, setItems] = useState<AnnotationToReview[]>([]);
   const [loading, setLoading] = useState(true);
   const [taskTitle, setTaskTitle] = useState('AI 预审');
-  const [tab, setTab] = useState<AiTab>('PASS');
+  const [tab, setTab] = useState<AiTab>('REJECT');
+  const [counts, setCounts] = useState<Record<AiTab, number>>({
+    PASS: 0,
+    NEED_HUMAN_REVIEW: 0,
+    REJECT: 0,
+  });
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [tabLoading, setTabLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  /** 快速切换分组时丢弃旧请求，避免旧数据覆盖当前分组。 */
+  const loadSeqRef = useRef(0);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [opinion, setOpinion] = useState('');
   const [todayApproved, setTodayApproved] = useState(0);
@@ -98,58 +113,122 @@ export default function ReviewerAiWorkbench() {
   const [revisionAnswer, setRevisionAnswer] = useState<Record<string, unknown>>({});
   const [revisionSubmitting, setRevisionSubmitting] = useState(false);
 
-  const loadAnnotations = useCallback(async () => {
+  const loadCounts = useCallback(async () => {
+    const [pass, needHuman, reject] = await Promise.all([
+      reviewerApi.listAiReviewAnnotations(taskId, { view, decision: 'PASS', page: 1, pageSize: 1 }),
+      reviewerApi.listAiReviewAnnotations(taskId, {
+        view,
+        decision: 'NEED_HUMAN_REVIEW',
+        page: 1,
+        pageSize: 1,
+      }),
+      reviewerApi.listAiReviewAnnotations(taskId, { view, decision: 'REJECT', page: 1, pageSize: 1 }),
+    ]);
+    const next: Record<AiTab, number> = {
+      PASS: pass.total,
+      NEED_HUMAN_REVIEW: needHuman.total,
+      REJECT: reject.total,
+    };
+    setCounts(next);
+    return next;
+  }, [taskId, view]);
+
+  const loadTab = useCallback(
+    async (target: AiTab, targetPage: number, append: boolean) => {
+      if (append) setLoadingMore(true);
+      else setTabLoading(true);
+      setError(null);
+      const seq = ++loadSeqRef.current;
+      try {
+        const resp = await reviewerApi.listAiReviewAnnotations(taskId, {
+          view,
+          decision: target,
+          page: targetPage,
+          pageSize: PAGE_SIZE,
+        });
+        if (seq !== loadSeqRef.current) return;
+        setItems((prev) => {
+          if (!append) return resp.items ?? [];
+          const seen = new Set(prev.map((it) => it.annotationId));
+          return [...prev, ...(resp.items ?? []).filter((it) => !seen.has(it.annotationId))];
+        });
+        setPage(targetPage);
+        setTotal(resp.total);
+        setCounts((prev) => ({ ...prev, [target]: resp.total }));
+      } catch (requestError) {
+        if (seq !== loadSeqRef.current) return;
+        const text = getApiErrorMessage(requestError, '加载任务标注失败');
+        setError(text);
+        message.error(text);
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setTabLoading(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [taskId, view, message],
+  );
+
+  const reloadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const resp = await reviewerApi.listAiReviewAnnotations(taskId, { pageSize: 200, view });
-      setItems(resp.items ?? []);
+      const next = await loadCounts();
+      const target = next[tab] > 0 ? tab : (TAB_PRIORITY.find((key) => next[key] > 0) ?? 'REJECT');
+      setTab(target);
+      await loadTab(target, 1, false);
     } catch (requestError) {
-      const text = getApiErrorMessage(requestError, '加载任务标注失败');
-      setError(text);
-      message.error(text);
+      setError(getApiErrorMessage(requestError, '加载任务标注失败'));
     } finally {
       setLoading(false);
     }
-  }, [taskId, message, view]);
+  }, [loadCounts, loadTab, tab]);
 
   useEffect(() => {
-    void loadAnnotations();
-  }, [loadAnnotations]);
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
+      try {
+        const next = await loadCounts();
+        if (cancelled) return;
+        const first = TAB_PRIORITY.find((key) => next[key] > 0) ?? 'REJECT';
+        setTab(first);
+        await loadTab(first, 1, false);
+      } catch (requestError) {
+        if (!cancelled) setError(getApiErrorMessage(requestError, '加载任务标注失败'));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadCounts, loadTab]);
 
   // 设置任务标题(真实接口下取第一条的 taskTitle)
   useEffect(() => {
     if (items.length > 0 && items[0].taskTitle) setTaskTitle(items[0].taskTitle);
   }, [items]);
 
-  const grouped = useMemo(() => {
-    const buckets: Record<AiTab, AnnotationToReview[]> = {
-      PASS: [],
-      REJECT: [],
-      NEED_HUMAN_REVIEW: [],
-    };
-    for (const it of items) {
-      const d = it.aiResult?.decision;
-      if (d && buckets[d]) buckets[d].push(it);
-    }
-    return buckets;
-  }, [items]);
-
-  const currentList = grouped[tab];
-
-  // 切换 tab 时自动选中该分组第一条
+  // 当前分组列表变化时，保证选中项仍然存在；不存在则选中第一条。
   useEffect(() => {
-    if (currentList.length > 0) {
-      if (!currentList.some((it) => it.annotationId === activeId)) {
-        setActiveId(currentList[0].annotationId);
+    if (items.length > 0) {
+      if (!items.some((it) => it.annotationId === activeId)) {
+        setActiveId(items[0].annotationId);
         setOpinion('');
       }
     } else {
       setActiveId(null);
     }
-    setSelectedIds(new Set());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, items]);
+  }, [items, activeId]);
+
+  // 当前分组审完或首次加载后列表为空但仍有剩余，自动回补第一页。
+  useEffect(() => {
+    if (!loading && !tabLoading && !loadingMore && items.length === 0 && total > 0) {
+      void loadTab(tab, 1, false);
+    }
+  }, [items.length, total, tab, loading, tabLoading, loadingMore, loadTab]);
 
   const active = useMemo(
     () => items.find((it) => it.annotationId === activeId) ?? null,
@@ -163,6 +242,8 @@ export default function ReviewerAiWorkbench() {
       next.delete(annotationId);
       return next;
     });
+    setCounts((prev) => ({ ...prev, [tab]: Math.max(0, prev[tab] - 1) }));
+    setTotal((prev) => Math.max(0, prev - 1));
   }
 
   async function commit(annotationId: string, decision: 'APPROVE' | 'RETURN') {
@@ -267,7 +348,7 @@ export default function ReviewerAiWorkbench() {
 
   function toggleSelectAll() {
     setSelectedIds((prev) => {
-      const allIds = currentList.map((it) => it.annotationId);
+      const allIds = items.map((it) => it.annotationId);
       const allSelected = allIds.length > 0 && allIds.every((id) => prev.has(id));
       return allSelected ? new Set() : new Set(allIds);
     });
@@ -275,7 +356,7 @@ export default function ReviewerAiWorkbench() {
 
   /** 批量裁决:对当前选中项依次提交 */
   async function batchCommit(decision: 'APPROVE' | 'RETURN') {
-    const ids = currentList
+    const ids = items
       .map((it) => it.annotationId)
       .filter((id) => selectedIds.has(id));
     if (ids.length === 0) return;
@@ -328,6 +409,11 @@ export default function ReviewerAiWorkbench() {
       if (succeededIds.length > 0) {
         const idSet = new Set(succeededIds);
         setItems((prev) => prev.filter((it) => !idSet.has(it.annotationId)));
+        setCounts((prev) => ({
+          ...prev,
+          [tab]: Math.max(0, prev[tab] - succeededIds.length),
+        }));
+        setTotal((prev) => Math.max(0, prev - succeededIds.length));
         setSelectedIds((prev) => {
           const next = new Set(prev);
           succeededIds.forEach((id) => next.delete(id));
@@ -348,14 +434,24 @@ export default function ReviewerAiWorkbench() {
     }
   }
 
-  const selectedCount = currentList.filter((it) => selectedIds.has(it.annotationId)).length;
-  const allSelected = currentList.length > 0 && selectedCount === currentList.length;
+  const selectedCount = items.filter((it) => selectedIds.has(it.annotationId)).length;
+  const allSelected = items.length > 0 && selectedCount === items.length;
+  const totalCount = counts.PASS + counts.NEED_HUMAN_REVIEW + counts.REJECT;
 
   const tabItems: { key: AiTab; label: string; count: number; tone: string }[] = [
-    { key: 'PASS', label: '建议通过', count: grouped.PASS.length, tone: 'pass' },
-    { key: 'NEED_HUMAN_REVIEW', label: '人工复核', count: grouped.NEED_HUMAN_REVIEW.length, tone: 'human' },
-    { key: 'REJECT', label: '建议打回', count: grouped.REJECT.length, tone: 'reject' },
+    { key: 'REJECT', label: '建议打回', count: counts.REJECT, tone: 'reject' },
+    { key: 'NEED_HUMAN_REVIEW', label: '人工复核', count: counts.NEED_HUMAN_REVIEW, tone: 'human' },
+    { key: 'PASS', label: '建议通过', count: counts.PASS, tone: 'pass' },
   ];
+
+  function handleTabChange(next: AiTab) {
+    if (next === tab) return;
+    setTab(next);
+    setSelectedIds(new Set());
+    setActiveId(null);
+    setOpinion('');
+    void loadTab(next, 1, false);
+  }
 
   return (
     <div className="ai-wb">
@@ -368,7 +464,7 @@ export default function ReviewerAiWorkbench() {
           <Tag color="default">已完成 · 仅查看</Tag>
         ) : (
           <Tag icon={<AiAssistantIcon />} color="processing">
-            共 {items.length} 条待审
+            共 {totalCount} 条待审
           </Tag>
         )}
       </div>
@@ -380,7 +476,7 @@ export default function ReviewerAiWorkbench() {
             type="error"
             showIcon
             message={error}
-            action={<Button size="small" onClick={() => void loadAnnotations()}>重试</Button>}
+            action={<Button size="small" onClick={() => void reloadAll()}>重试</Button>}
           />
         )}
         <div className="ai-wb-grid">
@@ -395,7 +491,7 @@ export default function ReviewerAiWorkbench() {
                     role="tab"
                     aria-selected={tab === t.key}
                     className={`ai-wb-tab is-${t.tone}${tab === t.key ? ' is-active' : ''}`}
-                    onClick={() => setTab(t.key)}
+                    onClick={() => handleTabChange(t.key)}
                   >
                     <span className="ai-wb-tab-label">{t.label}</span>
                     <span className="ai-wb-tab-count">{t.count}</span>
@@ -410,9 +506,13 @@ export default function ReviewerAiWorkbench() {
                     checked={allSelected}
                     indeterminate={selectedCount > 0 && !allSelected}
                     onChange={toggleSelectAll}
-                    disabled={currentList.length === 0}
+                    disabled={items.length === 0}
                   >
-                    {selectedCount > 0 ? `已选 ${selectedCount} 条` : '全选'}
+                    {selectedCount > 0
+                      ? `已选 ${selectedCount} 条`
+                      : items.length < total
+                        ? '全选已加载'
+                        : '全选'}
                   </Checkbox>
                   <div className="ai-wb-bulk-actions">
                     <Button
@@ -438,10 +538,14 @@ export default function ReviewerAiWorkbench() {
               )}
 
               <div className="ai-wb-list">
-                {currentList.length === 0 ? (
+                {tabLoading ? (
+                  <div style={{ display: 'flex', justifyContent: 'center', padding: 24 }}>
+                    <Spin />
+                  </div>
+                ) : items.length === 0 ? (
                   <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该分组暂无待审条目" />
                 ) : (
-                  currentList.map((it) => (
+                  items.map((it) => (
                     <AnnotationListItem
                       key={it.annotationId}
                       item={it}
@@ -455,6 +559,17 @@ export default function ReviewerAiWorkbench() {
                       }}
                     />
                   ))
+                )}
+                {!tabLoading && items.length < total && (
+                  <div style={{ padding: '8px 0' }}>
+                    <Button
+                      block
+                      loading={loadingMore}
+                      onClick={() => void loadTab(tab, page + 1, true)}
+                    >
+                      加载更多（已显示 {items.length} / {total}）
+                    </Button>
+                  </div>
                 )}
               </div>
             </div>
