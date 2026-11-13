@@ -23,6 +23,7 @@ import {
   Segmented,
   Space,
   Spin,
+  Switch,
   Tag,
   Timeline,
   Typography,
@@ -88,12 +89,25 @@ const defaultPromptSnapshot =
   + '{"scores": {...}, "verdict": "pass"|"reject"|"manual", "reason": "..."}';
 
 const MOBILE_PRE_REVIEW_QUEUE_PAGE_SIZE = 5;
+const JOB_POLL_INTERVAL_MS = 5000;
+
+/** 只比较会触发详情重新加载的字段，避免每次轮询都闪一次 loading。 */
+function jobVersionKey(job: AiReviewJob) {
+  return [
+    job.status,
+    job.decision ?? '',
+    job.finishedAt ?? '',
+    job.errorSummary ?? '',
+    job.retryCount ?? 0,
+  ].join('|');
+}
 
 export default function AiPreReviewQueue() {
   const { message } = AntdApp.useApp();
   const [jobs, setJobs] = useState<AiReviewJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
+  const [autoRefresh, setAutoRefresh] = useState(true);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [keyword, setKeyword] = useState('');
   const [selectedJob, setSelectedJob] = useState<AiReviewJob | null>(null);
@@ -113,6 +127,15 @@ export default function AiPreReviewQueue() {
   // 左栏高度动态跟随右栏:用 ResizeObserver 监听右栏高度变化,实时设置左栏 height
   const leftPanelRef = useRef<HTMLDivElement>(null);
   const rightPanelRef = useRef<HTMLDivElement>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const pollInFlightRef = useRef(false);
+  /** 筛选切换或手动刷新时丢弃旧请求，避免旧列表覆盖新筛选结果。 */
+  const loadSeqRef = useRef(0);
+
+  const hasActiveJobs = useMemo(
+    () => jobs.some((job) => job.status === 'pending' || job.status === 'running'),
+    [jobs],
+  );
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -155,30 +178,98 @@ export default function AiPreReviewQueue() {
     return () => observer.disconnect();
   });
 
-  /** 加载 Job 列表 */
-  const loadJobs = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await aiReviewApi.listJobs({
-        status: statusFilter === 'all' ? undefined : statusFilter,
-        page: 1,
-        pageSize: 200,
-      });
-      setJobs(res.items ?? []);
-      setListError(null);
-    } catch (error) {
-      const errorMessage = getApiErrorMessage(error, 'AI 预审队列加载失败');
-      setListError(errorMessage);
-      message.error(errorMessage);
-      setJobs([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter, message]);
+  /** 加载 Job 列表；silent 用于自动刷新，不显示整页 loading、不弹错误。 */
+  const loadJobs = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = options?.silent ?? false;
+      if (!silent) setLoading(true);
+      const seq = ++loadSeqRef.current;
+      try {
+        const res = await aiReviewApi.listJobs({
+          status: statusFilter === 'all' ? undefined : statusFilter,
+          page: 1,
+          pageSize: 200,
+        });
+        if (seq !== loadSeqRef.current) return;
+        const next = res.items ?? [];
+        setJobs(next);
+        setListError(null);
+        setSelectedJob((prev) => {
+          if (!prev) return prev;
+          const updated = next.find((job) => job.jobId === prev.jobId);
+          if (!updated) return null;
+          return jobVersionKey(updated) === jobVersionKey(prev) ? prev : updated;
+        });
+      } catch (error) {
+        if (seq !== loadSeqRef.current) return;
+        if (silent) return;
+        const errorMessage = getApiErrorMessage(error, 'AI 预审队列加载失败');
+        setListError(errorMessage);
+        message.error(errorMessage);
+        setJobs([]);
+      } finally {
+        if (!silent && seq === loadSeqRef.current) setLoading(false);
+      }
+    },
+    [statusFilter, message],
+  );
 
   useEffect(() => {
     void loadJobs();
   }, [loadJobs]);
+
+  // 有活跃 job 且开关开启时，每 5 秒静默刷新一次；请求结束后再排下一次，避免叠加。
+  useEffect(() => {
+    if (!autoRefresh || !hasActiveJobs) return;
+    let cancelled = false;
+    const schedule = () => {
+      pollTimerRef.current = window.setTimeout(async () => {
+        if (cancelled) return;
+        if (document.hidden || pollInFlightRef.current) {
+          schedule();
+          return;
+        }
+        pollInFlightRef.current = true;
+        try {
+          await loadJobs({ silent: true });
+        } finally {
+          pollInFlightRef.current = false;
+        }
+        if (!cancelled) schedule();
+      }, JOB_POLL_INTERVAL_MS);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, [autoRefresh, hasActiveJobs, loadJobs]);
+
+  // 从后台标签页返回时立即补一次刷新。
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible'
+        && autoRefresh
+        && hasActiveJobs
+        && !pollInFlightRef.current
+      ) {
+        pollInFlightRef.current = true;
+        void loadJobs({ silent: true }).finally(() => {
+          pollInFlightRef.current = false;
+        });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [autoRefresh, hasActiveJobs, loadJobs]);
+
+  useEffect(() => {
+    if (!selectedJob) setMobileDetailOpen(false);
+  }, [selectedJob]);
 
   /** 选中 Job 后加载 AI 预审结果 */
   useEffect(() => {
@@ -349,6 +440,16 @@ export default function AiPreReviewQueue() {
           <Button className="ai-pre-review-refresh" icon={<ReloadOutlined />} onClick={() => void loadJobs()}>
             刷新
           </Button>
+          <Space size={6}>
+            <Switch
+              size="small"
+              checked={autoRefresh}
+              onChange={setAutoRefresh}
+              aria-label="自动刷新"
+            />
+            <Text type="secondary">自动刷新</Text>
+            {autoRefresh && hasActiveJobs && <Tag color="processing">5 秒刷新中</Tag>}
+          </Space>
         </Space>
       </Card>
 
