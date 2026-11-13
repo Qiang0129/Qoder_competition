@@ -759,7 +759,13 @@ public class AiReviewRepository {
             WHEN aj.started_at IS NOT NULL AND aj.finished_at IS NOT NULL
             THEN TIMESTAMPDIFF(SECOND, aj.started_at, aj.finished_at)
             ELSE NULL
-          END) AS avg_duration_sec
+          END) AS avg_duration_sec,
+          COALESCE(SUM(aj.input_tokens), 0) AS input_tokens,
+          COALESCE(SUM(aj.output_tokens), 0) AS output_tokens,
+          COALESCE(SUM(aj.total_tokens), 0) AS total_tokens,
+          COALESCE(SUM(CASE
+            WHEN aj.status = 'succeeded' AND aj.total_tokens IS NOT NULL
+            THEN 1 ELSE 0 END), 0) AS token_job_count
         FROM ai_review_jobs aj
         JOIN annotations an ON an.id = aj.annotation_id
         JOIN assignments a ON a.id = an.assignment_id
@@ -774,7 +780,11 @@ public class AiReviewRepository {
             toLong(rs.getObject("running_jobs")),
             toLong(rs.getObject("need_human_jobs")),
             toLong(rs.getObject("pass_jobs")),
-            toDouble(rs.getObject("avg_duration_sec"))));
+            toDouble(rs.getObject("avg_duration_sec")),
+            toLong(rs.getObject("input_tokens")),
+            toLong(rs.getObject("output_tokens")),
+            toLong(rs.getObject("total_tokens")),
+            toLong(rs.getObject("token_job_count"))));
   }
 
   public List<DashboardDecisionCountRecord> listDashboardDecisionCounts() {
@@ -1115,7 +1125,11 @@ public class AiReviewRepository {
       long runningJobs,
       long needHumanJobs,
       long passJobs,
-      Double avgDurationSec) {}
+      Double avgDurationSec,
+      long inputTokens,
+      long outputTokens,
+      long totalTokens,
+      long tokenJobCount) {}
 
   public record DashboardDecisionCountRecord(
       String decision,

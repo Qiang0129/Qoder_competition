@@ -46,6 +46,12 @@ export interface AiDashboardKpi {
   passRate: number;
   /** 平均处理时长(秒) */
   avgDurationSec: number;
+  /** Token 总量 */
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  /** 有 Token 的 succeeded job 平均 Token */
+  avgTokensPerJob: number;
 }
 
 /** 仪表盘完整数据(聚合接口返回) */

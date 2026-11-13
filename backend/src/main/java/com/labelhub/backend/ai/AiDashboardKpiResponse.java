@@ -8,4 +8,8 @@ public record AiDashboardKpiResponse(
     long runningJobs,
     long needHumanJobs,
     double passRate,
-    double avgDurationSec) {}
+    double avgDurationSec,
+    long inputTokens,
+    long outputTokens,
+    long totalTokens,
+    double avgTokensPerJob) {}

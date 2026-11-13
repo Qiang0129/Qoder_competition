@@ -951,11 +951,14 @@ function buildTimeline(job: AiReviewJob) {
   });
 
   if (job.startedAt) {
+    const tokenText = job.totalTokens == null
+      ? 'tokens 未记录'
+      : `tokens ${job.totalTokens.toLocaleString()}（输入 ${job.inputTokens ?? '-'} / 输出 ${job.outputTokens ?? '-'}）`;
     items.push({
       color: 'blue',
       children: (
         <span style={{ fontSize: 12 }}>
-          <Text strong>llm</Text> 调用模型 · tokens 估算
+          <Text strong>llm</Text> 调用模型 · {tokenText}
           <br />
           <Text type="secondary">{job.startedAt}</Text>
         </span>

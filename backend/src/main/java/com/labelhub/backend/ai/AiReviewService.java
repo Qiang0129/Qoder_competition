@@ -275,6 +275,9 @@ public class AiReviewService {
     double passRate = record.succeededJobs() == 0
         ? 0D
         : (double) record.passJobs() / record.succeededJobs();
+    double avgTokensPerJob = record.tokenJobCount() == 0
+        ? 0D
+        : (double) record.totalTokens() / record.tokenJobCount();
     return new AiDashboardKpiResponse(
         record.totalJobs(),
         record.succeededJobs(),
@@ -283,7 +286,11 @@ public class AiReviewService {
         record.runningJobs(),
         record.needHumanJobs(),
         passRate,
-        record.avgDurationSec() == null ? 0D : record.avgDurationSec());
+        record.avgDurationSec() == null ? 0D : record.avgDurationSec(),
+        record.inputTokens(),
+        record.outputTokens(),
+        record.totalTokens(),
+        avgTokensPerJob);
   }
 
   public List<AiDecisionDistributionResponse> getDashboardDecisionDistribution(Authentication authentication) {

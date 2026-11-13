@@ -738,6 +738,28 @@ function AiReviewerOverview() {
         </Card>
       )}
 
+      {/* Token KPI 行：只展示用量，不做金额换算。 */}
+      <Row gutter={16} className="row-equal ai-reviewer-overview-kpi-row ai-reviewer-overview-token-row">
+        <Col xs={12} md={12}>
+          <Card className="owner-stat-card" loading={loading}>
+            <div className="owner-stat-label"><DashboardOutlined /> 总 Token</div>
+            <div className="owner-stat-value">{(kpi?.totalTokens ?? 0).toLocaleString()}</div>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              输入 {(kpi?.inputTokens ?? 0).toLocaleString()} · 输出 {(kpi?.outputTokens ?? 0).toLocaleString()}
+            </Text>
+          </Card>
+        </Col>
+        <Col xs={12} md={12}>
+          <Card className="owner-stat-card" loading={loading}>
+            <div className="owner-stat-label"><DashboardOutlined /> 平均 Token / 作业</div>
+            <div className="owner-stat-value">{Math.round(kpi?.avgTokensPerJob ?? 0).toLocaleString()}</div>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              仅统计有 Token 的成功作业
+            </Text>
+          </Card>
+        </Col>
+      </Row>
+
       <div className="ai-reviewer-mobile-chart-panel">
         <div className="ai-reviewer-mobile-chart-switcher">
           <Text strong>统计图表</Text>
@@ -983,6 +1005,12 @@ function computeKpiFromJobs(jobs: AiReviewJob[]): AiDashboardKpi {
   const needHuman = jobs.filter((j) => j.decision === 'NEED_HUMAN_REVIEW').length;
   const passCount = jobs.filter((j) => j.decision === 'PASS').length;
   const passRate = succeeded > 0 ? passCount / succeeded : 0;
+  const inputTokens = jobs.reduce((sum, job) => sum + (job.inputTokens ?? 0), 0);
+  const outputTokens = jobs.reduce((sum, job) => sum + (job.outputTokens ?? 0), 0);
+  const totalTokens = jobs.reduce((sum, job) => sum + (job.totalTokens ?? 0), 0);
+  const tokenJobCount = jobs.filter(
+    (job) => job.status === 'success' && job.totalTokens != null,
+  ).length;
   return {
     totalJobs: total,
     succeededJobs: succeeded,
@@ -992,6 +1020,10 @@ function computeKpiFromJobs(jobs: AiReviewJob[]): AiDashboardKpi {
     needHumanJobs: needHuman,
     passRate,
     avgDurationSec: 0, // 无法从 jobs 列表计算
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    avgTokensPerJob: tokenJobCount > 0 ? totalTokens / tokenJobCount : 0,
   };
 }
 

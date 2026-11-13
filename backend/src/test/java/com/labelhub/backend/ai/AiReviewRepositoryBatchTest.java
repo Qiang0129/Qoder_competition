@@ -39,6 +39,25 @@ class AiReviewRepositoryBatchTest {
   }
 
   @Test
+  void dashboardKpiSqlAggregatesTokens() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    AiReviewRepository repository = new AiReviewRepository(jdbc);
+    when(jdbc.queryForObject(anyString(), any(RowMapper.class)))
+        .thenReturn(new AiReviewRepository.DashboardKpiRecord(
+            0, 0, 0, 0, 0, 0, 0, 0D, 0, 0, 0, 0));
+
+    repository.getDashboardKpi();
+
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    verify(jdbc).queryForObject(sql.capture(), any(RowMapper.class));
+    assertThat(sql.getValue())
+        .contains("SUM(aj.input_tokens)")
+        .contains("SUM(aj.output_tokens)")
+        .contains("SUM(aj.total_tokens)")
+        .contains("token_job_count");
+  }
+
+  @Test
   void previewSampleSqlFiltersVoidedAndDeleted() {
     JdbcTemplate jdbc = mock(JdbcTemplate.class);
     AiReviewRepository repository = new AiReviewRepository(jdbc);

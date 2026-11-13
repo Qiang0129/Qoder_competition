@@ -88,6 +88,10 @@ export interface AiReviewJob {
   /** 失败时的最后一次错误信息 */
   lastError?: string;
   errorSummary?: string;
+  /** 本次模型调用的 token 用量；旧数据可能为空 */
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
   createdAt: string;
   availableAt?: string;
   startedAt?: string;
