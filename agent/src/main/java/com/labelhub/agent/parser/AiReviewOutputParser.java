@@ -29,6 +29,7 @@ public class AiReviewOutputParser {
         text(result, "comment"),
         arrayOrEmpty(result.path("riskFlags")),
         arrayOrEmpty(result.path("evidence")),
+        arrayOrEmpty(result.path("fieldIssues")),
         responseJson,
         modelName,
         Math.toIntExact(Math.min(latencyMs, Integer.MAX_VALUE)),

@@ -169,6 +169,7 @@ class LabelerReturnedItemsServiceTest {
         66.0,
         "[]",
         "[]",
+        "[]",
         1,
         "RETURNED",
         reviewDecision,

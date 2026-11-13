@@ -67,9 +67,10 @@ public class ReviewController {
       Authentication authentication,
       @PathVariable String batchId,
       @RequestParam(required = false) String decision,
+      @RequestParam(required = false) Boolean pendingOnly,
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer pageSize) {
-    return reviewService.listAnnotations(authentication, batchId, decision, page, pageSize);
+    return reviewService.listAnnotations(authentication, batchId, decision, pendingOnly, page, pageSize);
   }
 
   @GetMapping("/ai-review/tasks")

@@ -327,6 +327,31 @@ function AiPreRejectDetail({ item }: { item: LabelerReturnedItem }) {
       {item.aiEvidence.length > 0 ? (
         <ReturnedReasonBox title="证据" content={item.aiEvidence.join('；')} />
       ) : null}
+      {(item.aiFieldIssues?.length ?? 0) > 0 ? (
+        <div className="returned-detail-block">
+          <div className="returned-detail-tags">
+            <Tag color="orange">字段问题</Tag>
+          </div>
+          <div style={{ display: 'grid', gap: 6 }}>
+            {item.aiFieldIssues?.map((issue, index) => (
+              <div key={`${issue.fieldName}-${index}`} className="returned-ai-field-issue">
+                <div className="returned-detail-tags">
+                  <Tag color={issue.severity === 'high' ? 'error' : issue.severity === 'medium' ? 'warning' : 'default'}>
+                    {issue.severity === 'high' ? '高' : issue.severity === 'medium' ? '中' : '低'}
+                  </Tag>
+                  <Tag>{issue.fieldLabel || issue.fieldName}</Tag>
+                  <span>{issue.message}</span>
+                </div>
+                {issue.suggestion ? (
+                  <Typography.Text type="secondary" className="returned-help-text">
+                    建议：{issue.suggestion}
+                  </Typography.Text>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -10,6 +10,7 @@ public record AiReviewCompleteRequest(
     String comment,
     JsonNode riskFlags,
     JsonNode evidence,
+    JsonNode fieldIssues,
     String promptSnapshot,
     JsonNode responseJson,
     String modelName,

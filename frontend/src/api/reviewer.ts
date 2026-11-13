@@ -155,7 +155,7 @@ export const reviewerApi = {
   /** 待审批次列表 */
   listBatches(
     params: {
-      status?: 'pending' | 'in_review' | 'completed' | 'all';
+      status?: 'pending' | 'active' | 'in_review' | 'completed' | 'all';
       keyword?: string;
       page?: number;
       pageSize?: number;
@@ -180,10 +180,11 @@ export const reviewerApi = {
   /** 拉取某批次内待审条目 */
   async listAnnotations(
     batchId: string,
-    params: { decision?: string; page?: number; pageSize?: number } = {},
+    params: { decision?: string; pendingOnly?: boolean; page?: number; pageSize?: number } = {},
   ): Promise<ReviewerPageResult<AnnotationToReview>> {
     const search = new URLSearchParams();
     if (params.decision) search.set('decision', params.decision);
+    if (params.pendingOnly) search.set('pendingOnly', 'true');
     if (params.page) search.set('page', String(params.page));
     if (params.pageSize) search.set('pageSize', String(params.pageSize));
     const qs = search.toString();

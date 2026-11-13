@@ -82,6 +82,11 @@ class AiReviewOrchestratorTest {
     assertThat(captured.get().userPrompt()).contains("标注质量校验").contains("原始题干");
     assertThat(captured.get().outputSchema().path("properties").path("scores").path("properties").has("accuracy"))
         .isTrue();
+    assertThat(captured.get().outputSchema().path("required").toString()).contains("fieldIssues");
+    assertThat(captured.get().outputSchema().path("properties").path("fieldIssues")
+        .path("items").path("required").toString())
+        .contains("suggestion")
+        .contains("evidence");
 
     assertThat(result.decision()).isEqualTo("PASS");
     assertThat(result.totalScore()).isEqualTo(88.0);

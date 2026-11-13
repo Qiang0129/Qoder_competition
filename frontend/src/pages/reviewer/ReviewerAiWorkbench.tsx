@@ -30,6 +30,7 @@ import {
   RichTextMarkdown,
 } from '../../modules/schema';
 import type {
+  AiReviewFieldIssue,
   AiReviewResult,
   AnnotationToReview,
 } from '../../types/reviewer';
@@ -53,6 +54,12 @@ const decisionMeta: Record<AiReviewResult['decision'], { color: string; label: s
   PASS: { color: 'success', label: '建议通过' },
   REJECT: { color: 'error', label: '建议打回' },
   NEED_HUMAN_REVIEW: { color: 'warning', label: '人工复核' },
+};
+
+const fieldIssueSeverityMeta: Record<'high' | 'medium' | 'low', { color: string; label: string }> = {
+  high: { color: 'error', label: '高' },
+  medium: { color: 'warning', label: '中' },
+  low: { color: 'default', label: '低' },
 };
 
 /** 已完成视图下用于展示当前 reviewer 的最终人工裁决。后端 decision 已统一大写。 */
@@ -170,10 +177,49 @@ export default function ReviewerAiWorkbench() {
     [taskId, view, message],
   );
 
+  const loadPending = useCallback(
+    async (targetPage: number, append: boolean) => {
+      if (append) setLoadingMore(true);
+      else setTabLoading(true);
+      setError(null);
+      const seq = ++loadSeqRef.current;
+      try {
+        const resp = await reviewerApi.listAnnotations(taskId, {
+          pendingOnly: true,
+          page: targetPage,
+          pageSize: PAGE_SIZE,
+        });
+        if (seq !== loadSeqRef.current) return;
+        setItems((prev) => {
+          if (!append) return resp.items ?? [];
+          const seen = new Set(prev.map((it) => it.annotationId));
+          return [...prev, ...(resp.items ?? []).filter((it) => !seen.has(it.annotationId))];
+        });
+        setPage(targetPage);
+        setTotal(resp.total);
+      } catch (requestError) {
+        if (seq !== loadSeqRef.current) return;
+        const text = getApiErrorMessage(requestError, '加载待审题目失败');
+        setError(text);
+        message.error(text);
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setTabLoading(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [taskId, message],
+  );
+
   const reloadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
+      if (!readOnly) {
+        await loadPending(1, false);
+        return;
+      }
       const next = await loadCounts();
       const target = next[tab] > 0 ? tab : (TAB_PRIORITY.find((key) => next[key] > 0) ?? 'REJECT');
       setTab(target);
@@ -183,13 +229,17 @@ export default function ReviewerAiWorkbench() {
     } finally {
       setLoading(false);
     }
-  }, [loadCounts, loadTab, tab]);
+  }, [loadCounts, loadPending, loadTab, readOnly, tab]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setLoading(true);
       try {
+        if (!readOnly) {
+          await loadPending(1, false);
+          return;
+        }
         const next = await loadCounts();
         if (cancelled) return;
         const first = TAB_PRIORITY.find((key) => next[key] > 0) ?? 'REJECT';
@@ -204,7 +254,7 @@ export default function ReviewerAiWorkbench() {
     return () => {
       cancelled = true;
     };
-  }, [loadCounts, loadTab]);
+  }, [loadCounts, loadPending, loadTab, readOnly]);
 
   // 设置任务标题(真实接口下取第一条的 taskTitle)
   useEffect(() => {
@@ -226,9 +276,9 @@ export default function ReviewerAiWorkbench() {
   // 当前分组审完或首次加载后列表为空但仍有剩余，自动回补第一页。
   useEffect(() => {
     if (!loading && !tabLoading && !loadingMore && items.length === 0 && total > 0) {
-      void loadTab(tab, 1, false);
+      void (readOnly ? loadTab(tab, 1, false) : loadPending(1, false));
     }
-  }, [items.length, total, tab, loading, tabLoading, loadingMore, loadTab]);
+  }, [items.length, total, tab, readOnly, loading, tabLoading, loadingMore, loadTab, loadPending]);
 
   const active = useMemo(
     () => items.find((it) => it.annotationId === activeId) ?? null,
@@ -242,7 +292,9 @@ export default function ReviewerAiWorkbench() {
       next.delete(annotationId);
       return next;
     });
-    setCounts((prev) => ({ ...prev, [tab]: Math.max(0, prev[tab] - 1) }));
+    if (readOnly) {
+      setCounts((prev) => ({ ...prev, [tab]: Math.max(0, prev[tab] - 1) }));
+    }
     setTotal((prev) => Math.max(0, prev - 1));
   }
 
@@ -409,10 +461,12 @@ export default function ReviewerAiWorkbench() {
       if (succeededIds.length > 0) {
         const idSet = new Set(succeededIds);
         setItems((prev) => prev.filter((it) => !idSet.has(it.annotationId)));
-        setCounts((prev) => ({
-          ...prev,
-          [tab]: Math.max(0, prev[tab] - succeededIds.length),
-        }));
+        if (readOnly) {
+          setCounts((prev) => ({
+            ...prev,
+            [tab]: Math.max(0, prev[tab] - succeededIds.length),
+          }));
+        }
         setTotal((prev) => Math.max(0, prev - succeededIds.length));
         setSelectedIds((prev) => {
           const next = new Set(prev);
@@ -436,7 +490,9 @@ export default function ReviewerAiWorkbench() {
 
   const selectedCount = items.filter((it) => selectedIds.has(it.annotationId)).length;
   const allSelected = items.length > 0 && selectedCount === items.length;
-  const totalCount = counts.PASS + counts.NEED_HUMAN_REVIEW + counts.REJECT;
+  const totalCount = readOnly
+    ? counts.PASS + counts.NEED_HUMAN_REVIEW + counts.REJECT
+    : total;
 
   const tabItems: { key: AiTab; label: string; count: number; tone: string }[] = [
     { key: 'REJECT', label: '建议打回', count: counts.REJECT, tone: 'reject' },
@@ -483,21 +539,23 @@ export default function ReviewerAiWorkbench() {
           {/* 左栏:列表 */}
           <div className="ai-wb-list-col">
             <div className="ai-wb-list-inner">
-              <div className="ai-wb-tabs" role="tablist">
-                {tabItems.map((t) => (
-                  <button
-                    key={t.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={tab === t.key}
-                    className={`ai-wb-tab is-${t.tone}${tab === t.key ? ' is-active' : ''}`}
-                    onClick={() => handleTabChange(t.key)}
-                  >
-                    <span className="ai-wb-tab-label">{t.label}</span>
-                    <span className="ai-wb-tab-count">{t.count}</span>
-                  </button>
-                ))}
-              </div>
+              {readOnly && (
+                <div className="ai-wb-tabs" role="tablist">
+                  {tabItems.map((t) => (
+                    <button
+                      key={t.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={tab === t.key}
+                      className={`ai-wb-tab is-${t.tone}${tab === t.key ? ' is-active' : ''}`}
+                      onClick={() => handleTabChange(t.key)}
+                    >
+                      <span className="ai-wb-tab-label">{t.label}</span>
+                      <span className="ai-wb-tab-count">{t.count}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {/* 批量操作栏:已完成视图(只读)下隐藏,避免误触 */}
               {!readOnly && (
@@ -543,7 +601,14 @@ export default function ReviewerAiWorkbench() {
                     <Spin />
                   </div>
                 ) : items.length === 0 ? (
-                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该分组暂无待审条目" />
+                  <Empty
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description={
+                      readOnly
+                        ? '该分组暂无已审条目'
+                        : '暂无待审条目；如 AI 正在预审，请稍后刷新'
+                    }
+                  />
                 ) : (
                   items.map((it) => (
                     <AnnotationListItem
@@ -565,7 +630,11 @@ export default function ReviewerAiWorkbench() {
                     <Button
                       block
                       loading={loadingMore}
-                      onClick={() => void loadTab(tab, page + 1, true)}
+                      onClick={() =>
+                        void (readOnly
+                          ? loadTab(tab, page + 1, true)
+                          : loadPending(page + 1, true))
+                      }
                     >
                       加载更多（已显示 {items.length} / {total}）
                     </Button>
@@ -719,6 +788,7 @@ function AnnotationListItem({
           {ai && <Tag className="ai-wb-item-score">AI {ai.total_score}</Tag>}
           <Tag color={stageColor} className="ai-wb-item-round">{stageLabel}</Tag>
           {meta && <Tag color={meta.color} className="ai-wb-item-decision">{meta.label}</Tag>}
+          {!ai && <Tag color="default">未预审</Tag>}
           {readOnly && humanMeta && (
             <Tag color={humanMeta.color} className="ai-wb-item-human-decision">
               {humanMeta.label}
@@ -755,6 +825,7 @@ function AnnotationDetail({
   const ai = item.aiResult;
   const answerEntries = toAnswerDisplayEntries(item.answerJson, item.schemaFields);
   const prev = item.previousAnswerJson;
+  const fieldIssues = ai?.field_issues ?? [];
   const previousEntries = toAnswerDisplayEntries(prev, item.schemaFields);
   const hasComparison = !!prev && Object.keys(prev).length > 0;
   const title = pickTitle(item);
@@ -784,6 +855,14 @@ function AnnotationDetail({
       </div>
 
       {/* 答案展示:有上一轮时双列对比,否则单列 */}
+      {!ai && (
+        <Alert
+          type="info"
+          showIcon
+          message="该题暂无 AI 预审结果，请直接人工审核。"
+          style={{ marginTop: 12 }}
+        />
+      )}
       {hasComparison ? (
         <div className="ai-wb-compare">
           <div className="ai-wb-compare-col">
@@ -809,6 +888,9 @@ function AnnotationDetail({
                     entry={entry}
                     changed={changed}
                     assignmentId={item.assignmentId}
+                    issues={entry.field?.fieldName
+                      ? fieldIssues.filter((issue) => issue.fieldName === entry.field?.fieldName)
+                      : undefined}
                   />
                 );
               })}
@@ -823,7 +905,14 @@ function AnnotationDetail({
               <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="无答案数据" />
             ) : (
               answerEntries.map((entry) => (
-                <AnswerDisplayRow key={entry.key} entry={entry} assignmentId={item.assignmentId} />
+                <AnswerDisplayRow
+                  key={entry.key}
+                  entry={entry}
+                  assignmentId={item.assignmentId}
+                  issues={entry.field?.fieldName
+                    ? fieldIssues.filter((issue) => issue.fieldName === entry.field?.fieldName)
+                    : undefined}
+                />
               ))
             )}
           </div>
@@ -861,6 +950,31 @@ function AnnotationDetail({
                 <Tag key={flag} color="error">
                   # {flag}
                 </Tag>
+              ))}
+            </div>
+          )}
+          {(ai.field_issues?.length ?? 0) > 0 && (
+            <div className="ai-wb-field-issues">
+              <div className="ai-wb-field-issues-title">字段问题</div>
+              {ai.field_issues?.map((issue, index) => (
+                <div
+                  key={`${issue.fieldName}-${index}`}
+                  className={`ai-wb-field-issue is-${issue.severity}`}
+                >
+                  <div className="ai-wb-field-issue-head">
+                    <Tag color={fieldIssueSeverityMeta[issue.severity]?.color ?? 'default'}>
+                      {fieldIssueSeverityMeta[issue.severity]?.label ?? issue.severity}
+                    </Tag>
+                    <Tag>{issue.fieldLabel || issue.fieldName}</Tag>
+                    <span className="ai-wb-field-issue-message">{issue.message}</span>
+                  </div>
+                  {issue.suggestion && (
+                    <div className="ai-wb-field-issue-sub">建议：{issue.suggestion}</div>
+                  )}
+                  {issue.evidence && (
+                    <div className="ai-wb-field-issue-sub">证据：{issue.evidence}</div>
+                  )}
+                </div>
               ))}
             </div>
           )}
@@ -1041,16 +1155,32 @@ function AnswerDisplayRow({
   entry,
   changed,
   assignmentId,
+  issues,
 }: {
   entry: AnswerDisplayEntry;
   changed?: boolean;
   assignmentId?: string;
+  issues?: AiReviewFieldIssue[];
 }) {
+  const severity = issues?.some((issue) => issue.severity === 'high')
+    ? 'high'
+    : issues?.some((issue) => issue.severity === 'medium')
+      ? 'medium'
+      : issues && issues.length > 0
+        ? 'low'
+        : null;
+  const issueClass = severity ? ` has-field-issue is-${severity}` : '';
+  const issueTag = severity ? (
+    <Tag color={fieldIssueSeverityMeta[severity].color} className="ai-wb-field-issue-tag">
+      字段{fieldIssueSeverityMeta[severity].label}
+    </Tag>
+  ) : null;
+
   if (entry.field?.kind === 'rich-text') {
     const markdownSource = typeof entry.value === 'string' ? entry.value : '';
     return (
-      <div className={`ai-wb-answer-row is-rich-text${changed ? ' is-changed' : ''}`}>
-        <div className="ai-wb-answer-rich-head">{entry.label}</div>
+      <div className={`ai-wb-answer-row is-rich-text${changed ? ' is-changed' : ''}${issueClass}`}>
+        <div className="ai-wb-answer-rich-head">{entry.label}{issueTag}</div>
         <div className="ai-wb-answer-rich-content">
           <RichTextMarkdown source={markdownSource} emptyText="无富文本内容" />
         </div>
@@ -1059,8 +1189,8 @@ function AnswerDisplayRow({
   }
   if (entry.field?.kind === 'file-upload') {
     return (
-      <div className={`ai-wb-answer-row is-attachment${changed ? ' is-changed' : ''}`}>
-        <div className="ai-wb-answer-rich-head">{entry.label}</div>
+      <div className={`ai-wb-answer-row is-attachment${changed ? ' is-changed' : ''}${issueClass}`}>
+        <div className="ai-wb-answer-rich-head">{entry.label}{issueTag}</div>
         <div className="ai-wb-answer-rich-content">
           <AttachmentDisplayList value={entry.value} assignmentId={assignmentId} emptyText="无附件" />
         </div>
@@ -1068,8 +1198,8 @@ function AnswerDisplayRow({
     );
   }
   return (
-    <div className="ai-wb-answer-row">
-      <span className="ai-wb-answer-key">{entry.label}</span>
+    <div className={`ai-wb-answer-row${issueClass}`}>
+      <span className="ai-wb-answer-key">{entry.label}{issueTag}</span>
       <AnswerDisplayValue entry={entry} changed={changed} />
     </div>
   );

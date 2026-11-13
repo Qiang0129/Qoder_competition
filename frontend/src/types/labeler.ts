@@ -1,4 +1,5 @@
 import type { SchemaField, SchemaTab } from './schema';
+import type { AiReviewFieldIssue } from './reviewer';
 
 /**
  * Labeler 端业务类型定义。
@@ -199,6 +200,7 @@ export interface LabelerReturnedItem {
   aiTotalScore?: number | null;
   aiRiskFlags: string[];
   aiEvidence: string[];
+  aiFieldIssues?: AiReviewFieldIssue[];
   resubmitDeadline: string;
   editable: boolean;
   expiredReason: string;

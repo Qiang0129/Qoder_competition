@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.labelhub.backend.auth.ApiException;
 import com.labelhub.backend.auth.AuthenticatedUser;
+import com.labelhub.backend.ai.AiReviewFieldIssueResponse;
 import com.labelhub.backend.labeler.LabelerReturnedItemsRepository.ReturnedItemRecord;
 import com.labelhub.backend.labeler.LabelerReturnedItemsRepository.ReturnedItemTimelineRecord;
 import com.labelhub.backend.task.PageResponse;
@@ -100,6 +101,7 @@ public class LabelerReturnedItemsService {
         record.aiTotalScore(),
         readStringArray(record.aiRiskFlagsJson()),
         readStringArray(record.aiEvidenceJson()),
+        readFieldIssues(record.aiFieldIssuesJson()),
         formatDateTime(record.resubmitDeadline()),
         reworkOpen,
         expiredReason,
@@ -353,6 +355,17 @@ public class LabelerReturnedItemsService {
         }
       }
       return values;
+    } catch (JsonProcessingException exception) {
+      return List.of();
+    }
+  }
+
+  private List<AiReviewFieldIssueResponse> readFieldIssues(String json) {
+    if (json == null || json.isBlank()) {
+      return List.of();
+    }
+    try {
+      return AiReviewFieldIssueResponse.fromJson(objectMapper.readTree(json));
     } catch (JsonProcessingException exception) {
       return List.of();
     }

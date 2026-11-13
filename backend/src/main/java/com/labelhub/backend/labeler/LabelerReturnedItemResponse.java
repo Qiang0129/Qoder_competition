@@ -26,6 +26,7 @@ public record LabelerReturnedItemResponse(
     Double aiTotalScore,
     List<String> aiRiskFlags,
     List<String> aiEvidence,
+    List<com.labelhub.backend.ai.AiReviewFieldIssueResponse> aiFieldIssues,
     String resubmitDeadline,
     boolean editable,
     String expiredReason,

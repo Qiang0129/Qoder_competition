@@ -3,6 +3,7 @@ package com.labelhub.backend.review;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.labelhub.backend.ai.AiReviewFieldIssueResponse;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.backend.annotation.AnswerValidationService;
@@ -282,6 +283,7 @@ public class ReviewService {
       Authentication authentication,
       String batchId,
       String decision,
+      Boolean pendingOnly,
       Integer page,
       Integer pageSize) {
     AuthenticatedUser reviewer = requireReviewer(authentication);
@@ -292,7 +294,13 @@ public class ReviewService {
         ? null
         : decision.trim().toLowerCase(Locale.ROOT);
     List<AnnotationToReviewResponse> items = reviewRepository
-        .listAnnotations(reviewer.id(), taskId, normalizedDecision, safePageSize, (safePage - 1) * safePageSize)
+        .listAnnotations(
+            reviewer.id(),
+            taskId,
+            normalizedDecision,
+            Boolean.TRUE.equals(pendingOnly),
+            safePageSize,
+            (safePage - 1) * safePageSize)
         .stream()
         .map(this::toAnnotationResponse)
         .toList();
@@ -300,7 +308,11 @@ public class ReviewService {
         items,
         safePage,
         safePageSize,
-        reviewRepository.countAnnotations(reviewer.id(), taskId, normalizedDecision));
+        reviewRepository.countAnnotations(
+            reviewer.id(),
+            taskId,
+            normalizedDecision,
+            Boolean.TRUE.equals(pendingOnly)));
   }
 
   public ReviewerPageResponse<AiReviewTaskSummaryResponse> listAiReviewTasks(
@@ -940,6 +952,7 @@ public class ReviewService {
         record.aiComment() == null ? "" : record.aiComment(),
         riskFlags,
         evidence,
+        AiReviewFieldIssueResponse.fromJson(readJson(record.aiFieldIssuesJson())),
         buildAiResultVersion(record),
         record.aiModelName());
   }
@@ -994,7 +1007,7 @@ public class ReviewService {
       return null;
     }
     String normalized = status.trim().toLowerCase(Locale.ROOT);
-    if (!List.of("pending", "in_review", "completed").contains(normalized)) {
+    if (!List.of("pending", "active", "in_review", "completed").contains(normalized)) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REVIEW_BATCH_STATUS", "unsupported batch status");
     }
     return normalized;
@@ -1173,6 +1186,7 @@ public class ReviewService {
         record.aiTotalScore() == null ? 0 : record.aiTotalScore(),
         record.aiDecision(),
         record.aiComment() == null ? "" : record.aiComment(),
+        List.of(),
         List.of(),
         List.of(),
         null,

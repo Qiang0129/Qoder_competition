@@ -158,6 +158,7 @@ public class AiReviewWorker implements ApplicationRunner, DisposableBean {
             result.comment(),
             result.riskFlags(),
             result.evidence(),
+            result.fieldIssues(),
             claimed.ruleSnapshot().toString(),
             result.rawResponse(),
             result.modelName(),

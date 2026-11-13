@@ -109,7 +109,7 @@ export default function ReviewerOverview() {
       try {
         const [ov, bt] = await Promise.all([
           reviewerApi.getOverview(),
-          reviewerApi.listBatches({ status: 'pending', page: 1, pageSize: 5 }),
+          reviewerApi.listBatches({ status: 'active', page: 1, pageSize: 100 }),
         ]);
         if (cancelled) return;
         setOverview(ov);
@@ -288,7 +288,7 @@ export default function ReviewerOverview() {
               <Empty description="暂时没有待审批次" />
             ) : (
               <Space direction="vertical" size={10} style={{ width: '100%' }}>
-                {batches.slice(0, 4).map((batch) => {
+                {batches.map((batch) => {
                   const ratio =
                     batch.pending + batch.reviewed === 0
                       ? 0
@@ -304,7 +304,9 @@ export default function ReviewerOverview() {
                           type="primary"
                           size="small"
                           onClick={() =>
-                            navigate(`/reviewer/ai/${encodeURIComponent(batch.taskId)}`)
+                            navigate(
+                              `/reviewer/ai?taskId=${encodeURIComponent(batch.taskId)}`,
+                            )
                           }
                         >
                           开始审核

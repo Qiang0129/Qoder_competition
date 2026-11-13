@@ -15,7 +15,7 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { reviewerApi } from '../../api/reviewer';
 import { AiAssistantIcon } from '../../components/icons';
@@ -23,6 +23,7 @@ import type {
   AiReviewResult,
   AiReviewTaskSummary,
   AnnotationToReview,
+  ReviewBatch,
   ReviewerListView,
 } from '../../types/reviewer';
 
@@ -38,10 +39,65 @@ import type {
 
 type DecisionFilter = 'all' | AiReviewResult['decision'];
 
+/** 待审队列统一视图：batch 来自通用待审批次，ai 来自现有 AI 任务摘要。 */
+interface ReviewQueueTask {
+  taskId: string;
+  taskTitle: string;
+  taskType?: string;
+  pending: number;
+  reviewed: number;
+  needHumanReview: number;
+  total: number;
+  source: 'batch' | 'ai';
+  passCount: number;
+  needHumanCount: number;
+  rejectCount: number;
+  pendingHuman: number;
+  reviewedCount: number;
+}
+
+function fromBatch(batch: ReviewBatch): ReviewQueueTask {
+  return {
+    taskId: batch.taskId,
+    taskTitle: batch.taskTitle,
+    taskType: batch.taskType,
+    pending: batch.pending,
+    reviewed: batch.reviewed,
+    needHumanReview: batch.needHumanReview,
+    total: batch.pending + batch.reviewed,
+    source: 'batch',
+    passCount: 0,
+    needHumanCount: 0,
+    rejectCount: 0,
+    pendingHuman: batch.pending,
+    reviewedCount: batch.reviewed,
+  };
+}
+
+function fromAiSummary(task: AiReviewTaskSummary): ReviewQueueTask {
+  return {
+    taskId: task.taskId,
+    taskTitle: task.taskTitle,
+    taskType: task.taskType,
+    pending: task.pendingHuman,
+    reviewed: task.reviewedCount ?? 0,
+    needHumanReview: task.needHumanCount,
+    total: task.total,
+    source: 'ai',
+    passCount: task.passCount,
+    needHumanCount: task.needHumanCount,
+    rejectCount: task.rejectCount,
+    pendingHuman: task.pendingHuman,
+    reviewedCount: task.reviewedCount ?? 0,
+  };
+}
+
 export default function ReviewerAi() {
   const { message } = AntdApp.useApp();
   const navigate = useNavigate();
-  const [tasks, setTasks] = useState<AiReviewTaskSummary[]>([]);
+  const [searchParams] = useSearchParams();
+  const requestedTaskId = searchParams.get('taskId');
+  const [tasks, setTasks] = useState<ReviewQueueTask[]>([]);
   const [filter, setFilter] = useState<DecisionFilter>('all');
   /** 任务视图:待审 / 已完成 / 全部。已完成视图下任务卡片只读。 */
   const [view, setView] = useState<ReviewerListView>('pending');
@@ -52,23 +108,39 @@ export default function ReviewerAi() {
   const loadTasks = useCallback(async () => {
     setLoading(true);
     try {
-      const resp = await reviewerApi.listAiReviewTasks({
-        decision: filter,
-        keyword: keyword || undefined,
-        view,
-      });
-      setTasks(resp.items ?? []);
-      setUsingFallback(false);
+      if (view === 'pending') {
+        const resp = await reviewerApi.listBatches({
+          status: 'all',
+          keyword: keyword || undefined,
+          page: 1,
+          pageSize: 100,
+        });
+        setTasks((resp.items ?? []).filter((batch) => batch.pending > 0).map(fromBatch));
+        setUsingFallback(false);
+      } else {
+        const resp = await reviewerApi.listAiReviewTasks({
+          decision: filter,
+          keyword: keyword || undefined,
+          view,
+        });
+        setTasks((resp.items ?? []).map(fromAiSummary));
+        setUsingFallback(false);
+      }
     } catch {
-      try {
-        const res = await fetch('/sample-datasets/reviewer-annotations.json');
-        const data = await res.json();
-        const items = (data.items as AnnotationToReview[]) ?? [];
-        setTasks(groupTasksFromItems(items));
-        setUsingFallback(true);
-      } catch {
-        message.error('加载 AI 预审任务失败');
+      if (view === 'pending') {
+        message.error('加载待审任务失败');
         setTasks([]);
+      } else {
+        try {
+          const res = await fetch('/sample-datasets/reviewer-annotations.json');
+          const data = await res.json();
+          const items = (data.items as AnnotationToReview[]) ?? [];
+          setTasks(groupTasksFromItems(items).map(fromAiSummary));
+          setUsingFallback(true);
+        } catch {
+          message.error('加载 AI 预审任务失败');
+          setTasks([]);
+        }
       }
     } finally {
       setLoading(false);
@@ -82,7 +154,7 @@ export default function ReviewerAi() {
   const visibleTasks = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
     return tasks.filter((t) => {
-      if (filter !== 'all') {
+      if (t.source === 'ai' && filter !== 'all') {
         const count =
           filter === 'PASS'
             ? t.passCount
@@ -99,13 +171,13 @@ export default function ReviewerAi() {
   }, [tasks, filter, keyword]);
 
   const totalAnnotations = useMemo(
-    () => visibleTasks.reduce((sum, t) => sum + t.total, 0),
-    [visibleTasks],
+    () => visibleTasks.reduce((sum, task) => sum + (view === 'pending' ? task.pending : task.total), 0),
+    [view, visibleTasks],
   );
 
   /** 进入对应任务的工作台。已完成视图带 view=reviewed 切换为只读模式。 */
   const enterTask = useCallback(
-    (task: AiReviewTaskSummary) => {
+    (task: ReviewQueueTask) => {
       const readOnly = view === 'reviewed' || (view === 'all' && task.pendingHuman <= 0);
       const target = readOnly
         ? `/reviewer/ai/${encodeURIComponent(task.taskId)}?view=reviewed`
@@ -114,6 +186,20 @@ export default function ReviewerAi() {
     },
     [navigate, view],
   );
+
+  /** 从工作概览带 taskId 进入时，仅当任务有 AI 预审结果才打开工作台。 */
+  useEffect(() => {
+    if (!requestedTaskId || loading) {
+      return;
+    }
+    const task = tasks.find((item) => item.taskId === requestedTaskId);
+    if (task) {
+      enterTask(task);
+      return;
+    }
+    message.warning('该任务暂无 AI 预审结果，请从列表中选择其他任务');
+    navigate('/reviewer/ai', { replace: true });
+  }, [enterTask, loading, message, navigate, requestedTaskId, tasks]);
 
   return (
     <Space direction="vertical" size="large" className="page-stack">
@@ -146,18 +232,21 @@ export default function ReviewerAi() {
             value={view}
             onChange={(v) => setView(v as ReviewerListView)}
           />
-          <Segmented
-            options={[
-              { label: '全部', value: 'all' },
-              { label: 'PASS', value: 'PASS' },
-              { label: '人工复核', value: 'NEED_HUMAN_REVIEW' },
-              { label: 'REJECT', value: 'REJECT' },
-            ]}
-            value={filter}
-            onChange={(v) => setFilter(v as DecisionFilter)}
-          />
+          {view !== 'pending' && (
+            <Segmented
+              options={[
+                { label: '全部', value: 'all' },
+                { label: 'PASS', value: 'PASS' },
+                { label: '人工复核', value: 'NEED_HUMAN_REVIEW' },
+                { label: 'REJECT', value: 'REJECT' },
+              ]}
+              value={filter}
+              onChange={(v) => setFilter(v as DecisionFilter)}
+            />
+          )}
           <Tag icon={<AiAssistantIcon />} color="processing">
-            {visibleTasks.length} 个任务 · {totalAnnotations} 条 AI 结果
+            {visibleTasks.length} 个任务 · {totalAnnotations} 条
+            {view === 'pending' ? '待审' : ' AI 结果'}
           </Tag>
         </Space>
       </Card>
@@ -171,7 +260,7 @@ export default function ReviewerAi() {
                   ? '尚未审核过任何任务'
                   : view === 'all'
                     ? '暂无 AI 预审结果'
-                    : '暂无待审任务,可切到「已完成」回看历史'
+                    : '暂无待审任务'
               }
             />
           </Card>
@@ -207,23 +296,28 @@ function AiReviewTaskCard({
   view,
   onEnter,
 }: {
-  task: AiReviewTaskSummary;
+  task: ReviewQueueTask;
   view: ReviewerListView;
   onEnter: () => void;
 }) {
-  // 已完成视图下,进度按"已审/总数"展示;待审视图按原有"已审进度"展示。
+  const isBatch = task.source === 'batch';
   const reviewedCount = task.reviewedCount ?? 0;
   const isReviewedOnly = view === 'reviewed' || (view !== 'pending' && task.pendingHuman <= 0);
-  const donePct =
-    task.total > 0
+  const donePct = isBatch
+    ? task.total > 0
+      ? Math.round((task.reviewed / task.total) * 100)
+      : 0
+    : task.total > 0
       ? isReviewedOnly
         ? 100
         : Math.round(((task.total - task.pendingHuman) / task.total) * 100)
       : 0;
   const buttonText = isReviewedOnly ? '查看历史 →' : '进入审核 →';
-  const progressText = isReviewedOnly
-    ? `已审 ${reviewedCount || task.total} · 共 ${task.total} 条`
-    : `待审 ${task.pendingHuman} · 共 ${task.total} 条`;
+  const progressText = isBatch
+    ? `待审 ${task.pending} · 已审 ${task.reviewed} · 共 ${task.total} 条`
+    : isReviewedOnly
+      ? `已审 ${reviewedCount || task.total} · 共 ${task.total} 条`
+      : `待审 ${task.pendingHuman} · 共 ${task.total} 条`;
 
   return (
     <Card className={`ai-review-card${isReviewedOnly ? ' is-reviewed' : ''}`} hoverable onClick={onEnter}>
@@ -239,18 +333,37 @@ function AiReviewTaskCard({
       </div>
 
       <div className="ai-review-card-stats">
-        <div className="ai-review-stat is-pass">
-          <span className="ai-review-stat-num">{task.passCount}</span>
-          <span className="ai-review-stat-label">建议通过</span>
-        </div>
-        <div className="ai-review-stat is-human">
-          <span className="ai-review-stat-num">{task.needHumanCount}</span>
-          <span className="ai-review-stat-label">人工复核</span>
-        </div>
-        <div className="ai-review-stat is-reject">
-          <span className="ai-review-stat-num">{task.rejectCount}</span>
-          <span className="ai-review-stat-label">建议打回</span>
-        </div>
+        {isBatch ? (
+          <>
+            <div className="ai-review-stat is-human">
+              <span className="ai-review-stat-num">{task.pending}</span>
+              <span className="ai-review-stat-label">待审</span>
+            </div>
+            <div className="ai-review-stat is-reject">
+              <span className="ai-review-stat-num">{task.needHumanReview}</span>
+              <span className="ai-review-stat-label">AI 标记需人工</span>
+            </div>
+            <div className="ai-review-stat is-pass">
+              <span className="ai-review-stat-num">{task.reviewed}</span>
+              <span className="ai-review-stat-label">已审</span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="ai-review-stat is-pass">
+              <span className="ai-review-stat-num">{task.passCount}</span>
+              <span className="ai-review-stat-label">建议通过</span>
+            </div>
+            <div className="ai-review-stat is-human">
+              <span className="ai-review-stat-num">{task.needHumanCount}</span>
+              <span className="ai-review-stat-label">人工复核</span>
+            </div>
+            <div className="ai-review-stat is-reject">
+              <span className="ai-review-stat-num">{task.rejectCount}</span>
+              <span className="ai-review-stat-label">建议打回</span>
+            </div>
+          </>
+        )}
       </div>
 
       <div className="ai-review-card-progress">

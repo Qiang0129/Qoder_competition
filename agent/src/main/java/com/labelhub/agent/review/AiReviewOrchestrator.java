@@ -53,6 +53,7 @@ public class AiReviewOrchestrator {
   private final PromptTemplateLoader promptTemplateLoader;
   private final AgentRuntime agentRuntime;
   private final PromptGuard promptGuard;
+  private final FieldIssueNormalizer fieldIssueNormalizer;
 
   public AiReviewOrchestrator(
       BackendClient backendClient,
@@ -74,6 +75,7 @@ public class AiReviewOrchestrator {
         prompt.getMaxSchemaChars(),
         prompt.getMaxRuleChars(),
         prompt.getMaxTotalChars()));
+    this.fieldIssueNormalizer = new FieldIssueNormalizer(objectMapper);
   }
 
   public AiReviewLlmResult review(AiReviewJobClaimResponse job) {
@@ -86,8 +88,10 @@ public class AiReviewOrchestrator {
         true,
         OUTPUT_SCHEMA_NAME,
         1));
-    return outputParser.parse(
-        result.rawResponse(), result.latencyMs(), modelConfig.model(), result.usage());
+    return normalizeFieldIssues(
+        outputParser.parse(
+            result.rawResponse(), result.latencyMs(), modelConfig.model(), result.usage()),
+        job.schemaSnapshot());
   }
 
   /** 单样本沙箱：preview 只拼 Prompt，run 额外调用模型；不创建或修改 job。 */
@@ -114,8 +118,10 @@ public class AiReviewOrchestrator {
         true,
         OUTPUT_SCHEMA_NAME,
         1));
-    AiReviewLlmResult parsed = outputParser.parse(
-        result.rawResponse(), result.latencyMs(), modelConfig.model(), result.usage());
+    AiReviewLlmResult parsed = normalizeFieldIssues(
+        outputParser.parse(
+            result.rawResponse(), result.latencyMs(), modelConfig.model(), result.usage()),
+        request.schemaSnapshot());
     return new AiReviewPreviewResponse(
         systemPrompt,
         userPrompt,
@@ -124,6 +130,21 @@ public class AiReviewOrchestrator {
         modelConfig.model(),
         result.rawResponse(),
         parsed,
+        result.latencyMs(),
+        result.usage());
+  }
+
+  private AiReviewLlmResult normalizeFieldIssues(AiReviewLlmResult result, JsonNode schemaSnapshot) {
+    return new AiReviewLlmResult(
+        result.scores(),
+        result.totalScore(),
+        result.decision(),
+        result.comment(),
+        result.riskFlags(),
+        result.evidence(),
+        fieldIssueNormalizer.normalize(result.fieldIssues(), schemaSnapshot),
+        result.rawResponse(),
+        result.modelName(),
         result.latencyMs(),
         result.usage());
   }
@@ -207,6 +228,30 @@ public class AiReviewOrchestrator {
     propertiesNode.putObject("comment").put("type", "string");
     arrayOfString(propertiesNode.putObject("riskFlags"));
     arrayOfString(propertiesNode.putObject("evidence"));
+    ObjectNode fieldIssues = propertiesNode.putObject("fieldIssues");
+    fieldIssues.put("type", "array");
+    ObjectNode fieldIssue = fieldIssues.putObject("items");
+    fieldIssue.put("type", "object");
+    ObjectNode fieldIssueProperties = fieldIssue.putObject("properties");
+    fieldIssueProperties.putObject("fieldName").put("type", "string");
+    ObjectNode severity = fieldIssueProperties.putObject("severity");
+    severity.put("type", "string");
+    ArrayNode severityEnum = severity.putArray("enum");
+    severityEnum.add("high");
+    severityEnum.add("medium");
+    severityEnum.add("low");
+    fieldIssueProperties.putObject("issueType").put("type", "string");
+    fieldIssueProperties.putObject("message").put("type", "string");
+    fieldIssueProperties.putObject("suggestion").put("type", "string");
+    fieldIssueProperties.putObject("evidence").put("type", "string");
+    ArrayNode fieldIssueRequired = fieldIssue.putArray("required");
+    fieldIssueRequired.add("fieldName");
+    fieldIssueRequired.add("severity");
+    fieldIssueRequired.add("issueType");
+    fieldIssueRequired.add("message");
+    fieldIssueRequired.add("suggestion");
+    fieldIssueRequired.add("evidence");
+    fieldIssue.put("additionalProperties", false);
     ArrayNode required = schema.putArray("required");
     required.add("scores");
     required.add("totalScore");
@@ -214,6 +259,7 @@ public class AiReviewOrchestrator {
     required.add("comment");
     required.add("riskFlags");
     required.add("evidence");
+    required.add("fieldIssues");
     schema.put("additionalProperties", false);
     return schema;
   }
@@ -294,6 +340,14 @@ public class AiReviewOrchestrator {
         - `decision` 必须与阈值一致：`totalScore >= rule.passThreshold` 时输出 `PASS`；`rule.needHumanThreshold <= totalScore < rule.passThreshold` 时输出 `NEED_HUMAN_REVIEW`；`totalScore < rule.needHumanThreshold` 时输出 `REJECT`。
         - 如果标注员误判、漏标、错选或理由不足，应降低相关维度分数。
         - 禁止出现高分但 `REJECT`，或低分但 `PASS` 的矛盾输出。
+
+        fieldIssues 字段问题：
+        - 只报告 schema.fields 中存在的字段，fieldName 必须与字段的 fieldName 完全一致。
+        - 没有问题时输出空数组 []。
+        - severity 只能是 high / medium / low。
+        - issueType 使用简短大写标识，例如 MISSING / INVALID_OPTION / FORMAT_ERROR / CONTENT_MISMATCH / INCOMPLETE / OTHER。
+        - 每条问题必须有依据，尽量给出 suggestion 和 evidence，不要为了凑数编造。
+        - suggestion / evidence 没有内容时输出空字符串；没有字段问题时 fieldIssues 输出 []。
 
         请只输出符合 JSON Schema 的 JSON，不要输出 Markdown。
         """;

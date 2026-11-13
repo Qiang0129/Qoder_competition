@@ -11,6 +11,7 @@ public record AiReviewResultResponse(
     String comment,
     List<String> risk_flags,
     List<String> evidence,
+    List<AiReviewFieldIssueResponse> field_issues,
     String promptSnapshot,
     JsonNode responseJson,
     String modelName,

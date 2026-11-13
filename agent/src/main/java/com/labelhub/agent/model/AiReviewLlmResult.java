@@ -10,6 +10,7 @@ public record AiReviewLlmResult(
     String comment,
     JsonNode riskFlags,
     JsonNode evidence,
+    JsonNode fieldIssues,
     JsonNode rawResponse,
     String modelName,
     int latencyMs,

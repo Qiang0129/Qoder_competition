@@ -221,6 +221,7 @@ public class ReviewRepository {
     if (status != null && !status.isBlank()) {
       having = switch (status) {
         case "pending" -> "HAVING pending > 0 AND reviewed = 0\n";
+        case "active" -> "HAVING pending > 0\n";
         case "in_review" -> "HAVING pending > 0 AND reviewed > 0\n";
         case "completed" -> "HAVING pending = 0 AND reviewed > 0\n";
         default -> "";
@@ -242,7 +243,13 @@ public class ReviewRepository {
         FROM tasks t
         JOIN assignments a ON a.task_id = t.id
         JOIN annotations an ON an.assignment_id = a.id
-        LEFT JOIN ai_review_jobs aj ON aj.annotation_id = an.id
+        LEFT JOIN ai_review_jobs aj ON aj.id = (
+          SELECT latest_job.id
+          FROM ai_review_jobs latest_job
+          WHERE latest_job.annotation_id = an.id
+          ORDER BY latest_job.finished_at DESC, latest_job.id DESC
+          LIMIT 1
+        )
         WHERE t.deleted_at IS NULL
           AND an.status <> 'voided'
           AND a.status <> 'voided'
@@ -277,11 +284,36 @@ public class ReviewRepository {
         .findFirst();
   }
 
-  public List<AnnotationReviewRecord> listAnnotations(long reviewerId, long taskId, String decision, int limit, int offset) {
+  public List<AnnotationReviewRecord> listAnnotations(
+      long reviewerId,
+      long taskId,
+      String decision,
+      boolean pendingOnly,
+      int limit,
+      int offset) {
     String taskFilter = taskId > 0 ? "AND a.task_id = ?" : "";
     String decisionFilter = decision == null || decision.isBlank()
         ? ""
         : "AND LOWER(COALESCE(hr.decision, '')) = ?";
+    String pendingFilter = pendingOnly
+        ? """
+            AND an.status = 'reviewing'
+            AND NOT EXISTS (
+              SELECT 1 FROM human_reviews pending_hr
+              WHERE pending_hr.annotation_id = an.id
+            )
+          """
+        : "";
+    String orderBy = pendingOnly
+        ? """
+            ORDER BY CASE
+              WHEN aj.decision = 'REJECT' THEN 0
+              WHEN aj.decision = 'NEED_HUMAN_REVIEW' THEN 1
+              WHEN aj.decision IS NULL THEN 2
+              ELSE 3
+            END ASC, an.updated_at DESC, an.id DESC
+          """
+        : "ORDER BY an.updated_at DESC, an.id DESC";
     String sql = """
         SELECT
           an.id AS annotation_id,
@@ -325,6 +357,7 @@ public class ReviewRepository {
           aj.comment AS ai_comment,
           CAST(aj.risk_flags_json AS CHAR) AS ai_risk_flags_json,
           CAST(aj.evidence_json AS CHAR) AS ai_evidence_json,
+          CAST(aj.field_issues_json AS CHAR) AS ai_field_issues_json,
           CAST(aj.response_json AS CHAR) AS ai_response_json,
           aj.model_name AS ai_model_name,
           COALESCE(r.name, JSON_UNQUOTE(JSON_EXTRACT(aj.rule_snapshot_json, '$.name'))) AS ai_rule_name,
@@ -372,7 +405,8 @@ public class ReviewRepository {
         )
         """ + taskFilter + """
         """ + decisionFilter + """
-        ORDER BY an.updated_at DESC, an.id DESC
+        """ + pendingFilter + """
+        """ + orderBy + """
         LIMIT ? OFFSET ?
         """;
     if (taskId > 0 && decision != null && !decision.isBlank()) {
@@ -387,8 +421,8 @@ public class ReviewRepository {
     return jdbcTemplate.query(sql, this::mapAnnotation, limit, offset);
   }
 
-  public long countAnnotations(long reviewerId, long taskId, String decision) {
-    return listAnnotations(reviewerId, taskId, decision, Integer.MAX_VALUE, 0).size();
+  public long countAnnotations(long reviewerId, long taskId, String decision, boolean pendingOnly) {
+    return listAnnotations(reviewerId, taskId, decision, pendingOnly, Integer.MAX_VALUE, 0).size();
   }
 
   public List<AiReviewTaskSummaryRecord> listAiReviewTaskSummaries(
@@ -555,6 +589,7 @@ public class ReviewRepository {
           aj.comment AS ai_comment,
           CAST(aj.risk_flags_json AS CHAR) AS ai_risk_flags_json,
           CAST(aj.evidence_json AS CHAR) AS ai_evidence_json,
+          CAST(aj.field_issues_json AS CHAR) AS ai_field_issues_json,
           CAST(aj.response_json AS CHAR) AS ai_response_json,
           aj.model_name AS ai_model_name,
           COALESCE(r.name, JSON_UNQUOTE(JSON_EXTRACT(aj.rule_snapshot_json, '$.name'))) AS ai_rule_name,
@@ -663,6 +698,7 @@ public class ReviewRepository {
           aj.comment AS ai_comment,
           CAST(aj.risk_flags_json AS CHAR) AS ai_risk_flags_json,
           CAST(aj.evidence_json AS CHAR) AS ai_evidence_json,
+          CAST(aj.field_issues_json AS CHAR) AS ai_field_issues_json,
           CAST(aj.response_json AS CHAR) AS ai_response_json,
           aj.model_name AS ai_model_name,
           COALESCE(r.name, JSON_UNQUOTE(JSON_EXTRACT(aj.rule_snapshot_json, '$.name'))) AS ai_rule_name,
@@ -1166,6 +1202,7 @@ public class ReviewRepository {
         rs.getString("ai_comment"),
         rs.getString("ai_risk_flags_json"),
         rs.getString("ai_evidence_json"),
+        rs.getString("ai_field_issues_json"),
         rs.getString("ai_response_json"),
         rs.getString("ai_model_name"),
         rs.getString("ai_rule_name"),
@@ -1423,6 +1460,7 @@ public class ReviewRepository {
       String aiComment,
       String aiRiskFlagsJson,
       String aiEvidenceJson,
+      String aiFieldIssuesJson,
       String aiResponseJson,
       String aiModelName,
       String aiRuleName,

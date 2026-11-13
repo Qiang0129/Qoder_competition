@@ -313,6 +313,7 @@ public class LabelerReturnedItemsRepository {
             aj.total_score AS ai_total_score,
             CAST(aj.risk_flags_json AS CHAR) AS ai_risk_flags_json,
             CAST(aj.evidence_json AS CHAR) AS ai_evidence_json,
+            CAST(aj.field_issues_json AS CHAR) AS ai_field_issues_json,
             (
               SELECT COUNT(*)
               FROM assignments ranked
@@ -446,6 +447,7 @@ public class LabelerReturnedItemsRepository {
             aj.total_score AS ai_total_score,
             CAST(aj.risk_flags_json AS CHAR) AS ai_risk_flags_json,
             CAST(aj.evidence_json AS CHAR) AS ai_evidence_json,
+            CAST(aj.field_issues_json AS CHAR) AS ai_field_issues_json,
             (
               SELECT COUNT(*)
               FROM assignments ranked
@@ -521,6 +523,7 @@ public class LabelerReturnedItemsRepository {
         toDouble(rs.getObject("ai_total_score")),
         rs.getString("ai_risk_flags_json"),
         rs.getString("ai_evidence_json"),
+        rs.getString("ai_field_issues_json"),
         rs.getInt("item_index"),
         rs.getString("rework_status"),
         rs.getString("review_decision"),
@@ -570,6 +573,7 @@ public class LabelerReturnedItemsRepository {
       Double aiTotalScore,
       String aiRiskFlagsJson,
       String aiEvidenceJson,
+      String aiFieldIssuesJson,
       int itemIndex,
       String reworkStatus,
       String reviewDecision,

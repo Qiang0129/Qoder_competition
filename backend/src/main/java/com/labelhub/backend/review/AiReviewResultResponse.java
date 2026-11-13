@@ -1,5 +1,6 @@
 package com.labelhub.backend.review;
 
+import com.labelhub.backend.ai.AiReviewFieldIssueResponse;
 import java.util.List;
 import java.util.Map;
 
@@ -10,5 +11,6 @@ public record AiReviewResultResponse(
     String comment,
     List<String> risk_flags,
     List<String> evidence,
+    List<AiReviewFieldIssueResponse> field_issues,
     String version,
     String modelName) {}

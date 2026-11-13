@@ -10,7 +10,7 @@ import type { SchemaField, SchemaTab } from './schema';
 
 export type ReviewDecision = 'APPROVE' | 'RETURN' | 'REVISE' | 'ESCALATE';
 
-export type ReviewBatchStatus = 'pending' | 'in_review' | 'completed';
+export type ReviewBatchStatus = 'pending' | 'active' | 'in_review' | 'completed';
 
 export type AiDecision = 'PASS' | 'REJECT' | 'NEED_HUMAN_REVIEW';
 
@@ -120,6 +120,16 @@ export interface AiReviewTaskSummary {
 }
 
 /** AI 预审结果,字段对齐计划书 4.4 AIReviewResult */
+export interface AiReviewFieldIssue {
+  fieldName: string;
+  fieldLabel?: string;
+  severity: 'high' | 'medium' | 'low';
+  issueType: string;
+  message: string;
+  suggestion?: string;
+  evidence?: string;
+}
+
 export interface AiReviewResult {
   scores: {
     relevance?: number;
@@ -133,6 +143,7 @@ export interface AiReviewResult {
   comment: string;
   risk_flags: string[];
   evidence: string[];
+  field_issues?: AiReviewFieldIssue[];
   /** AI 规则/模型版本标识(如 v2.3 · doubao-pro-32k),展示用 */
   version?: string;
   modelName?: string;

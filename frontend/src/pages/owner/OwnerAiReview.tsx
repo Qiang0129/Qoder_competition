@@ -959,6 +959,31 @@ function RulePreviewDrawer({
                       证据：{result.parsed.evidence?.join('；')}
                     </Typography.Paragraph>
                   )}
+                  {(result.parsed.fieldIssues?.length ?? 0) > 0 && (
+                    <div className="ai-wb-field-issues">
+                      <div className="ai-wb-field-issues-title">字段问题</div>
+                      {result.parsed.fieldIssues?.map((issue, index) => (
+                        <div
+                          key={`${issue.fieldName}-${index}`}
+                          className={`ai-wb-field-issue is-${issue.severity}`}
+                        >
+                          <div className="ai-wb-field-issue-head">
+                            <Tag color={issue.severity === 'high' ? 'error' : issue.severity === 'medium' ? 'warning' : 'default'}>
+                              {issue.severity === 'high' ? '高' : issue.severity === 'medium' ? '中' : '低'}
+                            </Tag>
+                            <Tag>{issue.fieldLabel || issue.fieldName}</Tag>
+                            <span className="ai-wb-field-issue-message">{issue.message}</span>
+                          </div>
+                          {issue.suggestion && (
+                            <div className="ai-wb-field-issue-sub">建议：{issue.suggestion}</div>
+                          )}
+                          {issue.evidence && (
+                            <div className="ai-wb-field-issue-sub">证据：{issue.evidence}</div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </Space>
               </Card>
             ) : (

@@ -37,6 +37,31 @@ class AiReviewOutputParserTest {
   }
 
   @Test
+  void parsesFieldIssuesWhenPresent() throws Exception {
+    String json = "{\"scores\":{\"accuracy\":40},\"totalScore\":40,\"decision\":\"REJECT\","
+        + "\"comment\":\"字段有问题\",\"riskFlags\":[],\"evidence\":[],"
+        + "\"fieldIssues\":[{\"fieldName\":\"text_1\",\"severity\":\"high\","
+        + "\"issueType\":\"MISSING\",\"message\":\"缺少内容\"}]}";
+    JsonNode response = objectMapper.readTree(
+        "{\"output_text\": \"%s\"}".formatted(escape(json)));
+
+    AiReviewLlmResult result = parser.parse(response, 12, "openai", AgentUsage.empty());
+
+    assertThat(result.fieldIssues()).hasSize(1);
+    assertThat(result.fieldIssues().get(0).path("fieldName").asText()).isEqualTo("text_1");
+  }
+
+  @Test
+  void defaultsFieldIssuesToEmptyWhenMissing() throws Exception {
+    JsonNode response = objectMapper.readTree(
+        "{\"output_text\": \"%s\"}".formatted(escape(VALID_JSON)));
+
+    AiReviewLlmResult result = parser.parse(response, 12, "openai", AgentUsage.empty());
+
+    assertThat(result.fieldIssues()).isEmpty();
+  }
+
+  @Test
   void parsesTopLevelOutputText() throws Exception {
     JsonNode response = objectMapper.readTree(
         "{\"output_text\": \"%s\"}".formatted(escape(VALID_JSON)));

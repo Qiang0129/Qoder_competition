@@ -71,6 +71,12 @@ const decisionMeta: Record<AiDecision, { label: string; color: string }> = {
   REJECT: { label: '建议打回', color: '#dc2626' },
 };
 
+const fieldIssueSeverityMeta: Record<'high' | 'medium' | 'low', { color: string; label: string }> = {
+  high: { color: 'error', label: '高' },
+  medium: { color: 'warning', label: '中' },
+  low: { color: 'default', label: '低' },
+};
+
 const evidenceKindMeta: Record<EvidenceKind, { label: string; color: string }> = {
   relevance: { label: '相关性', color: 'blue' },
   accuracy: { label: '准确性', color: 'red' },
@@ -765,6 +771,31 @@ function JobDetailPanel({
                       </Tag>
                     ))}
                   </Space>
+                )}
+                {(result.field_issues?.length ?? 0) > 0 && (
+                  <div className="ai-wb-field-issues">
+                    <div className="ai-wb-field-issues-title">字段问题</div>
+                    {result.field_issues?.map((issue, index) => (
+                      <div
+                        key={`${issue.fieldName}-${index}`}
+                        className={`ai-wb-field-issue is-${issue.severity}`}
+                      >
+                        <div className="ai-wb-field-issue-head">
+                          <Tag color={fieldIssueSeverityMeta[issue.severity]?.color ?? 'default'}>
+                            {fieldIssueSeverityMeta[issue.severity]?.label ?? issue.severity}
+                          </Tag>
+                          <Tag>{issue.fieldLabel || issue.fieldName}</Tag>
+                          <span className="ai-wb-field-issue-message">{issue.message}</span>
+                        </div>
+                        {issue.suggestion && (
+                          <div className="ai-wb-field-issue-sub">建议：{issue.suggestion}</div>
+                        )}
+                        {issue.evidence && (
+                          <div className="ai-wb-field-issue-sub">证据：{issue.evidence}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 )}
               </Card>
             )}

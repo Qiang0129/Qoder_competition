@@ -193,6 +193,7 @@ class AiReviewWorkerTest {
         "ok",
         MAPPER.readTree("[]"),
         MAPPER.readTree("[]"),
+        MAPPER.readTree("[]"),
         MAPPER.readTree("{}"),
         "gpt-test",
         42,
