@@ -14,6 +14,8 @@ import type {
   AiReviewRulePreviewRequest,
   AiReviewRulePreviewResult,
   AiReviewRuleRequest,
+  AiReviewRuleVersionDetail,
+  AiReviewRuleVersionSummary,
   AiReviewRuleStatus,
   ListAiReviewJobsQuery,
   ListAiReviewRulesQuery,
@@ -147,6 +149,28 @@ export const aiReviewApi = {
     const rule = await apiRequest<AiReviewRule>(`/ai-review/rules/${ruleId}/toggle`, {
       method: 'POST',
       body: JSON.stringify({ status }),
+    });
+    return normalizeAiReviewRule(rule);
+  },
+
+  listRuleVersions(ruleId: string): Promise<AiReviewRuleVersionSummary[]> {
+    return apiRequest<AiReviewRuleVersionSummary[]>(`/ai-review/rules/${ruleId}/versions`);
+  },
+
+  getRuleVersion(ruleId: string, version: number): Promise<AiReviewRuleVersionDetail> {
+    return apiRequest<AiReviewRuleVersionDetail>(
+      `/ai-review/rules/${ruleId}/versions/${version}`,
+    );
+  },
+
+  async rollbackRule(
+    ruleId: string,
+    version: number,
+    reason?: string,
+  ): Promise<AiReviewRule> {
+    const rule = await apiRequest<AiReviewRule>(`/ai-review/rules/${ruleId}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ version, reason }),
     });
     return normalizeAiReviewRule(rule);
   },

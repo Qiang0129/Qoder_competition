@@ -67,6 +67,29 @@ public class AiReviewController {
     return aiReviewService.toggleRule(authentication, ruleId, request);
   }
 
+  @GetMapping("/rules/{ruleId}/versions")
+  public List<AiReviewRuleVersionSummaryResponse> listRuleVersions(
+      Authentication authentication,
+      @PathVariable long ruleId) {
+    return aiReviewService.listRuleVersions(authentication, ruleId);
+  }
+
+  @GetMapping("/rules/{ruleId}/versions/{version}")
+  public AiReviewRuleVersionDetailResponse getRuleVersion(
+      Authentication authentication,
+      @PathVariable long ruleId,
+      @PathVariable int version) {
+    return aiReviewService.getRuleVersion(authentication, ruleId, version);
+  }
+
+  @PostMapping("/rules/{ruleId}/rollback")
+  public AiReviewRuleResponse rollbackRule(
+      Authentication authentication,
+      @PathVariable long ruleId,
+      @RequestBody(required = false) AiReviewRuleRollbackRequest request) {
+    return aiReviewService.rollbackRule(authentication, ruleId, request);
+  }
+
   @PostMapping("/rules/preview")
   public AiReviewRulePreviewResponse previewRule(
       Authentication authentication,

@@ -7,6 +7,7 @@ import {
   EditOutlined,
   ExclamationCircleFilled,
   EyeOutlined,
+  HistoryOutlined,
   PlusOutlined,
   RedoOutlined,
   ReloadOutlined,
@@ -53,6 +54,8 @@ import type {
   AiReviewRulePreviewResult,
   AiReviewRuleRequest,
   AiReviewRuleStatus,
+  AiReviewRuleVersionDetail,
+  AiReviewRuleVersionSummary,
   AiDecision,
 } from '../../types/aiReview';
 
@@ -176,6 +179,7 @@ export function RulesPanel() {
   const [usingFallback, setUsingFallback] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<AiReviewRule | null>(null);
+  const [versionRule, setVersionRule] = useState<AiReviewRule | null>(null);
   const [form] = Form.useForm<RuleFormValues>();
 
   const loadRules = useCallback(async () => {
@@ -410,10 +414,19 @@ export function RulesPanel() {
     },
     {
       title: '操作',
-      width: 96,
+      width: 140,
       align: 'center',
       render: (_, rule) => (
         <Space size={2}>
+          <Tooltip title="版本历史">
+            <Button
+              type="text"
+              size="small"
+              icon={<HistoryOutlined />}
+              onClick={() => setVersionRule(rule)}
+              aria-label="版本历史"
+            />
+          </Tooltip>
           <Tooltip title="编辑">
             <Button
               type="text"
@@ -484,6 +497,14 @@ export function RulesPanel() {
         form={form}
         onSubmit={submit}
         onClose={() => setDrawerOpen(false)}
+      />
+      <RuleVersionDrawer
+        rule={versionRule}
+        onClose={() => setVersionRule(null)}
+        onRolledBack={async () => {
+          await loadRules();
+          setVersionRule(null);
+        }}
       />
     </Space>
   );
@@ -720,6 +741,275 @@ function RuleEditDrawer({
       </Form>
       <RulePreviewDrawer rule={previewRule} onClose={() => setPreviewRule(null)} />
     </Drawer>
+  );
+}
+
+/* ================ 规则版本历史抽屉 ================ */
+
+function RuleVersionDrawer({
+  rule,
+  onClose,
+  onRolledBack,
+}: {
+  rule: AiReviewRule | null;
+  onClose: () => void;
+  onRolledBack: () => Promise<void> | void;
+}) {
+  const { message, modal } = AntdApp.useApp();
+  const [versions, setVersions] = useState<AiReviewRuleVersionSummary[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [selected, setSelected] = useState<AiReviewRuleVersionDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [rollingBack, setRollingBack] = useState<number | null>(null);
+
+  const loadVersions = useCallback(
+    async (ruleId: string) => {
+      setLoading(true);
+      try {
+        setVersions(await aiReviewApi.listRuleVersions(ruleId));
+      } catch (error) {
+        message.error(getApiErrorMessage(error, '加载规则版本失败'));
+        setVersions([]);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [message],
+  );
+
+  useEffect(() => {
+    setSelected(null);
+    if (rule) {
+      void loadVersions(rule.ruleId);
+    } else {
+      setVersions([]);
+    }
+  }, [loadVersions, rule]);
+
+  async function compare(version: number) {
+    if (!rule) return;
+    setDetailLoading(true);
+    try {
+      setSelected(await aiReviewApi.getRuleVersion(rule.ruleId, version));
+    } catch (error) {
+      message.error(getApiErrorMessage(error, '加载版本详情失败'));
+    } finally {
+      setDetailLoading(false);
+    }
+  }
+
+  function rollback(version: number) {
+    if (!rule) return;
+    modal.confirm({
+      title: `回滚到 v${version}?`,
+      content:
+        '回滚会以该版本内容生成一个新版本，不会修改历史版本。当前规则内容会被覆盖。',
+      okText: '确认回滚',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        setRollingBack(version);
+        try {
+          await aiReviewApi.rollbackRule(rule.ruleId, version, '从版本历史回滚');
+          message.success(`已回滚到 v${version}`);
+          await loadVersions(rule.ruleId);
+          await onRolledBack();
+        } catch (error) {
+          message.error(getApiErrorMessage(error, '回滚失败'));
+        } finally {
+          setRollingBack(null);
+        }
+      },
+    });
+  }
+
+  const columns: ColumnsType<AiReviewRuleVersionSummary> = [
+    {
+      title: '版本',
+      dataIndex: 'version',
+      width: 80,
+      render: (version: number) => <Text strong>v{version}</Text>,
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 90,
+      render: (status: AiReviewRuleStatus) => (
+        <Tag color={status === 'enabled' ? 'success' : 'default'}>
+          {status === 'enabled' ? '启用' : '停用'}
+        </Tag>
+      ),
+    },
+    {
+      title: '变更人',
+      dataIndex: 'changedBy',
+      width: 110,
+      render: (value?: string) => <Text type="secondary">{value || '-'}</Text>,
+    },
+    {
+      title: '时间',
+      dataIndex: 'createdAt',
+      width: 150,
+      render: (value: string) => <Text type="secondary" style={{ fontSize: 12 }}>{value}</Text>,
+    },
+    {
+      title: '说明',
+      dataIndex: 'changeReason',
+      ellipsis: true,
+      render: (value?: string) => <Text type="secondary">{value || '-'}</Text>,
+    },
+    {
+      title: '操作',
+      width: 150,
+      render: (_, record) => (
+        <Space size={4}>
+          <Button
+            size="small"
+            loading={detailLoading && selected?.version === record.version}
+            onClick={() => void compare(record.version)}
+          >
+            对比当前
+          </Button>
+          <Button
+            size="small"
+            danger
+            loading={rollingBack === record.version}
+            disabled={rule?.version === record.version}
+            onClick={() => rollback(record.version)}
+          >
+            回滚
+          </Button>
+        </Space>
+      ),
+    },
+  ];
+
+  return (
+    <Drawer
+      title={rule ? `版本历史 · ${rule.name}` : '版本历史'}
+      open={rule !== null}
+      onClose={onClose}
+      width="min(860px, 100vw)"
+      footer={<div style={{ textAlign: 'right' }}><Button onClick={onClose}>关闭</Button></div>}
+    >
+      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        <Alert
+          type="info"
+          showIcon
+          message="每次保存或启停规则都会生成一个不可变版本；回滚会生成新版本。"
+        />
+        <Table<AiReviewRuleVersionSummary>
+          rowKey="version"
+          size="small"
+          loading={loading}
+          columns={columns}
+          dataSource={versions}
+          pagination={false}
+        />
+        {selected && rule && (
+          <RuleVersionDiff
+            selected={selected}
+            current={rule}
+            loading={detailLoading}
+          />
+        )}
+      </Space>
+    </Drawer>
+  );
+}
+
+function RuleVersionDiff({
+  selected,
+  current,
+  loading,
+}: {
+  selected: AiReviewRuleVersionDetail;
+  current: AiReviewRule;
+  loading: boolean;
+}) {
+  const promptChanged = selected.promptTemplate !== current.promptTemplate;
+  const dimensionsChanged =
+    JSON.stringify(selected.dimensions) !== JSON.stringify(current.dimensions);
+  const thresholdChanged =
+    selected.passThreshold !== current.passThreshold
+    || selected.needHumanThreshold !== current.needHumanThreshold;
+  const retryChanged =
+    selected.maxRetry !== current.maxRetry
+    || selected.retryBackoffSec !== current.retryBackoffSec;
+
+  return (
+    <Card
+      size="small"
+      title={`v${selected.version} 与当前 v${current.version}`}
+      loading={loading}
+      extra={
+        <Space size={4}>
+          <Tag color={promptChanged ? 'warning' : 'default'}>
+            Prompt {promptChanged ? '有变化' : '无变化'}
+          </Tag>
+          <Tag color={dimensionsChanged ? 'warning' : 'default'}>
+            维度 {dimensionsChanged ? '有变化' : '无变化'}
+          </Tag>
+          <Tag color={thresholdChanged || retryChanged ? 'warning' : 'default'}>
+            阈值/重试 {thresholdChanged || retryChanged ? '有变化' : '无变化'}
+          </Tag>
+        </Space>
+      }
+    >
+      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        <Row gutter={12}>
+          <Col xs={24} md={12}>
+            <Text strong>历史 v{selected.version}</Text>
+            <Input.TextArea
+              readOnly
+              value={selected.promptTemplate}
+              autoSize={{ minRows: 4, maxRows: 10 }}
+              style={{ marginTop: 6 }}
+            />
+          </Col>
+          <Col xs={24} md={12}>
+            <Text strong>当前 v{current.version}</Text>
+            <Input.TextArea
+              readOnly
+              value={current.promptTemplate}
+              autoSize={{ minRows: 4, maxRows: 10 }}
+              style={{ marginTop: 6 }}
+            />
+          </Col>
+        </Row>
+
+        <Row gutter={12}>
+          <Col xs={24} md={12}>
+            <Text strong>历史维度</Text>
+            <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>
+              {JSON.stringify(selected.dimensions, null, 2)}
+            </pre>
+          </Col>
+          <Col xs={24} md={12}>
+            <Text strong>当前维度</Text>
+            <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>
+              {JSON.stringify(current.dimensions, null, 2)}
+            </pre>
+          </Col>
+        </Row>
+
+        <Space direction="vertical" size={4}>
+          <Text>
+            阈值：PASS ≥ {selected.passThreshold} / NEED_HUMAN ≥ {selected.needHumanThreshold}
+            {'  '}→{'  '}
+            PASS ≥ {current.passThreshold} / NEED_HUMAN ≥ {current.needHumanThreshold}
+          </Text>
+          <Text>
+            重试：{selected.maxRetry} 次 / {selected.retryBackoffSec}s
+            {'  '}→{'  '}
+            {current.maxRetry} 次 / {current.retryBackoffSec}s
+          </Text>
+          <Text type="secondary">
+            变更人 {selected.changedBy || '-'} · {selected.createdAt}
+            {selected.changeReason ? ` · ${selected.changeReason}` : ''}
+          </Text>
+        </Space>
+      </Space>
+    </Card>
   );
 }
 

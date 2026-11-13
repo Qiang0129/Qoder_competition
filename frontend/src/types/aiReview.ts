@@ -179,6 +179,34 @@ export interface AiModelModelsResponse {
   modelIds: string[];
 }
 
+/** 规则版本摘要 */
+export interface AiReviewRuleVersionSummary {
+  version: number;
+  name: string;
+  status: AiReviewRuleStatus;
+  changedBy?: string;
+  changeReason?: string;
+  createdAt: string;
+}
+
+/** 规则历史版本完整快照 */
+export interface AiReviewRuleVersionDetail {
+  version: number;
+  name: string;
+  scopeTaskId?: string;
+  promptTemplate: string;
+  dimensions: AiReviewDimension[];
+  passThreshold: number;
+  needHumanThreshold: number;
+  maxRetry: number;
+  retryBackoffSec: number;
+  status: AiReviewRuleStatus;
+  changedBy?: string;
+  changeReason?: string;
+  createdAt: string;
+}
+
+/** 批量删除作业结果 */
 export interface AiReviewBatchDeleteResponse {
   deletedCount: number;
   deletedJobIds: string[];

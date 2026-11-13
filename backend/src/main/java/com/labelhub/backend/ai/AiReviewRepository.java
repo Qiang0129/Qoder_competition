@@ -129,6 +129,118 @@ public class AiReviewRepository {
         ruleId);
   }
 
+  public void insertRuleVersion(
+      long ruleId,
+      int version,
+      String name,
+      Long scopeTaskId,
+      String promptTemplate,
+      String dimensionsJson,
+      double passThreshold,
+      double needHumanThreshold,
+      int maxRetry,
+      int retryBackoffSec,
+      String status,
+      Long createdBy,
+      String changeReason) {
+    jdbcTemplate.update(
+        """
+        INSERT INTO ai_review_rule_versions
+          (rule_id, version, name, scope_task_id, prompt_template, dimensions_json,
+           pass_threshold, need_human_threshold, max_retry, retry_backoff_sec,
+           status, created_by, change_reason)
+        VALUES (?, ?, ?, ?, ?, CAST(? AS JSON), ?, ?, ?, ?, ?, ?, ?)
+        """,
+        ruleId,
+        version,
+        name,
+        scopeTaskId,
+        promptTemplate,
+        dimensionsJson,
+        passThreshold,
+        needHumanThreshold,
+        maxRetry,
+        retryBackoffSec,
+        status,
+        createdBy,
+        changeReason);
+  }
+
+  public List<AiReviewRuleVersionRecord> listRuleVersions(long ruleId) {
+    return jdbcTemplate.query(
+        """
+        SELECT
+          v.rule_id,
+          v.version,
+          v.name,
+          v.scope_task_id,
+          v.prompt_template,
+          CAST(v.dimensions_json AS CHAR) AS dimensions_json,
+          v.pass_threshold,
+          v.need_human_threshold,
+          v.max_retry,
+          v.retry_backoff_sec,
+          v.status,
+          u.name AS changed_by_name,
+          v.change_reason,
+          v.created_at
+        FROM ai_review_rule_versions v
+        LEFT JOIN users u ON u.id = v.created_by
+        WHERE v.rule_id = ?
+        ORDER BY v.version DESC
+        """,
+        this::mapRuleVersion,
+        ruleId);
+  }
+
+  public Optional<AiReviewRuleVersionRecord> findRuleVersion(long ruleId, int version) {
+    return jdbcTemplate.query(
+        """
+        SELECT
+          v.rule_id,
+          v.version,
+          v.name,
+          v.scope_task_id,
+          v.prompt_template,
+          CAST(v.dimensions_json AS CHAR) AS dimensions_json,
+          v.pass_threshold,
+          v.need_human_threshold,
+          v.max_retry,
+          v.retry_backoff_sec,
+          v.status,
+          u.name AS changed_by_name,
+          v.change_reason,
+          v.created_at
+        FROM ai_review_rule_versions v
+        LEFT JOIN users u ON u.id = v.created_by
+        WHERE v.rule_id = ? AND v.version = ?
+        """,
+        this::mapRuleVersion,
+        ruleId,
+        version)
+        .stream()
+        .findFirst();
+  }
+
+  private AiReviewRuleVersionRecord mapRuleVersion(
+      java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
+    return new AiReviewRuleVersionRecord(
+        rs.getLong("rule_id"),
+        rs.getInt("version"),
+        rs.getString("name"),
+        toLong(rs.getObject("scope_task_id")),
+        rs.getString("prompt_template"),
+        rs.getString("dimensions_json"),
+        toDouble(rs.getObject("pass_threshold")),
+        toDouble(rs.getObject("need_human_threshold")),
+        rs.getInt("max_retry"),
+        rs.getInt("retry_backoff_sec"),
+        rs.getString("status"),
+        rs.getString("changed_by_name"),
+        rs.getString("change_reason"),
+        toLocalDateTime(rs.getTimestamp("created_at")));
+  }
+
   public Optional<AiReviewRuleRecord> findRule(long ruleId) {
     return queryRules("WHERE r.id = ? AND r.deleted_at IS NULL", List.of(ruleId), "")
         .stream()
@@ -1171,6 +1283,22 @@ public class AiReviewRepository {
       String decision,
       Double totalScore,
       String comment) {}
+
+  public record AiReviewRuleVersionRecord(
+      long ruleId,
+      int version,
+      String name,
+      Long scopeTaskId,
+      String promptTemplate,
+      String dimensionsJson,
+      Double passThreshold,
+      Double needHumanThreshold,
+      int maxRetry,
+      int retryBackoffSec,
+      String status,
+      String changedByName,
+      String changeReason,
+      LocalDateTime createdAt) {}
 
   public record BatchTaskContextRecord(
       long taskId,

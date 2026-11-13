@@ -123,6 +123,12 @@ public class AiReviewService {
         input.retryBackoffSec(),
         input.status(),
         operator.id());
+    AiReviewRepository.AiReviewRuleRecord created = aiReviewRepository.findRule(ruleId)
+        .orElseThrow(() -> new ApiException(
+            HttpStatus.NOT_FOUND,
+            "AI_REVIEW_RULE_NOT_FOUND",
+            "ai review rule not found"));
+    recordRuleVersion(operator, created, "created");
     return getRule(authentication, ruleId);
   }
 
@@ -131,7 +137,7 @@ public class AiReviewService {
       Authentication authentication,
       long ruleId,
       AiReviewRuleRequest request) {
-    requireRuleManager(authentication);
+    AuthenticatedUser operator = requireRuleManager(authentication);
     ValidRuleInput input = validateRuleInput(request);
     int updated = aiReviewRepository.updateRule(
         ruleId,
@@ -147,6 +153,12 @@ public class AiReviewService {
     if (updated == 0) {
       throw new ApiException(HttpStatus.NOT_FOUND, "AI_REVIEW_RULE_NOT_FOUND", "ai review rule not found");
     }
+    AiReviewRepository.AiReviewRuleRecord current = aiReviewRepository.findRule(ruleId)
+        .orElseThrow(() -> new ApiException(
+            HttpStatus.NOT_FOUND,
+            "AI_REVIEW_RULE_NOT_FOUND",
+            "ai review rule not found"));
+    recordRuleVersion(operator, current, "updated");
     return getRule(authentication, ruleId);
   }
 
@@ -161,13 +173,126 @@ public class AiReviewService {
       Authentication authentication,
       long ruleId,
       ToggleAiReviewRuleRequest request) {
-    requireRuleManager(authentication);
+    AuthenticatedUser operator = requireRuleManager(authentication);
     String status = normalizeRuleStatus(request == null ? null : request.status());
     int updated = aiReviewRepository.toggleRule(ruleId, status);
     if (updated == 0) {
       throw new ApiException(HttpStatus.NOT_FOUND, "AI_REVIEW_RULE_NOT_FOUND", "ai review rule not found");
     }
+    AiReviewRepository.AiReviewRuleRecord current = aiReviewRepository.findRule(ruleId)
+        .orElseThrow(() -> new ApiException(
+            HttpStatus.NOT_FOUND,
+            "AI_REVIEW_RULE_NOT_FOUND",
+            "ai review rule not found"));
+    recordRuleVersion(operator, current, "status changed to " + status);
     return getRule(authentication, ruleId);
+  }
+
+  public List<AiReviewRuleVersionSummaryResponse> listRuleVersions(
+      Authentication authentication,
+      long ruleId) {
+    requireRuleManager(authentication);
+    return aiReviewRepository.listRuleVersions(ruleId).stream()
+        .map(record -> new AiReviewRuleVersionSummaryResponse(
+            record.version(),
+            record.name(),
+            record.status(),
+            record.changedByName(),
+            record.changeReason(),
+            formatDateTime(record.createdAt())))
+        .toList();
+  }
+
+  public AiReviewRuleVersionDetailResponse getRuleVersion(
+      Authentication authentication,
+      long ruleId,
+      int version) {
+    requireRuleManager(authentication);
+    AiReviewRepository.AiReviewRuleVersionRecord record = aiReviewRepository
+        .findRuleVersion(ruleId, version)
+        .orElseThrow(() -> new ApiException(
+            HttpStatus.NOT_FOUND,
+            "AI_REVIEW_RULE_VERSION_NOT_FOUND",
+            "ai review rule version not found"));
+    return new AiReviewRuleVersionDetailResponse(
+        record.version(),
+        record.name(),
+        record.scopeTaskId() == null ? null : Long.toString(record.scopeTaskId()),
+        record.promptTemplate(),
+        readDimensions(record.dimensionsJson()),
+        record.passThreshold() == null ? 0D : record.passThreshold(),
+        record.needHumanThreshold() == null ? 0D : record.needHumanThreshold(),
+        record.maxRetry(),
+        record.retryBackoffSec(),
+        record.status(),
+        record.changedByName(),
+        record.changeReason(),
+        formatDateTime(record.createdAt()));
+  }
+
+  @Transactional
+  public AiReviewRuleResponse rollbackRule(
+      Authentication authentication,
+      long ruleId,
+      AiReviewRuleRollbackRequest request) {
+    AuthenticatedUser operator = requireRuleManager(authentication);
+    int targetVersion = request == null || request.version() == null ? 0 : request.version();
+    if (targetVersion <= 0) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "INVALID_AI_REVIEW_RULE_VERSION",
+          "rule version is required");
+    }
+    AiReviewRepository.AiReviewRuleVersionRecord target = aiReviewRepository
+        .findRuleVersion(ruleId, targetVersion)
+        .orElseThrow(() -> new ApiException(
+            HttpStatus.NOT_FOUND,
+            "AI_REVIEW_RULE_VERSION_NOT_FOUND",
+            "ai review rule version not found"));
+    int updated = aiReviewRepository.updateRule(
+        ruleId,
+        target.name(),
+        target.scopeTaskId(),
+        target.promptTemplate(),
+        target.dimensionsJson(),
+        target.passThreshold() == null ? 0D : target.passThreshold(),
+        target.needHumanThreshold() == null ? 0D : target.needHumanThreshold(),
+        target.maxRetry(),
+        target.retryBackoffSec(),
+        target.status());
+    if (updated == 0) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "AI_REVIEW_RULE_NOT_FOUND", "ai review rule not found");
+    }
+    AiReviewRepository.AiReviewRuleRecord current = aiReviewRepository.findRule(ruleId)
+        .orElseThrow(() -> new ApiException(
+            HttpStatus.NOT_FOUND,
+            "AI_REVIEW_RULE_NOT_FOUND",
+            "ai review rule not found"));
+    String reason = request.reason() == null || request.reason().isBlank()
+        ? "rollback to v" + targetVersion
+        : "rollback to v" + targetVersion + ": " + request.reason().trim();
+    recordRuleVersion(operator, current, reason);
+    return getRule(authentication, ruleId);
+  }
+
+  private void recordRuleVersion(
+      AuthenticatedUser operator,
+      AiReviewRepository.AiReviewRuleRecord rule,
+      String changeReason) {
+    aiReviewRepository.insertRuleVersion(
+        rule.id(),
+        rule.version(),
+        rule.name(),
+        rule.scopeTaskId(),
+        rule.promptTemplate(),
+        rule.dimensionsJson(),
+        rule.passThreshold(),
+        rule.needHumanThreshold(),
+        rule.maxRetry(),
+        rule.retryBackoffSec(),
+        rule.status(),
+        operator.id(),
+        changeReason);
   }
 
   public AiReviewRulePreviewResponse previewRule(
