@@ -967,21 +967,7 @@ public class AiReviewService {
   }
 
   public String writeRuleSnapshot(AiReviewRepository.AiReviewRuleRecord rule) {
-    ObjectNode node = objectMapper.createObjectNode();
-    node.put("ruleId", Long.toString(rule.id()));
-    node.put("name", rule.name());
-    if (rule.scopeTaskId() != null) {
-      node.put("scopeTaskId", Long.toString(rule.scopeTaskId()));
-      node.put("scopeTaskTitle", rule.scopeTaskTitle());
-    }
-    node.put("promptTemplate", rule.promptTemplate());
-    node.set("dimensions", objectMapper.valueToTree(readDimensions(rule.dimensionsJson())));
-    node.put("passThreshold", rule.passThreshold());
-    node.put("needHumanThreshold", rule.needHumanThreshold());
-    node.put("maxRetry", rule.maxRetry());
-    node.put("retryBackoffSec", rule.retryBackoffSec());
-    node.put("version", rule.version());
-    return writeJson(node);
+    return AiReviewRuleSnapshots.write(objectMapper, rule);
   }
 
   private ValidRuleInput validateRuleInput(AiReviewRuleRequest request) {

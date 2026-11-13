@@ -14150,6 +14150,27 @@ html.lh-public-page body {
   color: #dc2626;
 }
 
+.eval-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fafbfd;
+  border: 1px solid #eef0f5;
+}
+
+.eval-metric-value {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.eval-metric-label {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
 .ai-review-card-progress {
   display: flex;
   flex-direction: column;
@@ -15369,6 +15390,7 @@ html.lh-public-page body {
 :root[data-color-mode='dark'] .ai-review-card-type,
 :root[data-color-mode='dark'] .ai-review-card-progress-text,
 :root[data-color-mode='dark'] .ai-review-stat-label,
+:root[data-color-mode='dark'] .eval-metric-label,
 :root[data-color-mode='dark'] .ai-wb-tab-label,
 :root[data-color-mode='dark'] .ai-wb-bulkbar .ant-checkbox-wrapper,
 :root[data-color-mode='dark'] .ai-wb-detail-sub,
@@ -15393,6 +15415,11 @@ html.lh-public-page body {
 }
 
 :root[data-color-mode='dark'] .ai-review-stat {
+  background: #151922;
+  border-color: #303642;
+}
+
+:root[data-color-mode='dark'] .eval-metric {
   background: #151922;
   border-color: #303642;
 }

@@ -6,6 +6,9 @@ import type {
   AiModelModelsResponse,
   AiReviewBatchDeleteResponse,
   AiReviewBatchEnqueueResult,
+  AiReviewEvalCreateRequest,
+  AiReviewEvalDetail,
+  AiReviewEvalRun,
   AiReviewJob,
   AiReviewJobTimelineItem,
   AiReviewPageResult,
@@ -173,6 +176,21 @@ export const aiReviewApi = {
       body: JSON.stringify({ version, reason }),
     });
     return normalizeAiReviewRule(rule);
+  },
+
+  /** 离线 A/B 评估：异步执行，轮询详情获取进度和结果 */
+  createRuleEvaluation(
+    ruleId: string,
+    payload: AiReviewEvalCreateRequest,
+  ): Promise<AiReviewEvalRun> {
+    return apiRequest<AiReviewEvalRun>(`/ai-review/rules/${ruleId}/evaluations`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getRuleEvaluation(ruleId: string, runId: string): Promise<AiReviewEvalDetail> {
+    return apiRequest<AiReviewEvalDetail>(`/ai-review/rules/${ruleId}/evaluations/${runId}`);
   },
 
   /** 规则草稿试运行：preview 只拼 Prompt，run 调用模型 */

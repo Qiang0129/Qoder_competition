@@ -256,3 +256,90 @@ export interface AiReviewRulePreviewResult {
     totalTokens?: number;
   } | null;
 }
+
+/* ========== 离线 A/B 评估 ========== */
+
+export type AiReviewEvalStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface AiReviewEvalCreateRequest {
+  baselineVersion: number;
+  candidateVersion: number;
+  taskId: string;
+  sampleLimit?: number;
+  reason?: string;
+}
+
+export interface AiReviewEvalVersionStats {
+  successCount: number;
+  reviewedCount: number;
+  passSamples: number;
+  rejectSamples: number;
+  needHumanSamples: number;
+  falseReturnCount: number;
+  missCount: number;
+  strictAgreeCount: number;
+  falseReturnRate: number;
+  missRate: number;
+  agreementRate: number;
+  totalTokens: number;
+}
+
+export interface AiReviewEvalSummary {
+  sampleCount: number;
+  humanReviewedCount: number;
+  decisionChangedCount: number;
+  scoreComparedCount: number;
+  avgScoreDelta: number;
+  baselineTokens: number;
+  candidateTokens: number;
+  baseline: AiReviewEvalVersionStats;
+  candidate: AiReviewEvalVersionStats;
+  falseReturnDelta: number;
+  missDelta: number;
+  agreementRateDelta: number;
+}
+
+export interface AiReviewEvalRun {
+  runId: string;
+  ruleId: string;
+  baselineVersion: number;
+  candidateVersion: number;
+  taskId: string;
+  taskTitle?: string | null;
+  sampleLimit: number;
+  status: AiReviewEvalStatus;
+  totalItems: number;
+  completedItems: number;
+  failedItems: number;
+  summary?: AiReviewEvalSummary | null;
+  errorSummary?: string | null;
+  createdBy?: string | null;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface AiReviewEvalItem {
+  itemId: string;
+  annotationId: string;
+  ruleVersion: number;
+  status: 'pending' | 'running' | 'success' | 'failed';
+  decision?: AiDecision | null;
+  totalScore?: number | null;
+  scores?: Record<string, number> | null;
+  comment?: string | null;
+  riskFlags: string[];
+  evidence: string[];
+  fieldIssues: AiReviewFieldIssue[];
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  totalTokens?: number | null;
+  latencyMs?: number | null;
+  errorSummary?: string | null;
+  humanDecision?: string | null;
+}
+
+export interface AiReviewEvalDetail {
+  run: AiReviewEvalRun;
+  items: AiReviewEvalItem[];
+}

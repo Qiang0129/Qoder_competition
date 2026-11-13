@@ -83,6 +83,11 @@ labelhub:
     internal-token: ${LABELHUB_AI_REVIEW_PREVIEW_TOKEN:labelhub-local-preview-token}
     connect-timeout-ms: ${LABELHUB_AI_REVIEW_PREVIEW_CONNECT_TIMEOUT_MS:5000}
     request-timeout-ms: ${LABELHUB_AI_REVIEW_PREVIEW_REQUEST_TIMEOUT_MS:180000}
+  ai-review-eval:
+    # 离线 A/B 评估单独小并发，避免与生产 agent 抢资源。
+    enabled: ${LABELHUB_AI_REVIEW_EVAL_ENABLED:true}
+    pool-size: ${LABELHUB_AI_REVIEW_EVAL_POOL_SIZE:2}
+    queue-capacity: ${LABELHUB_AI_REVIEW_EVAL_QUEUE_CAPACITY:20}
   agent-assistant:
     enabled: ${LABELHUB_AGENT_ASSISTANT_ENABLED:true}
     base-url: ${LABELHUB_AGENT_BASE_URL:http://localhost:8092}

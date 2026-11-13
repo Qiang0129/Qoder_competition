@@ -1,0 +1,46 @@
+CREATE TABLE IF NOT EXISTS ai_review_eval_runs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  rule_id BIGINT UNSIGNED NOT NULL,
+  baseline_version INT UNSIGNED NOT NULL,
+  candidate_version INT UNSIGNED NOT NULL,
+  task_id BIGINT UNSIGNED NOT NULL,
+  sample_limit INT UNSIGNED NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'pending',
+  total_items INT UNSIGNED NOT NULL DEFAULT 0,
+  completed_items INT UNSIGNED NOT NULL DEFAULT 0,
+  failed_items INT UNSIGNED NOT NULL DEFAULT 0,
+  summary_json JSON DEFAULT NULL,
+  error_summary TEXT DEFAULT NULL,
+  created_by BIGINT UNSIGNED DEFAULT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  started_at DATETIME DEFAULT NULL,
+  finished_at DATETIME DEFAULT NULL,
+  PRIMARY KEY (id),
+  KEY idx_ai_review_eval_runs_rule (rule_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ai_review_eval_items (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  run_id BIGINT UNSIGNED NOT NULL,
+  annotation_id BIGINT UNSIGNED NOT NULL,
+  rule_id BIGINT UNSIGNED NOT NULL,
+  rule_version INT UNSIGNED NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'pending',
+  decision VARCHAR(32) DEFAULT NULL,
+  total_score DECIMAL(10, 4) DEFAULT NULL,
+  scores_json JSON DEFAULT NULL,
+  comment TEXT DEFAULT NULL,
+  risk_flags_json JSON DEFAULT NULL,
+  evidence_json JSON DEFAULT NULL,
+  field_issues_json JSON DEFAULT NULL,
+  input_tokens INT UNSIGNED DEFAULT NULL,
+  output_tokens INT UNSIGNED DEFAULT NULL,
+  total_tokens INT UNSIGNED DEFAULT NULL,
+  latency_ms INT UNSIGNED DEFAULT NULL,
+  error_summary TEXT DEFAULT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_ai_review_eval_items_run_annotation_version
+    (run_id, annotation_id, rule_version),
+  KEY idx_ai_review_eval_items_run (run_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
