@@ -380,6 +380,94 @@ public class AiReviewRepository {
         jobId);
   }
 
+  /** 批量重试给一次完整重试预算，因此重置 retry_count（单条 retry 保持原有递增语义）。 */
+  public int retryFailedJob(long jobId) {
+    return jdbcTemplate.update(
+        """
+        UPDATE ai_review_jobs
+        SET status = 'pending',
+            retry_count = 0,
+            run_token = NULL,
+            lease_expires_at = NULL,
+            error_summary = NULL,
+            cancel_reason = NULL,
+            available_at = CURRENT_TIMESTAMP,
+            started_at = NULL,
+            finished_at = NULL,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND status = 'failed'
+        """,
+        jobId);
+  }
+
+  public Optional<BatchTaskContextRecord> findBatchTaskContext(long taskId) {
+    return jdbcTemplate.query(
+        """
+        SELECT
+          id,
+          status,
+          JSON_UNQUOTE(JSON_EXTRACT(reward_rule, '$.aiReviewRuleId')) AS ai_review_rule_id
+        FROM tasks
+        WHERE id = ? AND deleted_at IS NULL
+        """,
+        (rs, rowNum) -> new BatchTaskContextRecord(
+            rs.getLong("id"),
+            rs.getString("status"),
+            toNullableLong(rs.getString("ai_review_rule_id"))),
+        taskId)
+        .stream()
+        .findFirst();
+  }
+
+  public List<BatchCandidateRecord> listBatchCandidates(long taskId, int limit) {
+    return jdbcTemplate.query(
+        """
+        SELECT
+          an.id AS annotation_id,
+          an.schema_version_id,
+          an.status AS annotation_status,
+          EXISTS (
+            SELECT 1 FROM human_reviews hr WHERE hr.annotation_id = an.id
+          ) AS has_human_review,
+          aj.id AS job_id,
+          aj.status AS job_status,
+          COUNT(*) OVER() AS eligible_total
+        FROM assignments a
+        JOIN annotations an ON an.id = (
+          SELECT latest.id
+          FROM annotations latest
+          WHERE latest.assignment_id = a.id
+            AND latest.status <> 'voided'
+          ORDER BY latest.revision_no DESC, latest.id DESC
+          LIMIT 1
+        )
+        LEFT JOIN ai_review_jobs aj ON aj.id = (
+          SELECT j.id
+          FROM ai_review_jobs j
+          WHERE j.annotation_id = an.id
+          ORDER BY j.id DESC
+          LIMIT 1
+        )
+        WHERE a.task_id = ?
+          AND a.status <> 'voided'
+          AND (aj.id IS NULL OR aj.status = 'failed')
+        ORDER BY
+          CASE WHEN aj.id IS NULL THEN 0 ELSE 1 END,
+          an.id
+        LIMIT ?
+        """,
+        (rs, rowNum) -> new BatchCandidateRecord(
+            rs.getLong("annotation_id"),
+            rs.getLong("schema_version_id"),
+            rs.getString("annotation_status"),
+            rs.getBoolean("has_human_review"),
+            toLong(rs.getObject("job_id")),
+            rs.getString("job_status"),
+            rs.getLong("eligible_total")),
+        taskId,
+        limit);
+  }
+
   public int cancelRunning(long jobId, String reason) {
     return jdbcTemplate.update(
         """
@@ -478,6 +566,24 @@ public class AiReviewRepository {
         "UPDATE annotations SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status <> 'voided'",
         status,
         annotationId);
+  }
+
+  /**
+   * 仅当 annotation 仍处于预期状态时才迁移，避免已人工终态被 AI 完成/失败事件拉回队列。
+   */
+  public int updateAnnotationStatusIfCurrent(
+      long annotationId,
+      String expectedStatus,
+      String newStatus) {
+    return jdbcTemplate.update(
+        """
+        UPDATE annotations
+        SET status = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND status = ? AND status <> 'voided'
+        """,
+        newStatus,
+        annotationId,
+        expectedStatus);
   }
 
   public Optional<AiReviewResultRecord> findResultByAnnotation(long annotationId) {
@@ -875,6 +981,18 @@ public class AiReviewRepository {
     return value == null ? null : ((Number) value).longValue();
   }
 
+  /** JSON_UNQUOTE 返回字符串；空值或非法值回退 null，由调用方按全局默认规则处理。 */
+  private Long toNullableLong(String value) {
+    if (value == null || value.isBlank()) {
+      return null;
+    }
+    try {
+      return Long.parseLong(value.trim());
+    } catch (NumberFormatException exception) {
+      return null;
+    }
+  }
+
   private Integer toInteger(Object value) {
     return value == null ? null : ((Number) value).intValue();
   }
@@ -1003,4 +1121,18 @@ public class AiReviewRepository {
       String decision,
       Double totalScore,
       String comment) {}
+
+  public record BatchTaskContextRecord(
+      long taskId,
+      String status,
+      Long aiReviewRuleId) {}
+
+  public record BatchCandidateRecord(
+      long annotationId,
+      long schemaVersionId,
+      String annotationStatus,
+      boolean hasHumanReview,
+      Long jobId,
+      String jobStatus,
+      long eligibleTotal) {}
 }

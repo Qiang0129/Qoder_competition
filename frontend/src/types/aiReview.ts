@@ -179,3 +179,14 @@ export interface AiReviewBatchDeleteResponse {
   deletedCount: number;
   deletedJobIds: string[];
 }
+
+/** 按任务批量发起 AI 预审的结果 */
+export interface AiReviewBatchEnqueueResult {
+  taskId: string;
+  eligibleTotal: number;
+  created: number;
+  retried: number;
+  skipped: number;
+  failed: number;
+  remaining: number;
+}

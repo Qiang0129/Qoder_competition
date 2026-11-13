@@ -5,6 +5,7 @@ import type {
   AiModelModelsRequest,
   AiModelModelsResponse,
   AiReviewBatchDeleteResponse,
+  AiReviewBatchEnqueueResult,
   AiReviewJob,
   AiReviewJobTimelineItem,
   AiReviewPageResult,
@@ -167,6 +168,14 @@ export const aiReviewApi = {
     return apiRequest<AiReviewBatchDeleteResponse>('/ai-review/jobs/batch-delete', {
       method: 'POST',
       body: JSON.stringify({ jobIds }),
+    });
+  },
+
+  /** 按任务批量发起/重试 AI 预审 */
+  batchEnqueue(taskId: string): Promise<AiReviewBatchEnqueueResult> {
+    return apiRequest<AiReviewBatchEnqueueResult>('/ai-review/jobs/batch-enqueue', {
+      method: 'POST',
+      body: JSON.stringify({ taskId }),
     });
   },
 

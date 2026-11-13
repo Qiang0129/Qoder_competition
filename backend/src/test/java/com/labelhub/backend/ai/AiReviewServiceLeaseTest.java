@@ -14,6 +14,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.labelhub.backend.annotation.AnnotationRepository;
 import com.labelhub.backend.auth.ApiException;
 import com.labelhub.backend.auth.AuthenticatedUser;
 import com.labelhub.backend.workflow.StateMachineService;
@@ -47,6 +48,9 @@ class AiReviewServiceLeaseTest {
   private AiReviewQualityRepository qualityRepository;
 
   @Mock
+  private AnnotationRepository annotationRepository;
+
+  @Mock
   private StateMachineService stateMachineService;
 
   private AiReviewProperties properties;
@@ -56,7 +60,12 @@ class AiReviewServiceLeaseTest {
   void setUp() {
     properties = new AiReviewProperties();
     service = new AiReviewService(
-        repository, qualityRepository, stateMachineService, new ObjectMapper(), properties);
+        repository,
+        qualityRepository,
+        annotationRepository,
+        stateMachineService,
+        new ObjectMapper(),
+        properties);
     when(repository.lockJob(JOB_ID)).thenReturn(Optional.of(job("running", RUN_TOKEN, 0, 0)));
   }
 
@@ -114,7 +123,7 @@ class AiReviewServiceLeaseTest {
     service.fail(agentAuth(), JOB_ID, new AiReviewFailRequest(RUN_TOKEN, "AGENT_AUTH_FAILED: bad key", false));
 
     verify(repository).markFailed(JOB_ID, "AGENT_AUTH_FAILED: bad key");
-    verify(repository).updateAnnotationStatus(ANNOTATION_ID, "reviewing");
+    verify(repository).updateAnnotationStatusIfCurrent(ANNOTATION_ID, "ai_reviewing", "reviewing");
     verify(repository, never()).retry(anyLong(), anyInt());
   }
 
@@ -122,7 +131,7 @@ class AiReviewServiceLeaseTest {
   void infersNonRetryableFromErrorSummaryPrefixWhenAgentOmitsFlag() {
     service.fail(agentAuth(), JOB_ID, new AiReviewFailRequest(RUN_TOKEN, "AGENT_INPUT_TOO_LARGE: answer 超限", null));
 
-    verify(repository).updateAnnotationStatus(ANNOTATION_ID, "reviewing");
+    verify(repository).updateAnnotationStatusIfCurrent(ANNOTATION_ID, "ai_reviewing", "reviewing");
     verify(repository, never()).retry(anyLong(), anyInt());
   }
 
@@ -131,7 +140,7 @@ class AiReviewServiceLeaseTest {
     service.fail(agentAuth(), JOB_ID, new AiReviewFailRequest(RUN_TOKEN, "AGENT_TIMEOUT: timed out", true));
 
     verify(repository).retry(JOB_ID, 30);
-    verify(repository, never()).updateAnnotationStatus(anyLong(), anyString());
+    verify(repository, never()).updateAnnotationStatusIfCurrent(anyLong(), anyString(), anyString());
   }
 
   @Test

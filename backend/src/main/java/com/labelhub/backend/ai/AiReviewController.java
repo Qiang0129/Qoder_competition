@@ -169,6 +169,13 @@ public class AiReviewController {
     return aiReviewService.batchDeleteJobs(authentication, request);
   }
 
+  @PostMapping("/jobs/batch-enqueue")
+  public AiReviewBatchEnqueueResponse batchEnqueueJobs(
+      Authentication authentication,
+      @Valid @RequestBody AiReviewBatchEnqueueRequest request) {
+    return aiReviewService.batchEnqueueForTask(authentication, request);
+  }
+
   @GetMapping("/jobs/{jobId}/timeline")
   public List<AiReviewJobTimelineItem> getJobTimeline(
       Authentication authentication,

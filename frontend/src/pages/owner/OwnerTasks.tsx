@@ -722,7 +722,7 @@ export default function OwnerTasks() {
     {
       title: '操作',
       key: 'action',
-      width: 220,
+      width: 300,
       render: (_value, record) => (
         <Space size="small">
           {record.state === 'draft' && (
@@ -756,6 +756,15 @@ export default function OwnerTasks() {
               onClick={() => void handleStateChange(record, 'ended')}
             >
               结束
+            </Button>
+          )}
+          {record.state !== 'draft' && (
+            <Button
+              type="link"
+              icon={<AiAssistantIcon />}
+              onClick={() => handleBatchEnqueue(record)}
+            >
+              AI 预审
             </Button>
           )}
           <Button type="link" onClick={() => openDrawer(record)}>
@@ -1071,6 +1080,38 @@ export default function OwnerTasks() {
     });
   }
 
+  function handleBatchEnqueue(row: OwnerTaskRow) {
+    Modal.confirm({
+      title: '发起 AI 预审',
+      content: `任务「${row.title}」下未预审或失败的题目将进入 AI 队列，单次最多 100 条；已有人工裁决的题目只写入 AI 结果，不改变现有状态。`,
+      okText: '开始预审',
+      onOk: async () => {
+        try {
+          const result = await aiReviewApi.batchEnqueue(row.taskId);
+          const handled = result.created + result.retried;
+          if (handled > 0) {
+            message.success(
+              `AI 预审已发起：新建 ${result.created} 条，重试 ${result.retried} 条，跳过 ${result.skipped} 条`,
+            );
+          } else if (result.failed > 0) {
+            message.warning(`本次没有成功发起，${result.failed} 条处理失败`);
+          } else {
+            message.info('没有需要发起的题目');
+          }
+          if (handled > 0 && result.failed > 0) {
+            message.warning(`${result.failed} 条处理失败`);
+          }
+          if (result.remaining > 0) {
+            message.info(`还有 ${result.remaining} 条可再次发起`);
+          }
+          await loadTasks();
+        } catch (error) {
+          message.error(getApiErrorMessage(error, '发起 AI 预审失败'));
+        }
+      },
+    });
+  }
+
   async function handlePublishFinish(values: PublishFormValues) {
     const targetState = submitStateRef.current;
     const selectedCount =
@@ -1140,6 +1181,9 @@ export default function OwnerTasks() {
         { key: 'end', icon: <StopFilled />, label: '结束任务', danger: true },
       );
     }
+    if (record.state !== 'draft') {
+      items.push({ key: 'batch-enqueue', icon: <AiAssistantIcon />, label: '发起 AI 预审' });
+    }
     if (items.length > 0) {
       items.push({ type: 'divider' });
     }
@@ -1157,6 +1201,9 @@ export default function OwnerTasks() {
         break;
       case 'end':
         void handleStateChange(record, 'ended');
+        break;
+      case 'batch-enqueue':
+        handleBatchEnqueue(record);
         break;
       case 'delete':
         void handleDelete(record);

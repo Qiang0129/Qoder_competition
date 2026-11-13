@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.labelhub.backend.annotation.AnnotationRepository;
 import com.labelhub.backend.auth.ApiException;
 import com.labelhub.backend.auth.AuthenticatedUser;
 import com.labelhub.backend.task.PageResponse;
@@ -23,6 +24,8 @@ import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -48,12 +51,14 @@ public class AiReviewService {
   private static final int DEFAULT_QUALITY_DAYS = 30;
   private static final int QUALITY_RULE_GROUP_LIMIT = 20;
   private static final int QUALITY_TASK_GROUP_LIMIT = 10;
+  private static final int BATCH_ENQUEUE_LIMIT = 100;
   /** 重试也不可能成功的错误码，用于老 agent 未上报 retryable 时的兜底判定。 */
   private static final List<String> NON_RETRYABLE_ERROR_CODES =
       List.of("AGENT_CONFIG_INVALID", "AGENT_AUTH_FAILED", "AGENT_INPUT_TOO_LARGE");
 
   private final AiReviewRepository aiReviewRepository;
   private final AiReviewQualityRepository aiReviewQualityRepository;
+  private final AnnotationRepository annotationRepository;
   private final StateMachineService stateMachineService;
   private final ObjectMapper objectMapper;
   private final AiReviewProperties aiReviewProperties;
@@ -61,11 +66,13 @@ public class AiReviewService {
   public AiReviewService(
       AiReviewRepository aiReviewRepository,
       AiReviewQualityRepository aiReviewQualityRepository,
+      AnnotationRepository annotationRepository,
       StateMachineService stateMachineService,
       ObjectMapper objectMapper,
       AiReviewProperties aiReviewProperties) {
     this.aiReviewRepository = aiReviewRepository;
     this.aiReviewQualityRepository = aiReviewQualityRepository;
+    this.annotationRepository = annotationRepository;
     this.stateMachineService = stateMachineService;
     this.objectMapper = objectMapper;
     this.aiReviewProperties = aiReviewProperties;
@@ -409,7 +416,8 @@ public class AiReviewService {
         request == null ? null : request.outputTokens(),
         request == null ? null : request.totalTokens());
     aiReviewRepository.markSucceeded(job.id());
-    aiReviewRepository.updateAnnotationStatus(job.annotationId(), "reviewing");
+    int annotationUpdated = aiReviewRepository.updateAnnotationStatusIfCurrent(
+        job.annotationId(), "ai_reviewing", "reviewing");
     stateMachineService.audit(
         WorkflowEntityType.AI_REVIEW_JOB,
         job.id(),
@@ -422,18 +430,20 @@ public class AiReviewService {
         Map.of("jobId", job.id(), "status", job.status()),
         Map.of("jobId", job.id(), "status", "succeeded", "decision", decision, "totalScore", totalScore),
         null);
-    stateMachineService.audit(
-        WorkflowEntityType.ANNOTATION,
-        job.annotationId(),
-        operator,
-        resolveOperatorRole(operator),
-        "ai_review.complete",
-        "ai_reviewing",
-        "reviewing",
-        "ai review completed",
-        Map.of("annotationId", job.annotationId(), "status", "ai_reviewing"),
-        Map.of("annotationId", job.annotationId(), "status", "reviewing", "decision", decision),
-        null);
+    if (annotationUpdated > 0) {
+      stateMachineService.audit(
+          WorkflowEntityType.ANNOTATION,
+          job.annotationId(),
+          operator,
+          resolveOperatorRole(operator),
+          "ai_review.complete",
+          "ai_reviewing",
+          "reviewing",
+          "ai review completed",
+          Map.of("annotationId", job.annotationId(), "status", "ai_reviewing"),
+          Map.of("annotationId", job.annotationId(), "status", "reviewing", "decision", decision),
+          null);
+    }
     return toResponse(lockJob(job.id()));
   }
 
@@ -488,19 +498,22 @@ public class AiReviewService {
       return toResponse(lockJob(job.id()));
     }
 
-    aiReviewRepository.updateAnnotationStatus(job.annotationId(), "reviewing");
-    stateMachineService.audit(
-        WorkflowEntityType.ANNOTATION,
-        job.annotationId(),
-        operator,
-        resolveOperatorRole(operator),
-        "ai_review.fallback_to_human",
-        "ai_reviewing",
-        "reviewing",
-        "ai review failed, fallback to human review",
-        Map.of("annotationId", job.annotationId(), "status", "ai_reviewing"),
-        Map.of("annotationId", job.annotationId(), "status", "reviewing", "aiFailed", true),
-        null);
+    int annotationUpdated = aiReviewRepository.updateAnnotationStatusIfCurrent(
+        job.annotationId(), "ai_reviewing", "reviewing");
+    if (annotationUpdated > 0) {
+      stateMachineService.audit(
+          WorkflowEntityType.ANNOTATION,
+          job.annotationId(),
+          operator,
+          resolveOperatorRole(operator),
+          "ai_review.fallback_to_human",
+          "ai_reviewing",
+          "reviewing",
+          "ai review failed, fallback to human review",
+          Map.of("annotationId", job.annotationId(), "status", "ai_reviewing"),
+          Map.of("annotationId", job.annotationId(), "status", "reviewing", "aiFailed", true),
+          null);
+    }
     return toResponse(lockJob(job.id()));
   }
 
@@ -525,6 +538,121 @@ public class AiReviewService {
         Map.of("jobId", job.id(), "status", "pending"),
         null);
     return toResponse(lockJob(job.id()));
+  }
+
+  public AiReviewBatchEnqueueResponse batchEnqueueForTask(
+      Authentication authentication,
+      AiReviewBatchEnqueueRequest request) {
+    AuthenticatedUser operator = requireAiManager(authentication);
+    Long parsedTaskId = parseOptionalLong(
+        request == null ? null : request.taskId(), "INVALID_TASK_ID");
+    if (parsedTaskId == null) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_TASK_ID", "taskId is required");
+    }
+    long taskId = parsedTaskId;
+    AiReviewRepository.BatchTaskContextRecord context = aiReviewRepository
+        .findBatchTaskContext(taskId)
+        .orElseThrow(() -> new ApiException(
+            HttpStatus.NOT_FOUND,
+            "TASK_NOT_FOUND",
+            "task not found"));
+    List<AiReviewRepository.BatchCandidateRecord> candidates =
+        aiReviewRepository.listBatchCandidates(taskId, BATCH_ENQUEUE_LIMIT);
+    if (candidates.isEmpty()) {
+      return new AiReviewBatchEnqueueResponse(
+          Long.toString(taskId), 0, 0, 0, 0, 0, 0);
+    }
+
+    AiReviewRepository.AiReviewRuleRecord rule =
+        resolveEnabledRule(context.aiReviewRuleId(), taskId);
+    String ruleSnapshot = writeRuleSnapshot(rule);
+    int created = 0;
+    int retried = 0;
+    int skipped = 0;
+    int failed = 0;
+    for (AiReviewRepository.BatchCandidateRecord candidate : candidates) {
+      if (candidate.jobId() == null) {
+        boolean jobCreated = false;
+        try {
+          annotationRepository.createAiReviewJob(
+              candidate.annotationId(),
+              candidate.schemaVersionId(),
+              rule.id(),
+              ruleSnapshot);
+          created++;
+          jobCreated = true;
+        } catch (DuplicateKeyException exception) {
+          skipped++;
+        } catch (DataAccessException exception) {
+          failed++;
+          log.warn(
+              "batch ai review job creation failed, taskId={}, annotationId={}",
+              taskId,
+              candidate.annotationId(),
+              exception);
+        }
+        if (jobCreated
+            && "reviewing".equals(candidate.annotationStatus())
+            && !candidate.hasHumanReview()) {
+          try {
+            aiReviewRepository.updateAnnotationStatusIfCurrent(
+                candidate.annotationId(), "reviewing", "ai_reviewing");
+          } catch (DataAccessException exception) {
+            log.warn(
+                "batch ai review status update failed, taskId={}, annotationId={}",
+                taskId,
+                candidate.annotationId(),
+                exception);
+          }
+        }
+      } else if ("failed".equals(candidate.jobStatus())) {
+        try {
+          if (aiReviewRepository.retryFailedJob(candidate.jobId()) == 1) {
+            retried++;
+          } else {
+            skipped++;
+          }
+        } catch (DataAccessException exception) {
+          failed++;
+          log.warn(
+              "batch ai review retry failed, taskId={}, jobId={}",
+              taskId,
+              candidate.jobId(),
+              exception);
+        }
+      } else {
+        skipped++;
+      }
+    }
+
+    int eligibleTotal = (int) Math.min(Integer.MAX_VALUE, candidates.get(0).eligibleTotal());
+    int remaining = Math.max(0, eligibleTotal - candidates.size());
+    stateMachineService.audit(
+        WorkflowEntityType.TASK,
+        taskId,
+        operator,
+        resolveOperatorRole(operator),
+        "ai_review.batch_enqueue",
+        null,
+        null,
+        "batch ai review requested",
+        Map.of("taskId", taskId, "eligibleTotal", eligibleTotal),
+        Map.of(
+            "taskId", taskId,
+            "created", created,
+            "retried", retried,
+            "skipped", skipped,
+            "failed", failed,
+            "remaining", remaining),
+        null);
+    return new AiReviewBatchEnqueueResponse(
+        Long.toString(taskId),
+        eligibleTotal,
+        created,
+        retried,
+        skipped,
+        failed,
+        remaining);
   }
 
   @Transactional

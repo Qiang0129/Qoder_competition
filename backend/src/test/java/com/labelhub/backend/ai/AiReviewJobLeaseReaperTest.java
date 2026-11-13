@@ -70,7 +70,7 @@ class AiReviewJobLeaseReaperTest {
 
     verify(repository).reclaim(JOB_ID);
     verify(repository, never()).markFailed(anyLong(), anyString());
-    verify(repository, never()).updateAnnotationStatus(anyLong(), anyString());
+    verify(repository, never()).updateAnnotationStatusIfCurrent(anyLong(), anyString(), anyString());
     verify(stateMachineService).audit(
         eq(WorkflowEntityType.AI_REVIEW_JOB), eq(JOB_ID), isNull(), eq("system_agent"),
         eq("ai_review.reclaim"), eq("running"), eq("pending"), anyString(), any(), any(), isNull());
@@ -91,16 +91,32 @@ class AiReviewJobLeaseReaperTest {
   @Test
   void failsJobAndFallsBackToHumanWhenReclaimLimitReached() {
     stubExpired(job(2, 3));
+    when(repository.updateAnnotationStatusIfCurrent(ANNOTATION_ID, "ai_reviewing", "reviewing"))
+        .thenReturn(1);
 
     reaper.reclaimExpiredJobs();
 
     verify(repository, never()).reclaim(anyLong());
     verify(repository).markFailed(JOB_ID, "AGENT_LEASE_EXPIRED: reclaim limit reached");
-    verify(repository).updateAnnotationStatus(ANNOTATION_ID, "reviewing");
+    verify(repository).updateAnnotationStatusIfCurrent(ANNOTATION_ID, "ai_reviewing", "reviewing");
     verify(stateMachineService).audit(
         eq(WorkflowEntityType.ANNOTATION), eq(ANNOTATION_ID), isNull(), eq("system_agent"),
         eq("ai_review.fallback_to_human"), eq("ai_reviewing"), eq("reviewing"),
         anyString(), any(), any(), isNull());
+  }
+
+  @Test
+  void skipsAnnotationAuditWhenAnnotationIsNoLongerAiReviewing() {
+    stubExpired(job(2, 3));
+    when(repository.updateAnnotationStatusIfCurrent(ANNOTATION_ID, "ai_reviewing", "reviewing"))
+        .thenReturn(0);
+
+    reaper.reclaimExpiredJobs();
+
+    verify(repository).markFailed(JOB_ID, "AGENT_LEASE_EXPIRED: reclaim limit reached");
+    verify(stateMachineService, never()).audit(
+        eq(WorkflowEntityType.ANNOTATION), anyLong(), any(), any(), any(), any(), any(),
+        any(), any(), any(), any());
   }
 
   @Test

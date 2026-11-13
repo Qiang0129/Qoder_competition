@@ -92,7 +92,8 @@ public class AiReviewJobLeaseReaper {
 
     // 反复崩溃说明这个任务重跑也不会成功，落 fail 转人工，避免无限占用队列。
     aiReviewRepository.markFailed(job.id(), LEASE_EXPIRED_SUMMARY);
-    aiReviewRepository.updateAnnotationStatus(job.annotationId(), "reviewing");
+    int annotationUpdated = aiReviewRepository.updateAnnotationStatusIfCurrent(
+        job.annotationId(), "ai_reviewing", "reviewing");
     stateMachineService.audit(
         WorkflowEntityType.AI_REVIEW_JOB,
         job.id(),
@@ -105,18 +106,20 @@ public class AiReviewJobLeaseReaper {
         Map.of("jobId", job.id(), "status", job.status(), "reclaimCount", job.reclaimCount()),
         Map.of("jobId", job.id(), "status", "failed", "retryable", false),
         null);
-    stateMachineService.audit(
-        WorkflowEntityType.ANNOTATION,
-        job.annotationId(),
-        null,
-        "system_agent",
-        "ai_review.fallback_to_human",
-        "ai_reviewing",
-        "reviewing",
-        "ai review lease expired repeatedly, fallback to human review",
-        Map.of("annotationId", job.annotationId(), "status", "ai_reviewing"),
-        Map.of("annotationId", job.annotationId(), "status", "reviewing", "aiFailed", true),
-        null);
+    if (annotationUpdated > 0) {
+      stateMachineService.audit(
+          WorkflowEntityType.ANNOTATION,
+          job.annotationId(),
+          null,
+          "system_agent",
+          "ai_review.fallback_to_human",
+          "ai_reviewing",
+          "reviewing",
+          "ai review lease expired repeatedly, fallback to human review",
+          Map.of("annotationId", job.annotationId(), "status", "ai_reviewing"),
+          Map.of("annotationId", job.annotationId(), "status", "reviewing", "aiFailed", true),
+          null);
+    }
     log.warn(
         "ai review job failed after reclaim limit, jobId={}, reclaimCount={}",
         job.id(),

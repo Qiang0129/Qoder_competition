@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.labelhub.backend.annotation.AnnotationRepository;
 import com.labelhub.backend.auth.ApiException;
 import com.labelhub.backend.auth.AuthenticatedUser;
 import com.labelhub.backend.workflow.StateMachineService;
@@ -37,6 +38,9 @@ class AiReviewServiceQualityTest {
   private AiReviewQualityRepository qualityRepository;
 
   @Mock
+  private AnnotationRepository annotationRepository;
+
+  @Mock
   private StateMachineService stateMachineService;
 
   private AiReviewService service;
@@ -44,7 +48,12 @@ class AiReviewServiceQualityTest {
   @BeforeEach
   void setUp() {
     service = new AiReviewService(
-        repository, qualityRepository, stateMachineService, new ObjectMapper(), new AiReviewProperties());
+        repository,
+        qualityRepository,
+        annotationRepository,
+        stateMachineService,
+        new ObjectMapper(),
+        new AiReviewProperties());
   }
 
   /** 20. reviewedSamples 等于矩阵求和；弃权数取自出结论窗口，可与矩阵弃权行不同。 */
