@@ -39,6 +39,24 @@ class AiReviewRepositoryBatchTest {
   }
 
   @Test
+  void previewSampleSqlFiltersVoidedAndDeleted() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    AiReviewRepository repository = new AiReviewRepository(jdbc);
+    when(jdbc.query(anyString(), any(RowMapper.class), eq(123L))).thenReturn(List.of());
+
+    repository.findPreviewSample(123L);
+
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    verify(jdbc).query(sql.capture(), any(RowMapper.class), eq(123L));
+    assertThat(sql.getValue())
+        .contains("FROM annotations an")
+        .contains("CAST(i.raw_payload AS CHAR)")
+        .contains("an.status <> 'voided'")
+        .contains("a.status <> 'voided'")
+        .contains("t.deleted_at IS NULL");
+  }
+
+  @Test
   void taskContextSqlFiltersDeletedTask() {
     JdbcTemplate jdbc = mock(JdbcTemplate.class);
     AiReviewRepository repository = new AiReviewRepository(jdbc);

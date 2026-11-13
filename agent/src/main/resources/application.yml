@@ -22,6 +22,8 @@ labelhub:
     poll-interval-ms: ${LABELHUB_AGENT_POLL_INTERVAL_MS:5000}
     idle-delay-ms: ${LABELHUB_AGENT_IDLE_DELAY_MS:1500}
     heartbeat-interval-ms: ${LABELHUB_AGENT_HEARTBEAT_INTERVAL_MS:30000}
+  preview:
+    internal-token: ${LABELHUB_AGENT_PREVIEW_TOKEN:labelhub-local-preview-token}
   llm:
     base-url: ${LABELHUB_LLM_BASE_URL:https://www.pqapi.store/v1}
     api-key: ${LABELHUB_LLM_API_KEY:}

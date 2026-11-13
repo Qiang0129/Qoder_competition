@@ -586,8 +586,38 @@ public class AiReviewRepository {
         expectedStatus);
   }
 
-  public Optional<AiReviewResultRecord> findResultByAnnotation(long annotationId) {
+  public Optional<PreviewSampleRecord> findPreviewSample(long annotationId) {
     return jdbcTemplate.query(
+        """
+        SELECT
+          an.id,
+          CAST(an.answer_json AS CHAR) AS answer_json,
+          CAST(an.schema_snapshot_json AS CHAR) AS schema_snapshot_json,
+          CAST(i.raw_payload AS CHAR) AS raw_payload_json,
+          t.id AS task_id,
+          t.title AS task_title
+        FROM annotations an
+        JOIN assignments a ON a.id = an.assignment_id
+        JOIN items i ON i.id = a.item_id
+        JOIN tasks t ON t.id = a.task_id
+        WHERE an.id = ?
+          AND an.status <> 'voided'
+          AND a.status <> 'voided'
+          AND t.deleted_at IS NULL
+        """,
+        (rs, rowNum) -> new PreviewSampleRecord(
+            rs.getLong("id"),
+            rs.getLong("task_id"),
+            rs.getString("task_title"),
+            rs.getString("raw_payload_json"),
+            rs.getString("answer_json"),
+            rs.getString("schema_snapshot_json")),
+        annotationId)
+        .stream()
+        .findFirst();
+  }
+
+  public Optional<AiReviewResultRecord> findResultByAnnotation(long annotationId) {    return jdbcTemplate.query(
         """
         SELECT
           aj.id,
@@ -1135,4 +1165,12 @@ public class AiReviewRepository {
       Long jobId,
       String jobStatus,
       long eligibleTotal) {}
+
+  public record PreviewSampleRecord(
+      long annotationId,
+      long taskId,
+      String taskTitle,
+      String rawPayloadJson,
+      String answerJson,
+      String schemaSnapshotJson) {}
 }

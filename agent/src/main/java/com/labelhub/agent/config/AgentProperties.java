@@ -8,6 +8,7 @@ public class AgentProperties {
   private final Backend backend = new Backend();
   private final Worker worker = new Worker();
   private final Llm llm = new Llm();
+  private final Preview preview = new Preview();
 
   public Backend getBackend() {
     return backend;
@@ -19,6 +20,10 @@ public class AgentProperties {
 
   public Llm getLlm() {
     return llm;
+  }
+
+  public Preview getPreview() {
+    return preview;
   }
 
   public static class Backend {
@@ -228,6 +233,18 @@ public class AgentProperties {
 
     public void setMaxTotalChars(int maxTotalChars) {
       this.maxTotalChars = maxTotalChars;
+    }
+  }
+
+  public static class Preview {
+    private String internalToken = "labelhub-local-preview-token";
+
+    public String getInternalToken() {
+      return internalToken;
+    }
+
+    public void setInternalToken(String internalToken) {
+      this.internalToken = internalToken;
     }
   }
 

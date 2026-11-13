@@ -59,6 +59,7 @@ public class AiReviewService {
   private final AiReviewRepository aiReviewRepository;
   private final AiReviewQualityRepository aiReviewQualityRepository;
   private final AnnotationRepository annotationRepository;
+  private final AiReviewPreviewClient previewClient;
   private final StateMachineService stateMachineService;
   private final ObjectMapper objectMapper;
   private final AiReviewProperties aiReviewProperties;
@@ -67,12 +68,14 @@ public class AiReviewService {
       AiReviewRepository aiReviewRepository,
       AiReviewQualityRepository aiReviewQualityRepository,
       AnnotationRepository annotationRepository,
+      AiReviewPreviewClient previewClient,
       StateMachineService stateMachineService,
       ObjectMapper objectMapper,
       AiReviewProperties aiReviewProperties) {
     this.aiReviewRepository = aiReviewRepository;
     this.aiReviewQualityRepository = aiReviewQualityRepository;
     this.annotationRepository = annotationRepository;
+    this.previewClient = previewClient;
     this.stateMachineService = stateMachineService;
     this.objectMapper = objectMapper;
     this.aiReviewProperties = aiReviewProperties;
@@ -165,6 +168,83 @@ public class AiReviewService {
       throw new ApiException(HttpStatus.NOT_FOUND, "AI_REVIEW_RULE_NOT_FOUND", "ai review rule not found");
     }
     return getRule(authentication, ruleId);
+  }
+
+  public AiReviewRulePreviewResponse previewRule(
+      Authentication authentication,
+      AiReviewRulePreviewRequest request) {
+    AuthenticatedUser operator = requireRuleManager(authentication);
+    if (request == null) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "INVALID_AI_REVIEW_RULE",
+          "ai review rule request is required");
+    }
+    ValidRuleInput valid = validateRuleInput(new AiReviewRuleRequest(
+        request.name(),
+        request.scopeTaskId(),
+        request.promptTemplate(),
+        request.dimensions(),
+        request.passThreshold(),
+        request.needHumanThreshold(),
+        request.maxRetry(),
+        request.retryBackoffSec(),
+        request.status()));
+    String mode = normalizePreviewMode(request.mode());
+    Long annotationId = parseOptionalLong(request.annotationId(), "INVALID_ANNOTATION_ID");
+    if (annotationId == null) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "INVALID_ANNOTATION_ID",
+          "annotationId is required");
+    }
+    AiReviewRepository.PreviewSampleRecord sample = aiReviewRepository
+        .findPreviewSample(annotationId)
+        .orElseThrow(() -> new ApiException(
+            HttpStatus.NOT_FOUND,
+            "AI_PREVIEW_SAMPLE_NOT_FOUND",
+            "preview sample not found"));
+    AiReviewRepository.AiReviewRuleRecord draft = new AiReviewRepository.AiReviewRuleRecord(
+        0L,
+        valid.name(),
+        valid.scopeTaskId(),
+        sample.taskTitle(),
+        valid.promptTemplate(),
+        valid.dimensionsJson(),
+        valid.passThreshold(),
+        valid.needHumanThreshold(),
+        valid.maxRetry(),
+        valid.retryBackoffSec(),
+        valid.status(),
+        0,
+        null,
+        LocalDateTime.now(),
+        LocalDateTime.now());
+    String ruleSnapshot = writeRuleSnapshot(draft);
+    ObjectNode payload = objectMapper.createObjectNode();
+    payload.put("mode", mode);
+    payload.put("taskTitle", sample.taskTitle());
+    payload.set("rawPayload", readJson(sample.rawPayloadJson()));
+    payload.set("answerJson", readJson(sample.answerJson()));
+    payload.set("schemaSnapshot", readJson(sample.schemaSnapshotJson()));
+    payload.set("ruleSnapshot", readJson(ruleSnapshot));
+    JsonNode response = previewClient.preview(payload);
+    log.info(
+        "ai review preview requested, ruleName={}, annotationId={}, mode={}, operatorId={}",
+        valid.name(),
+        annotationId,
+        mode,
+        operator.id());
+    return new AiReviewRulePreviewResponse(
+        response.path("systemPrompt").asText(""),
+        response.path("userPrompt").asText(""),
+        response.path("promptChars").asInt(0),
+        response.path("estimatedTokens").asInt(0),
+        response.hasNonNull("modelName") ? response.get("modelName").asText() : null,
+        response.get("rawResponse"),
+        response.get("parsed"),
+        response.path("latencyMs").asLong(0),
+        response.get("usage"));
   }
 
   public PageResponse<AiReviewJobResponse> listJobs(
@@ -1181,6 +1261,17 @@ public class AiReviewService {
     }
     if (!List.of("pending", "running", "succeeded", "failed").contains(normalized)) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_AI_REVIEW_JOB_STATUS", "unsupported job status");
+    }
+    return normalized;
+  }
+
+  private String normalizePreviewMode(String mode) {
+    String normalized = mode == null ? "" : mode.trim().toLowerCase(Locale.ROOT);
+    if (!List.of("preview", "run").contains(normalized)) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "INVALID_AI_REVIEW_PREVIEW_MODE",
+          "mode must be preview or run");
     }
     return normalized;
   }

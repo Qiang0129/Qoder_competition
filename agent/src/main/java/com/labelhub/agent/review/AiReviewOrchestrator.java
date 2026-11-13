@@ -10,6 +10,8 @@ import com.labelhub.agent.model.AiReviewJobClaimResponse;
 import com.labelhub.agent.model.AiReviewLlmResult;
 import com.labelhub.agent.model.AiModelRuntimeConfig;
 import com.labelhub.agent.parser.AiReviewOutputParser;
+import com.labelhub.agent.preview.AiReviewPreviewRequest;
+import com.labelhub.agent.preview.AiReviewPreviewResponse;
 import com.labelhub.agent.prompt.PromptTemplateLoader;
 import com.labelhub.agent.runtime.AgentRuntime;
 import com.labelhub.agent.runtime.AgentTurnRequest;
@@ -86,6 +88,44 @@ public class AiReviewOrchestrator {
         1));
     return outputParser.parse(
         result.rawResponse(), result.latencyMs(), modelConfig.model(), result.usage());
+  }
+
+  /** 单样本沙箱：preview 只拼 Prompt，run 额外调用模型；不创建或修改 job。 */
+  public AiReviewPreviewResponse preview(AiReviewPreviewRequest request) {
+    String systemPrompt = buildSystemPrompt();
+    String userPrompt = buildPrompt(
+        request.taskTitle(),
+        request.rawPayload(),
+        request.answerJson(),
+        request.schemaSnapshot(),
+        request.ruleSnapshot());
+    int promptChars = systemPrompt.length() + userPrompt.length();
+    int estimatedTokens = (promptChars + 3) / 4;
+    if (!"run".equalsIgnoreCase(request.mode())) {
+      return new AiReviewPreviewResponse(
+          systemPrompt, userPrompt, promptChars, estimatedTokens, null, null, null, 0, null);
+    }
+    ModelConfig modelConfig = resolveModelConfig();
+    AgentTurnResult result = agentRuntime.runTurn(new AgentTurnRequest(
+        modelConfig,
+        systemPrompt,
+        userPrompt,
+        buildOutputSchema(request.ruleSnapshot()),
+        true,
+        OUTPUT_SCHEMA_NAME,
+        1));
+    AiReviewLlmResult parsed = outputParser.parse(
+        result.rawResponse(), result.latencyMs(), modelConfig.model(), result.usage());
+    return new AiReviewPreviewResponse(
+        systemPrompt,
+        userPrompt,
+        promptChars,
+        estimatedTokens,
+        modelConfig.model(),
+        result.rawResponse(),
+        parsed,
+        result.latencyMs(),
+        result.usage());
   }
 
   private ModelConfig resolveModelConfig() {
@@ -184,16 +224,30 @@ public class AiReviewOrchestrator {
   }
 
   private String buildPrompt(AiReviewJobClaimResponse job) {
-    String rulePrompt = job.ruleSnapshot().path("promptTemplate").asText("");
+    return buildPrompt(
+        job.taskTitle(),
+        job.rawPayload(),
+        job.answerJson(),
+        job.schemaSnapshot(),
+        job.ruleSnapshot());
+  }
+
+  private String buildPrompt(
+      String taskTitle,
+      JsonNode rawPayload,
+      JsonNode answerJson,
+      JsonNode schemaSnapshot,
+      JsonNode ruleSnapshot) {
+    String rulePrompt = ruleSnapshot.path("promptTemplate").asText("");
     String template = hasText(rulePrompt)
         ? rulePrompt
         : promptTemplateLoader.loadOrDefault("ai-review-default.md", defaultPrompt());
     Map<String, String> values = new LinkedHashMap<>();
-    values.put("taskTitle", safe(job.taskTitle()));
-    values.put("rawPayload", pretty(job.rawPayload()));
-    values.put("answer", pretty(job.answerJson()));
-    values.put("schema", pretty(job.schemaSnapshot()));
-    values.put("rule", pretty(job.ruleSnapshot()));
+    values.put("taskTitle", safe(taskTitle));
+    values.put("rawPayload", pretty(rawPayload));
+    values.put("answer", pretty(answerJson));
+    values.put("schema", pretty(schemaSnapshot));
+    values.put("rule", pretty(ruleSnapshot));
     return promptGuard.render(template, values);
   }
 

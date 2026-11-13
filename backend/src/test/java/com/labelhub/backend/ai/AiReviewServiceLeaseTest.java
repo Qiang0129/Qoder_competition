@@ -51,6 +51,9 @@ class AiReviewServiceLeaseTest {
   private AnnotationRepository annotationRepository;
 
   @Mock
+  private AiReviewPreviewClient previewClient;
+
+  @Mock
   private StateMachineService stateMachineService;
 
   private AiReviewProperties properties;
@@ -63,6 +66,7 @@ class AiReviewServiceLeaseTest {
         repository,
         qualityRepository,
         annotationRepository,
+        previewClient,
         stateMachineService,
         new ObjectMapper(),
         properties);

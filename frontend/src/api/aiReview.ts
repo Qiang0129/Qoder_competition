@@ -11,6 +11,8 @@ import type {
   AiReviewPageResult,
   AiReviewResult,
   AiReviewRule,
+  AiReviewRulePreviewRequest,
+  AiReviewRulePreviewResult,
   AiReviewRuleRequest,
   AiReviewRuleStatus,
   ListAiReviewJobsQuery,
@@ -147,6 +149,14 @@ export const aiReviewApi = {
       body: JSON.stringify({ status }),
     });
     return normalizeAiReviewRule(rule);
+  },
+
+  /** 规则草稿试运行：preview 只拼 Prompt，run 调用模型 */
+  previewRule(payload: AiReviewRulePreviewRequest): Promise<AiReviewRulePreviewResult> {
+    return apiRequest<AiReviewRulePreviewResult>('/ai-review/rules/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 
   async listJobs(query: ListAiReviewJobsQuery = {}): Promise<AiReviewPageResult<AiReviewJob>> {

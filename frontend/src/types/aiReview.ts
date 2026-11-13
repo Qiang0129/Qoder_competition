@@ -190,3 +190,36 @@ export interface AiReviewBatchEnqueueResult {
   failed: number;
   remaining: number;
 }
+
+export type AiReviewPreviewMode = 'preview' | 'run';
+
+/** 规则试运行请求：规则草稿 + 单条样本 */
+export interface AiReviewRulePreviewRequest extends AiReviewRuleRequest {
+  annotationId: string;
+  mode: AiReviewPreviewMode;
+}
+
+export interface AiReviewParsedPreview {
+  scores?: Record<string, number>;
+  totalScore?: number;
+  decision?: AiDecision;
+  comment?: string;
+  riskFlags?: string[];
+  evidence?: string[];
+}
+
+export interface AiReviewRulePreviewResult {
+  systemPrompt: string;
+  userPrompt: string;
+  promptChars: number;
+  estimatedTokens: number;
+  modelName?: string | null;
+  rawResponse?: unknown;
+  parsed?: AiReviewParsedPreview | null;
+  latencyMs: number;
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    totalTokens?: number;
+  } | null;
+}

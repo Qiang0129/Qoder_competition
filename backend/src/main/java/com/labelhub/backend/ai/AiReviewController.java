@@ -67,6 +67,13 @@ public class AiReviewController {
     return aiReviewService.toggleRule(authentication, ruleId, request);
   }
 
+  @PostMapping("/rules/preview")
+  public AiReviewRulePreviewResponse previewRule(
+      Authentication authentication,
+      @Valid @RequestBody AiReviewRulePreviewRequest request) {
+    return aiReviewService.previewRule(authentication, request);
+  }
+
   @GetMapping("/jobs")
   public PageResponse<AiReviewJobResponse> listJobs(
       Authentication authentication,

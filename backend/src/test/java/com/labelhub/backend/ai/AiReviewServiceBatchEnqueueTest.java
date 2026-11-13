@@ -51,6 +51,9 @@ class AiReviewServiceBatchEnqueueTest {
   private AnnotationRepository annotationRepository;
 
   @Mock
+  private AiReviewPreviewClient previewClient;
+
+  @Mock
   private StateMachineService stateMachineService;
 
   private AiReviewService service;
@@ -61,6 +64,7 @@ class AiReviewServiceBatchEnqueueTest {
         repository,
         qualityRepository,
         annotationRepository,
+        previewClient,
         stateMachineService,
         new ObjectMapper(),
         new AiReviewProperties());

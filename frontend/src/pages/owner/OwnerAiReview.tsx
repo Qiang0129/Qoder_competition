@@ -14,6 +14,7 @@ import {
 } from '@ant-design/icons';
 import {
   App as AntdApp,
+  Alert,
   Button,
   Card,
   Checkbox,
@@ -25,6 +26,7 @@ import {
   Popconfirm,
   Row,
   Segmented,
+  Select,
   Space,
   Switch,
   Table,
@@ -37,13 +39,18 @@ import type { ColumnsType } from 'antd/es/table';
 
 import { aiReviewApi } from '../../api/aiReview';
 import { getApiErrorMessage } from '../../api/client';
+import { ownerApi } from '../../api/owner';
+import { ownerReviewApi } from '../../api/ownerReview';
 import { AiAssistantIcon } from '../../components/icons';
+import type { OwnerTask } from '../../types/owner';
+import type { OwnerReviewAnnotation } from '../../types/ownerReview';
 import type {
   AiReviewDimension,
   AiReviewJob,
   AiReviewJobStatus,
   AiReviewResult,
   AiReviewRule,
+  AiReviewRulePreviewResult,
   AiReviewRuleRequest,
   AiReviewRuleStatus,
   AiDecision,
@@ -91,6 +98,35 @@ const jobStatusMeta: Record<AiReviewJobStatus, { label: string; color: string }>
 interface RuleFormValues extends Omit<AiReviewRuleRequest, 'dimensions' | 'status'> {
   dimensions: AiReviewDimension[];
   enabled: boolean;
+}
+
+/** 保存和试运行共用同一份草稿校验，避免两处规则不一致。 */
+function validateRuleDraft(values: RuleFormValues): string | null {
+  const weightSum = values.dimensions.reduce((sum, dimension) => sum + (dimension.weight ?? 0), 0);
+  if (Math.abs(weightSum - 1) > 0.001) {
+    return `评分维度权重之和需要等于 1,当前为 ${weightSum.toFixed(2)}`;
+  }
+  if (values.passThreshold <= values.needHumanThreshold) {
+    return 'PASS 阈值必须大于 NEED_HUMAN_REVIEW 阈值';
+  }
+  return null;
+}
+
+function toRuleRequest(values: RuleFormValues): AiReviewRuleRequest {
+  return {
+    name: values.name,
+    scopeTaskId: values.scopeTaskId,
+    promptTemplate: values.promptTemplate,
+    dimensions: values.dimensions.map((dimension) => ({
+      ...dimension,
+      maxScore: DEFAULT_DIMENSION_MAX_SCORE,
+    })),
+    passThreshold: values.passThreshold,
+    needHumanThreshold: values.needHumanThreshold,
+    maxRetry: values.maxRetry,
+    retryBackoffSec: values.retryBackoffSec,
+    status: values.enabled ? 'enabled' : 'disabled',
+  };
 }
 
 export default function OwnerAiReview() {
@@ -209,31 +245,12 @@ export function RulesPanel() {
 
   const submit = async () => {
     const values = await form.validateFields();
-    // dimensions 权重之和需要 ≈ 1
-    const weightSum = values.dimensions.reduce((sum, d) => sum + (d.weight ?? 0), 0);
-    if (Math.abs(weightSum - 1) > 0.001) {
-      message.error(`评分维度权重之和需要等于 1,当前为 ${weightSum.toFixed(2)}`);
+    const draftError = validateRuleDraft(values);
+    if (draftError) {
+      message.error(draftError);
       return;
     }
-    if (values.passThreshold <= values.needHumanThreshold) {
-      message.error('PASS 阈值必须大于 NEED_HUMAN_REVIEW 阈值');
-      return;
-    }
-
-    const payload: AiReviewRuleRequest = {
-      name: values.name,
-      scopeTaskId: values.scopeTaskId,
-      promptTemplate: values.promptTemplate,
-      dimensions: values.dimensions.map((dimension) => ({
-        ...dimension,
-        maxScore: DEFAULT_DIMENSION_MAX_SCORE,
-      })),
-      passThreshold: values.passThreshold,
-      needHumanThreshold: values.needHumanThreshold,
-      maxRetry: values.maxRetry,
-      retryBackoffSec: values.retryBackoffSec,
-      status: values.enabled ? 'enabled' : 'disabled',
-    };
+    const payload = toRuleRequest(values);
 
     try {
       if (editing) {
@@ -519,6 +536,23 @@ function RuleEditDrawer({
   onSubmit: () => void;
   onClose: () => void;
 }) {
+  const { message } = AntdApp.useApp();
+  const [previewRule, setPreviewRule] = useState<AiReviewRuleRequest | null>(null);
+
+  const openPreview = async () => {
+    try {
+      const values = await form.validateFields();
+      const draftError = validateRuleDraft(values);
+      if (draftError) {
+        message.error(draftError);
+        return;
+      }
+      setPreviewRule(toRuleRequest(values));
+    } catch {
+      // antd 表单校验已展示错误
+    }
+  };
+
   return (
     <Drawer
       title={editing ? `编辑规则:${editing.name}` : '新建 AI 预审规则'}
@@ -528,6 +562,9 @@ function RuleEditDrawer({
       destroyOnClose
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <Button icon={<AiAssistantIcon />} onClick={() => void openPreview()}>
+            试运行
+          </Button>
           <Button onClick={onClose}>取消</Button>
           <Button type="primary" onClick={onSubmit}>
             {editing ? '保存修改' : '创建规则'}
@@ -681,6 +718,259 @@ function RuleEditDrawer({
           <Switch checkedChildren="启用" unCheckedChildren="停用" />
         </Form.Item>
       </Form>
+      <RulePreviewDrawer rule={previewRule} onClose={() => setPreviewRule(null)} />
+    </Drawer>
+  );
+}
+
+/* ================ 规则试运行抽屉 ================ */
+
+function RulePreviewDrawer({
+  rule,
+  onClose,
+}: {
+  rule: AiReviewRuleRequest | null;
+  onClose: () => void;
+}) {
+  const { message, modal } = AntdApp.useApp();
+  const [taskId, setTaskId] = useState('');
+  const [tasks, setTasks] = useState<OwnerTask[]>([]);
+  const [taskLoading, setTaskLoading] = useState(false);
+  const [samples, setSamples] = useState<OwnerReviewAnnotation[]>([]);
+  const [sampleLoading, setSampleLoading] = useState(false);
+  const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
+  const [loadingMode, setLoadingMode] = useState<'preview' | 'run' | null>(null);
+  const [result, setResult] = useState<AiReviewRulePreviewResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTaskId(rule?.scopeTaskId ?? '');
+    setSamples([]);
+    setSelectedAnnotationId(null);
+    setResult(null);
+    setError(null);
+  }, [rule]);
+
+  useEffect(() => {
+    if (!rule) return;
+    let cancelled = false;
+    setTaskLoading(true);
+    ownerApi
+      .listTasks()
+      .then((response) => {
+        if (!cancelled) setTasks(response.items ?? []);
+      })
+      .catch((requestError) => {
+        if (!cancelled) message.error(getApiErrorMessage(requestError, '任务列表加载失败'));
+      })
+      .finally(() => {
+        if (!cancelled) setTaskLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [rule, message]);
+
+  async function loadSamples(targetTaskId?: string) {
+    const id = (targetTaskId ?? taskId).trim();
+    if (!id) {
+      message.warning('请先选择任务');
+      return;
+    }
+    setSampleLoading(true);
+    try {
+      const response = await ownerReviewApi.listTaskAnnotations(id, { page: 1, pageSize: 50 });
+      const items = response.items ?? [];
+      setSamples(items);
+      setSelectedAnnotationId(items[0]?.annotationId ?? null);
+      if (items.length === 0) message.info('该任务暂无可选样本');
+    } catch (requestError) {
+      message.error(getApiErrorMessage(requestError, '加载样本失败'));
+    } finally {
+      setSampleLoading(false);
+    }
+  }
+
+  async function run(mode: 'preview' | 'run') {
+    if (!rule) return;
+    if (!selectedAnnotationId) {
+      message.warning('请先选择一条样本');
+      return;
+    }
+    setLoadingMode(mode);
+    setError(null);
+    setResult(null);
+    try {
+      const response = await aiReviewApi.previewRule({
+        ...rule,
+        annotationId: selectedAnnotationId,
+        mode,
+      });
+      setResult(response);
+    } catch (requestError) {
+      const text = getApiErrorMessage(requestError, mode === 'run' ? '试运行失败' : '预览失败');
+      setError(text);
+      message.error(text);
+    } finally {
+      setLoadingMode(null);
+    }
+  }
+
+  function confirmRun() {
+    modal.confirm({
+      title: '调用模型试运行',
+      content: '会真实消耗模型 token，结果只返回当前页面，不写 job / annotation / human_reviews。',
+      okText: '开始试运行',
+      onOk: () => run('run'),
+    });
+  }
+
+  return (
+    <Drawer
+      title="规则试运行"
+      open={rule !== null}
+      onClose={onClose}
+      width="min(760px, 100vw)"
+      destroyOnClose
+    >
+      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        <Alert
+          type="info"
+          showIcon
+          message="沙箱模式：预览不调用模型；试运行结果不写业务表。"
+        />
+
+        <Space.Compact style={{ width: '100%' }}>
+          <Select
+            style={{ flex: 1, minWidth: 0 }}
+            placeholder="选择任务"
+            loading={taskLoading}
+            showSearch
+            optionFilterProp="label"
+            value={taskId || undefined}
+            onChange={(value) => {
+              setTaskId(value);
+              setSamples([]);
+              setSelectedAnnotationId(null);
+              setResult(null);
+              setError(null);
+              void loadSamples(value);
+            }}
+            options={tasks.map((task) => ({
+              value: task.taskId,
+              label: `${task.title}（ID: ${task.taskId}）`,
+            }))}
+            notFoundContent="暂无任务"
+          />
+          <Button loading={sampleLoading} onClick={() => void loadSamples()}>
+            重新加载样本
+          </Button>
+        </Space.Compact>
+
+        <Select
+          style={{ width: '100%' }}
+          placeholder="选择一条已有标注作为样本"
+          loading={sampleLoading}
+          value={selectedAnnotationId ?? undefined}
+          onChange={(value) => setSelectedAnnotationId(value)}
+          options={samples.map((sample) => ({
+            value: sample.annotationId,
+            label: `第 ${sample.itemIndex} 题 · ${sample.labelerName} · ${sample.annotationId}`,
+          }))}
+          notFoundContent="请先加载样本"
+        />
+
+        <Space>
+          <Button loading={loadingMode === 'preview'} onClick={() => void run('preview')}>
+            预览 Prompt
+          </Button>
+          <Button
+            type="primary"
+            loading={loadingMode === 'run'}
+            onClick={confirmRun}
+          >
+            调用模型试运行
+          </Button>
+        </Space>
+
+        {error && <Alert type="error" showIcon message={error} />}
+
+        {result ? (
+          <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+            <Typography.Text type="secondary">
+              字符数 {result.promptChars} · 估算 token {result.estimatedTokens}（粗略估算）
+            </Typography.Text>
+            <div>
+              <Typography.Title level={5}>System Prompt</Typography.Title>
+              <Input.TextArea
+                readOnly
+                value={result.systemPrompt}
+                autoSize={{ minRows: 4, maxRows: 12 }}
+              />
+            </div>
+            <div>
+              <Typography.Title level={5}>User Prompt</Typography.Title>
+              <Input.TextArea
+                readOnly
+                value={result.userPrompt}
+                autoSize={{ minRows: 6, maxRows: 16 }}
+              />
+            </div>
+
+            {result.parsed ? (
+              <Card size="small" title="模型结果">
+                <Space direction="vertical" size="small" style={{ width: '100%' }}>
+                  <Space wrap>
+                    {result.parsed.decision && (
+                      <Tag color={decisionMeta[result.parsed.decision].color}>
+                        {decisionMeta[result.parsed.decision].label}
+                      </Tag>
+                    )}
+                    {typeof result.parsed.totalScore === 'number' && (
+                      <Typography.Text>总分 {result.parsed.totalScore}</Typography.Text>
+                    )}
+                    {result.modelName && <Typography.Text>模型 {result.modelName}</Typography.Text>}
+                    <Typography.Text>耗时 {result.latencyMs} ms</Typography.Text>
+                    {result.usage?.totalTokens != null && (
+                      <Typography.Text>token {result.usage.totalTokens}</Typography.Text>
+                    )}
+                  </Space>
+                  {result.parsed.scores && Object.keys(result.parsed.scores).length > 0 && (
+                    <Space wrap>
+                      {Object.entries(result.parsed.scores).map(([key, value]) => (
+                        <Tag key={key}>{key}: {value}</Tag>
+                      ))}
+                    </Space>
+                  )}
+                  {result.parsed.comment && (
+                    <Typography.Paragraph style={{ marginBottom: 0 }}>
+                      {result.parsed.comment}
+                    </Typography.Paragraph>
+                  )}
+                  {(result.parsed.riskFlags?.length ?? 0) > 0 && (
+                    <Space wrap>
+                      {result.parsed.riskFlags?.map((flag) => (
+                        <Tag key={flag} color="error">{flag}</Tag>
+                      ))}
+                    </Space>
+                  )}
+                  {(result.parsed.evidence?.length ?? 0) > 0 && (
+                    <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+                      证据：{result.parsed.evidence?.join('；')}
+                    </Typography.Paragraph>
+                  )}
+                </Space>
+              </Card>
+            ) : (
+              <Alert type="warning" showIcon message="仅预览 Prompt，未调用模型。" />
+            )}
+          </Space>
+        ) : (
+          <Typography.Text type="secondary">
+            选择样本后先预览 Prompt，或调用模型试运行。
+          </Typography.Text>
+        )}
+      </Space>
     </Drawer>
   );
 }

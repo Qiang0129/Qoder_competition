@@ -77,6 +77,12 @@ labelhub:
     lease-seconds: ${LABELHUB_AI_REVIEW_LEASE_SECONDS:90}
     max-reclaim: ${LABELHUB_AI_REVIEW_MAX_RECLAIM:3}
     reaper-batch-size: ${LABELHUB_AI_REVIEW_REAPER_BATCH_SIZE:50}
+  ai-review-preview:
+    enabled: ${LABELHUB_AI_REVIEW_PREVIEW_ENABLED:true}
+    base-url: ${LABELHUB_AI_REVIEW_PREVIEW_BASE_URL:http://localhost:8091}
+    internal-token: ${LABELHUB_AI_REVIEW_PREVIEW_TOKEN:labelhub-local-preview-token}
+    connect-timeout-ms: ${LABELHUB_AI_REVIEW_PREVIEW_CONNECT_TIMEOUT_MS:5000}
+    request-timeout-ms: ${LABELHUB_AI_REVIEW_PREVIEW_REQUEST_TIMEOUT_MS:180000}
   agent-assistant:
     enabled: ${LABELHUB_AGENT_ASSISTANT_ENABLED:true}
     base-url: ${LABELHUB_AGENT_BASE_URL:http://localhost:8092}

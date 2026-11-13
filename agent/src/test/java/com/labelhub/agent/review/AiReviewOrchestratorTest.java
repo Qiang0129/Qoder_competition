@@ -13,6 +13,8 @@ import com.labelhub.agent.model.AiReviewJobClaimResponse;
 import com.labelhub.agent.model.AiReviewLlmResult;
 import com.labelhub.agent.model.AiModelRuntimeConfig;
 import com.labelhub.agent.parser.AiReviewOutputParser;
+import com.labelhub.agent.preview.AiReviewPreviewRequest;
+import com.labelhub.agent.preview.AiReviewPreviewResponse;
 import com.labelhub.agent.prompt.PromptTemplateLoader;
 import com.labelhub.agent.runtime.AgentRuntime;
 import com.labelhub.agent.runtime.AgentRuntimeException;
@@ -179,6 +181,41 @@ class AiReviewOrchestratorTest {
         });
   }
 
+  @Test
+  void previewBuildsPromptWithoutCallingModel() throws Exception {
+    client = newOrchestrator(request -> {
+      captured.set(request);
+      throw new AssertionError("model must not be called in preview mode");
+    });
+
+    AiReviewPreviewResponse response = client.preview(previewRequest("preview"));
+
+    assertThat(response.systemPrompt()).contains("安全边界");
+    assertThat(response.userPrompt()).contains("<untrusted_data name=\"answer\">");
+    assertThat(response.promptChars()).isPositive();
+    assertThat(response.estimatedTokens()).isPositive();
+    assertThat(response.modelName()).isNull();
+    assertThat(response.parsed()).isNull();
+    assertThat(captured.get()).isNull();
+  }
+
+  @Test
+  void runPreviewCallsModelAndReturnsParsedResult() throws Exception {
+    when(backendClient.getModelRuntimeConfig()).thenReturn(activeConfig());
+    client = newOrchestrator(request -> {
+      captured.set(request);
+      return new AgentTurnResult("{}", reviewResponse(), new AgentUsage(120, 45, 165), 42L, 1);
+    });
+
+    AiReviewPreviewResponse response = client.preview(previewRequest("run"));
+
+    assertThat(response.modelName()).isEqualTo("gpt-backend");
+    assertThat(response.parsed().decision()).isEqualTo("PASS");
+    assertThat(response.latencyMs()).isEqualTo(42L);
+    assertThat(response.usage().totalTokens()).isEqualTo(165);
+    assertThat(captured.get().userPrompt()).contains("请审核").contains("A");
+  }
+
   private AiReviewOrchestrator newOrchestrator(AgentRuntime runtime) {
     return new AiReviewOrchestrator(
         backendClient, properties, MAPPER, new AiReviewOutputParser(MAPPER), LOADER, runtime);
@@ -220,6 +257,20 @@ class AiReviewOrchestratorTest {
         MAPPER.readTree("{\"fields\":[]}"),
         MAPPER.readTree("""
             {"dimensions":[{"key":"accuracy","maxScore":100,"weight":1}],
+             "passThreshold":80,"needHumanThreshold":60}
+            """));
+  }
+
+  private static AiReviewPreviewRequest previewRequest(String mode) throws Exception {
+    return new AiReviewPreviewRequest(
+        mode,
+        "标注质量校验",
+        MAPPER.readTree("{\"stem\":\"原始题干\"}"),
+        MAPPER.readTree("{\"answer\":\"A\"}"),
+        MAPPER.readTree("{\"fields\":[]}"),
+        MAPPER.readTree("""
+            {"promptTemplate":"请审核 {{answer}}",
+             "dimensions":[{"key":"accuracy","maxScore":100,"weight":1}],
              "passThreshold":80,"needHumanThreshold":60}
             """));
   }
