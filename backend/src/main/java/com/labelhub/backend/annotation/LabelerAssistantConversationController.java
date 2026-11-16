@@ -57,6 +57,17 @@ public class LabelerAssistantConversationController {
   }
 
   /**
+   * 可用的标注规范目录。
+   *
+   * 面板据此渲染「规范库」，标注员点一下就把 /规范名 插进输入框；
+   * agent 不可用时返回空列表，不影响正常对话。
+   */
+  @GetMapping("/skills")
+  public List<AssistantSkillSummary> listSkills() {
+    return agentService.listSkills();
+  }
+
+  /**
    * 回答 AI 的主动提问。
    *
    * 提问在 SSE 流里推送，回答必须走独立请求：本轮回答还在生成中，

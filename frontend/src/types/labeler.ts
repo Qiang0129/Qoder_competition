@@ -436,6 +436,14 @@ export interface AssistantSkillEvent {
   description?: string;
 }
 
+/** 规范库目录项：面板展示名称与说明，正文由 agent 按需加载 */
+export interface AssistantSkillSummary {
+  name: string;
+  description?: string | null;
+  /** 适用场景，悬停时与 description 一起展示 */
+  whenToUse?: string | null;
+}
+
 /** 任务市场分页查询参数 */
 export interface MarketTasksQuery {
   keyword?: string;

@@ -18,6 +18,7 @@ import type {
   AssistantConversationSummary,
   AssistantQuestionEvent,
   AssistantSkillEvent,
+  AssistantSkillSummary,
   AssistantToolEvent,
   AssignmentItem,
   BatchSubmitResponse,
@@ -246,6 +247,14 @@ export const labelerApi = {
     return apiRequest<AssistantConversation>(
       `/labeler/assistant/conversation?sessionKey=${encodeURIComponent(sessionKey)}`,
     );
+  },
+
+  /**
+   * 标注规范目录：面板据此渲染「规范库」。
+   * agent 未启动或目录为空时后端返回空数组，前端自动隐藏该区域。
+   */
+  listAssistantSkills(): Promise<AssistantSkillSummary[]> {
+    return apiRequest<AssistantSkillSummary[]>('/labeler/assistant/skills');
   },
 
   /**

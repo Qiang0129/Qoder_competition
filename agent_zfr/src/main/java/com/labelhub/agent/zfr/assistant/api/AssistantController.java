@@ -2,12 +2,15 @@ package com.labelhub.agent.zfr.assistant.api;
 
 import com.labelhub.agent.zfr.assistant.LabelerAssistantReActService;
 import com.labelhub.agent.zfr.assistant.model.AssistantChatRequest;
+import com.labelhub.agent.zfr.assistant.skill.AssistantSkillCatalog;
 import com.labelhub.agent.zfr.config.AgentZfrProperties;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -28,13 +31,16 @@ public class AssistantController {
 
   private final LabelerAssistantReActService service;
   private final AgentZfrProperties properties;
+  private final AssistantSkillCatalog skillCatalog;
 
   public AssistantController(
       LabelerAssistantReActService service,
-      AgentZfrProperties properties
+      AgentZfrProperties properties,
+      AssistantSkillCatalog skillCatalog
   ) {
     this.service = service;
     this.properties = properties;
+    this.skillCatalog = skillCatalog;
   }
 
   @PostMapping(path = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -53,6 +59,23 @@ public class AssistantController {
     return ResponseEntity.ok()
         .contentType(MediaType.TEXT_EVENT_STREAM)
         .body(service.stream(request));
+  }
+
+  /**
+   * 当前可用的标注规范目录。
+   *
+   * 只返回名称与说明：前端据此在面板里列出规范库，并支持一键插入 /规范名；
+   * 正文仍由 load_skill 按需加载，避免把全部规范塞进上下文。
+   */
+  @GetMapping(path = "/skills")
+  public ResponseEntity<List<AssistantSkillCatalog.SkillSummary>> skills(
+      @RequestHeader(name = INTERNAL_TOKEN_HEADER, required = false) String token
+  ) {
+    if (!tokenMatches(token)) {
+      return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+    }
+
+    return ResponseEntity.ok(skillCatalog.list());
   }
 
   /**

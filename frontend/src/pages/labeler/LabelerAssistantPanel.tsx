@@ -28,6 +28,7 @@ import type {
   AssistantQuestionEvent,
   AssistantQuestionItem,
   AssistantSkillEvent,
+  AssistantSkillSummary,
   AssistantToolActivity,
 } from '../../types/labeler';
 
@@ -211,6 +212,8 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
   const [conversationListOpen, setConversationListOpen] = useState(false);
   /** 正在提交主动提问的答案,期间禁用卡片按钮避免重复提交 */
   const [submittingQuestion, setSubmittingQuestion] = useState(false);
+  /** 服务端提供的标注规范目录;拉取失败时保持为空,界面自动隐藏规范库 */
+  const [skillLibrary, setSkillLibrary] = useState<AssistantSkillSummary[]>([]);
   const [triggerPosition, setTriggerPosition] = useState<TriggerPosition>(() => loadTriggerPosition());
   const [triggerDragging, setTriggerDragging] = useState(false);
   const idSeed = useRef(1);
@@ -286,6 +289,40 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
       cancelled = true;
     };
   }, [applyConversation]);
+
+  /**
+   * 规范库在每次打开面板时刷新一次。
+   *
+   * 规范是运营内容,改完 SKILL.md 不需要重启 agent;拉取失败时静默隐藏,
+   * 不影响正常对话(对话链路会另行报错)。
+   */
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    labelerApi
+      .listAssistantSkills()
+      .then((skills) => {
+        if (!cancelled) setSkillLibrary(skills);
+      })
+      .catch(() => {
+        /* 规范库不可用时保持为空 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  /**
+   * 打开面板时定位到最新消息。
+   *
+   * 历史在页面挂载时就已拉取，那时 Drawer 还没展开、容器高度为 0，
+   * 设置 scrollTop 不生效；这里在展开后的第一帧再滚到底部。
+   */
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => scrollToBottom());
+    return () => cancelAnimationFrame(frame);
+  }, [open, scrollToBottom]);
 
   const send = useCallback(
     async (raw?: string) => {
@@ -586,6 +623,11 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
     ],
   );
 
+  /** 点规范库:把 /规范名 插到问题最前面,用户补充问题后发送 */
+  const insertSkill = useCallback((name: string) => {
+    setInput((prev) => (prev.trimStart().startsWith('/') ? prev : `/${name} ${prev}`));
+  }, []);
+
   const copyToClipboard = useCallback(
     (text: string) => {
       const fallback = () => {
@@ -710,6 +752,10 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
         onClose={() => setOpen(false)}
         closeIcon={<CloseOutlined />}
         extra={headerExtra}
+        // 动画结束后再滚一次：首帧可能还在布局，避免停在顶部
+        afterOpenChange={(visible) => {
+          if (visible) scrollToBottom();
+        }}
         styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column' } }}
         rootClassName="labeler-assistant-drawer"
       >
@@ -821,6 +867,32 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
             ))
           )}
         </div>
+
+        {/* 规范库:常驻输入区上方,点一下把 /规范名 插进输入框 */}
+        {skillLibrary.length > 0 ? (
+          <div className="labeler-assistant-skill-library">
+            <span className="labeler-assistant-skill-library-label">规范库</span>
+            <div className="labeler-assistant-skill-library-list">
+              {skillLibrary.map((skill) => (
+                <Tooltip
+                  key={skill.name}
+                  title={[skill.description, skill.whenToUse ? `适用：${skill.whenToUse}` : '']
+                    .filter(Boolean)
+                    .join('｜')}
+                >
+                  <button
+                    type="button"
+                    className="labeler-assistant-skill-library-item"
+                    onClick={() => insertSkill(skill.name)}
+                    disabled={pending || historyLoading}
+                  >
+                    /{skill.name}
+                  </button>
+                </Tooltip>
+              ))}
+            </div>
+          </div>
+        ) : null}
 
         {/* 底部输入区:输入框与发送按钮同行,类似现代 Chat 应用 */}
         <div className="labeler-assistant-input">

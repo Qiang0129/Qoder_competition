@@ -1,5 +1,6 @@
 package com.labelhub.backend.annotation;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -18,6 +19,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -43,6 +45,7 @@ public class LabelerAssistantAgentService {
 
   private static final String CHAT_PATH = "/api/labeler-assistant/chat";
   private static final String ANSWER_PATH = "/api/labeler-assistant/answer";
+  private static final String SKILLS_PATH = "/api/labeler-assistant/skills";
   private static final String INTERNAL_TOKEN_HEADER = "X-LabelHub-Agent-Token";
   private static final int MAX_ERROR_BODY_LENGTH = 4096;
 
@@ -171,6 +174,53 @@ public class LabelerAssistantAgentService {
           HttpStatus.BAD_GATEWAY,
           "ASSISTANT_ANSWER_FAILED",
           "agent returned " + response.statusCode());
+    }
+  }
+
+  /**
+   * 读取 agent 的规范目录，供面板展示规范库。
+   *
+   * 目录只是辅助信息：agent 未启动、令牌不匹配或目录为空时返回空列表，
+   * 前端据此隐藏该区域，不阻断对话。
+   */
+  public List<AssistantSkillSummary> listSkills() {
+    if (properties.getBaseUrl() == null || properties.getBaseUrl().isBlank()) {
+      return List.of();
+    }
+
+    HttpRequest.Builder builder = HttpRequest.newBuilder()
+        .uri(URI.create(trimTrailingSlash(properties.getBaseUrl()) + SKILLS_PATH))
+        .timeout(Duration.ofMillis(Math.max(1000, properties.getConnectTimeoutMs())))
+        .header(HttpHeaders.ACCEPT, "application/json");
+
+    if (properties.getInternalToken() != null && !properties.getInternalToken().isBlank()) {
+      builder.header(INTERNAL_TOKEN_HEADER, properties.getInternalToken());
+    }
+
+    HttpResponse<String> response;
+
+    try {
+      response = httpClient.send(
+          builder.GET().build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return List.of();
+    } catch (IOException failure) {
+      LOG.log(
+          System.Logger.Level.DEBUG, "assistant skills unavailable: " + failure.getMessage());
+      return List.of();
+    }
+
+    if (response.statusCode() < 200 || response.statusCode() >= 300) {
+      return List.of();
+    }
+
+    try {
+      return objectMapper.readValue(
+          response.body(), new TypeReference<List<AssistantSkillSummary>>() {});
+    } catch (IOException malformed) {
+      LOG.log(System.Logger.Level.WARNING, "assistant skills payload malformed", malformed);
+      return List.of();
     }
   }
 
