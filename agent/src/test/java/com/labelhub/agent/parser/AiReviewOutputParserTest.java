@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.agent.model.AiReviewLlmResult;
+import com.labelhub.agent.runtime.AgentRuntimeException;
 import com.labelhub.agent.runtime.AgentUsage;
 import org.junit.jupiter.api.Test;
 
@@ -115,8 +117,64 @@ class AiReviewOutputParserTest {
         """);
 
     assertThatThrownBy(() -> parser.parse(response, 12, "reasoning-only", AgentUsage.empty()))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("does not contain output text");
+        .isInstanceOfSatisfying(AgentRuntimeException.class, exception -> {
+          assertThat(exception.errorCode()).isEqualTo(AgentRuntimeException.EMPTY_OUTPUT);
+          assertThat(exception.retryable()).isTrue();
+        });
+  }
+
+  @Test
+  void parsesJsonInsideMarkdownFence() throws Exception {
+    JsonNode response = outputText("```json\n" + VALID_JSON + "\n```");
+
+    AiReviewLlmResult result = parser.parse(response, 12, "compatible", AgentUsage.empty());
+
+    assertThat(result.decision()).isEqualTo("PASS");
+  }
+
+  @Test
+  void parsesJsonSurroundedByProse() throws Exception {
+    JsonNode response = outputText("这是预审结果：\n" + VALID_JSON + "\n以上。");
+
+    AiReviewLlmResult result = parser.parse(response, 12, "compatible", AgentUsage.empty());
+
+    assertThat(result.decision()).isEqualTo("PASS");
+  }
+
+  @Test
+  void parsesJsonWithBracesInsideString() throws Exception {
+    String json = VALID_JSON.replace("\"comment\":\"ok\"", "\"comment\":\"包含 { 和 } 的说明\"");
+    JsonNode response = outputText("结果如下：\n" + json + "\n结束。");
+
+    AiReviewLlmResult result = parser.parse(response, 12, "compatible", AgentUsage.empty());
+
+    assertThat(result.comment()).isEqualTo("包含 { 和 } 的说明");
+  }
+
+  @Test
+  void rejectsTextWithoutJsonObject() {
+    JsonNode response = outputText("这里没有任何 JSON 对象");
+
+    assertThatThrownBy(() -> parser.parse(response, 12, "compatible", AgentUsage.empty()))
+        .isInstanceOfSatisfying(AgentRuntimeException.class, exception -> {
+          assertThat(exception.errorCode()).isEqualTo(AgentRuntimeException.OUTPUT_INVALID);
+          assertThat(exception.retryable()).isTrue();
+        });
+  }
+
+  @Test
+  void rejectsUnbalancedJson() {
+    JsonNode response = outputText("{\"scores\": {\"accuracy\": 90}");
+
+    assertThatThrownBy(() -> parser.parse(response, 12, "compatible", AgentUsage.empty()))
+        .isInstanceOfSatisfying(AgentRuntimeException.class, exception ->
+            assertThat(exception.errorCode()).isEqualTo(AgentRuntimeException.OUTPUT_INVALID));
+  }
+
+  private JsonNode outputText(String text) {
+    ObjectNode response = objectMapper.createObjectNode();
+    response.put("output_text", text);
+    return response;
   }
 
   private static String escape(String value) {

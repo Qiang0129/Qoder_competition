@@ -23,6 +23,9 @@ import com.labelhub.agent.runtime.AgentTurnRequest;
 import com.labelhub.agent.runtime.AgentTurnResult;
 import com.labelhub.agent.runtime.AgentUsage;
 import com.labelhub.agent.runtime.ModelConfig;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -266,6 +269,132 @@ class AiReviewOrchestratorTest {
             assertThat(exception.errorCode()).isEqualTo(AgentRuntimeException.OUTPUT_INVALID));
   }
 
+  @Test
+  void repairsInvalidOutputOnceAndMergesUsage() throws Exception {
+    when(backendClient.getModelRuntimeConfig()).thenReturn(activeConfig());
+    AtomicInteger calls = new AtomicInteger();
+    List<AgentTurnRequest> requests = new CopyOnWriteArrayList<>();
+    client = newOrchestrator(request -> {
+      requests.add(request);
+      if (calls.incrementAndGet() == 1) {
+        return new AgentTurnResult(
+            "{}",
+            reviewResponse(scoreNode("wrong", 90), 90, "PASS", "ok"),
+            new AgentUsage(100, 20, 120),
+            30L,
+            1);
+      }
+      return new AgentTurnResult(
+          "{}",
+          reviewResponse(scoreNode("accuracy", 85), 85, "PASS", "ok"),
+          new AgentUsage(50, 10, 60),
+          20L,
+          1);
+    });
+
+    AiReviewLlmResult result = client.review(job());
+
+    assertThat(calls).hasValue(2);
+    assertThat(result.decision()).isEqualTo("PASS");
+    assertThat(result.totalScore()).isEqualTo(85.0);
+    assertThat(result.usage()).isEqualTo(new AgentUsage(150, 30, 180));
+    assertThat(result.latencyMs()).isEqualTo(50);
+    assertThat(requests.get(1).userPrompt())
+        .contains("<<<VALIDATION_ERRORS")
+        .contains("<<<PREVIOUS_OUTPUT")
+        .contains("unknown dimension");
+  }
+
+  @Test
+  void repairsEmptyOutputOnce() throws Exception {
+    when(backendClient.getModelRuntimeConfig()).thenReturn(activeConfig());
+    AtomicInteger calls = new AtomicInteger();
+    client = newOrchestrator(request -> {
+      if (calls.incrementAndGet() == 1) {
+        throw new AgentRuntimeException(AgentRuntimeException.EMPTY_OUTPUT, "empty", null, true);
+      }
+      return new AgentTurnResult(
+          "{}", reviewResponse(), AgentUsage.empty(), 10L, 1);
+    });
+
+    AiReviewLlmResult result = client.review(job());
+
+    assertThat(calls).hasValue(2);
+    assertThat(result.decision()).isEqualTo("PASS");
+  }
+
+  @Test
+  void stopsAfterOneRepairAttempt() throws Exception {
+    when(backendClient.getModelRuntimeConfig()).thenReturn(activeConfig());
+    AtomicInteger calls = new AtomicInteger();
+    client = newOrchestrator(request -> {
+      calls.incrementAndGet();
+      return new AgentTurnResult(
+          "{}", reviewResponse(scoreNode("wrong", 90), 90, "PASS", "ok"), AgentUsage.empty(), 10L, 1);
+    });
+
+    assertThatThrownBy(() -> client.review(job()))
+        .isInstanceOfSatisfying(AgentRuntimeException.class, exception ->
+            assertThat(exception.errorCode()).isEqualTo(AgentRuntimeException.OUTPUT_INVALID));
+    assertThat(calls).hasValue(2);
+  }
+
+  @Test
+  void doesNotRepairTimeout() throws Exception {
+    when(backendClient.getModelRuntimeConfig()).thenReturn(activeConfig());
+    AtomicInteger calls = new AtomicInteger();
+    client = newOrchestrator(request -> {
+      calls.incrementAndGet();
+      throw new AgentRuntimeException(AgentRuntimeException.TIMEOUT, "timed out");
+    });
+
+    assertThatThrownBy(() -> client.review(job()))
+        .isInstanceOfSatisfying(AgentRuntimeException.class, exception ->
+            assertThat(exception.errorCode()).isEqualTo(AgentRuntimeException.TIMEOUT));
+    assertThat(calls).hasValue(1);
+  }
+
+  @Test
+  void doesNotRepairInvalidRule() throws Exception {
+    when(backendClient.getModelRuntimeConfig()).thenReturn(activeConfig());
+    AtomicInteger calls = new AtomicInteger();
+    client = newOrchestrator(request -> {
+      calls.incrementAndGet();
+      return new AgentTurnResult("{}", reviewResponse(), AgentUsage.empty(), 10L, 1);
+    });
+
+    AiReviewJobClaimResponse invalidRuleJob = jobWithRule("""
+        {"dimensions":[],"passThreshold":80,"needHumanThreshold":70}
+        """);
+
+    assertThatThrownBy(() -> client.review(invalidRuleJob))
+        .isInstanceOfSatisfying(AgentRuntimeException.class, exception ->
+            assertThat(exception.errorCode()).isEqualTo(AgentRuntimeException.RULE_INVALID));
+    assertThat(calls).hasValue(1);
+  }
+
+  @Test
+  void previewRepairsInvalidOutput() throws Exception {
+    when(backendClient.getModelRuntimeConfig()).thenReturn(activeConfig());
+    AtomicInteger calls = new AtomicInteger();
+    client = newOrchestrator(request -> {
+      if (calls.incrementAndGet() == 1) {
+        return new AgentTurnResult(
+            "{}",
+            reviewResponse(scoreNode("wrong", 90), 90, "PASS", "ok"),
+            AgentUsage.empty(),
+            10L,
+            1);
+      }
+      return new AgentTurnResult("{}", reviewResponse(), AgentUsage.empty(), 10L, 1);
+    });
+
+    AiReviewPreviewResponse response = client.preview(previewRequest("run"));
+
+    assertThat(calls).hasValue(2);
+    assertThat(response.parsed().decision()).isEqualTo("PASS");
+  }
+
   private AiReviewOrchestrator newOrchestrator(AgentRuntime runtime) {
     return new AiReviewOrchestrator(
         backendClient,
@@ -300,6 +429,20 @@ class AiReviewOrchestratorTest {
   private static HttpClientErrorException notFound() {
     return HttpClientErrorException.create(
         HttpStatus.NOT_FOUND, "Not Found", HttpHeaders.EMPTY, new byte[0], null);
+  }
+
+  private static AiReviewJobClaimResponse jobWithRule(String ruleJson) throws Exception {
+    AiReviewJobClaimResponse base = job();
+    return new AiReviewJobClaimResponse(
+        base.job(),
+        base.taskId(),
+        base.taskTitle(),
+        base.annotationId(),
+        base.runToken(),
+        base.rawPayload(),
+        base.answerJson(),
+        base.schemaSnapshot(),
+        MAPPER.readTree(ruleJson));
   }
 
   private static AiReviewJobClaimResponse job() throws Exception {
