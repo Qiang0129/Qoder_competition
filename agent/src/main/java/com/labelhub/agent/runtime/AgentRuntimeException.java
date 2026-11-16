@@ -21,6 +21,10 @@ public class AgentRuntimeException extends RuntimeException {
   public static final String MODEL_UNAVAILABLE = "AGENT_MODEL_UNAVAILABLE";
   /** 模型响应为空或不含文本输出。 */
   public static final String EMPTY_OUTPUT = "AGENT_EMPTY_OUTPUT";
+  /** 模型输出不满足预审结果的语义契约。 */
+  public static final String OUTPUT_INVALID = "AGENT_OUTPUT_INVALID";
+  /** 规则快照不合法，无法进行确定性评分。 */
+  public static final String RULE_INVALID = "AGENT_RULE_INVALID";
   /** 输入超出 prompt 体量上限，重试必然再次超限。 */
   public static final String INPUT_TOO_LARGE = "AGENT_INPUT_TOO_LARGE";
   /** 其他未分类的调用失败。 */
@@ -56,7 +60,7 @@ public class AgentRuntimeException extends RuntimeException {
 
   private static boolean defaultRetryable(String errorCode) {
     return switch (errorCode) {
-      case CONFIG_INVALID, AUTH_FAILED, INPUT_TOO_LARGE -> false;
+      case CONFIG_INVALID, AUTH_FAILED, RULE_INVALID, INPUT_TOO_LARGE -> false;
       default -> true;
     };
   }

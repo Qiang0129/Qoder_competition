@@ -90,10 +90,12 @@ class LabelerAssistantConversationServiceTest {
 
   @Test
   void resolveSessionKeyShouldDegradeWithoutHistoryWhenStorageIsUnavailable() {
-    when(repository.findLatest(7L)).thenThrow(new DataAccessResourceFailureException("db down"));
+    String requestedKey = "labeler-assistant:labeler-9:conv-abc";
+    when(repository.findByKey(requestedKey, 7L))
+        .thenThrow(new DataAccessResourceFailureException("db down"));
 
     // 降级时丢弃客户端传入的会话键，避免绕过归属校验
-    assertThat(service.resolveSessionKey(7L, "labeler-assistant:labeler-9:conv-abc"))
+    assertThat(service.resolveSessionKey(7L, requestedKey))
         .isEqualTo("labeler-assistant:labeler-7:conv-offline");
   }
 

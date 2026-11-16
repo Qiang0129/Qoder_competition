@@ -63,6 +63,7 @@ public class AiReviewService {
   private final StateMachineService stateMachineService;
   private final ObjectMapper objectMapper;
   private final AiReviewProperties aiReviewProperties;
+  private final AiReviewScoringPolicy scoringPolicy = new AiReviewScoringPolicy();
 
   public AiReviewService(
       AiReviewRepository aiReviewRepository,
@@ -605,18 +606,23 @@ public class AiReviewService {
       throw new ApiException(HttpStatus.CONFLICT, "AI_REVIEW_JOB_NOT_RUNNING", "ai review job is not running");
     }
     ensureFreshRunToken(authentication, job, request == null ? null : request.runToken(), "complete");
-    String decision = normalizeDecision(request == null ? null : request.decision());
-    double totalScore = request == null || request.totalScore() == null
-        ? calculateTotalScore(request == null ? null : request.scores(), job.ruleSnapshotJson())
-        : request.totalScore();
-    validateScores(request == null ? null : request.scores(), job.ruleSnapshotJson());
-    validateTotalScore(totalScore, job.ruleSnapshotJson());
-    warnIfDecisionInconsistent(job, totalScore, decision);
+    JsonNode scores = request == null ? null : request.scores();
+    ObjectNode ruleSnapshot = normalizeRuleSnapshot(job.ruleSnapshotJson());
+    double passThreshold = ruleSnapshot.path("passThreshold").asDouble(DEFAULT_PASS_THRESHOLD);
+    double needHumanThreshold =
+        ruleSnapshot.path("needHumanThreshold").asDouble(DEFAULT_NEED_HUMAN_THRESHOLD);
+    AiReviewScoringPolicy.Result scoring = scoringPolicy.score(
+        scores,
+        parseDimensionsFromSnapshot(job.ruleSnapshotJson()),
+        passThreshold,
+        needHumanThreshold);
+    logModelScoringOverride(job, request, scoring);
+
     aiReviewRepository.createResult(
         job.id(),
-        writeNullableJson(request == null ? null : request.scores()),
-        totalScore,
-        decision,
+        writeNullableJson(scores),
+        scoring.totalScore(),
+        scoring.decision(),
         request == null ? null : request.comment(),
         writeNullableJson(request == null ? null : request.riskFlags()),
         writeNullableJson(request == null ? null : request.evidence()),
@@ -641,7 +647,11 @@ public class AiReviewService {
         "succeeded",
         "ai review completed",
         Map.of("jobId", job.id(), "status", job.status()),
-        Map.of("jobId", job.id(), "status", "succeeded", "decision", decision, "totalScore", totalScore),
+        Map.of(
+            "jobId", job.id(),
+            "status", "succeeded",
+            "decision", scoring.decision(),
+            "totalScore", scoring.totalScore()),
         null);
     if (annotationUpdated > 0) {
       stateMachineService.audit(
@@ -654,7 +664,10 @@ public class AiReviewService {
           "reviewing",
           "ai review completed",
           Map.of("annotationId", job.annotationId(), "status", "ai_reviewing"),
-          Map.of("annotationId", job.annotationId(), "status", "reviewing", "decision", decision),
+          Map.of(
+              "annotationId", job.annotationId(),
+              "status", "reviewing",
+              "decision", scoring.decision()),
           null);
     }
     return toResponse(lockJob(job.id()));
@@ -1025,69 +1038,37 @@ public class AiReviewService {
         normalizeRuleStatus(request.status()));
   }
 
-  private void validateScores(JsonNode scores, String ruleSnapshotJson) {
-    if (scores == null || !scores.isObject()) {
-      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_AI_REVIEW_RESULT", "scores must be an object");
-    }
-    for (AiReviewDimension dimension : parseDimensionsFromSnapshot(ruleSnapshotJson)) {
-      JsonNode value = scores.get(dimension.key());
-      if (value == null || !value.isNumber()) {
-        throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_AI_REVIEW_RESULT", "score missing for dimension " + dimension.key());
-      }
-      double score = value.asDouble();
-      if (score < 0 || score > dimension.maxScore()) {
-        throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_AI_REVIEW_RESULT", "score out of range for dimension " + dimension.key());
-      }
-    }
-  }
-
-  private double calculateTotalScore(JsonNode scores, String ruleSnapshotJson) {
-    validateScores(scores, ruleSnapshotJson);
-    double total = 0;
-    for (AiReviewDimension dimension : parseDimensionsFromSnapshot(ruleSnapshotJson)) {
-      total += scores.path(dimension.key()).asDouble() * dimension.weight();
-    }
-    return Math.round(total * 10000.0) / 10000.0;
-  }
-
-  private void validateTotalScore(double totalScore, String ruleSnapshotJson) {
-    double maxTotal = parseDimensionsFromSnapshot(ruleSnapshotJson).stream()
-        .mapToDouble(dimension -> dimension.maxScore() * dimension.weight())
-        .sum();
-    if (totalScore < 0 || totalScore > maxTotal + 0.0001) {
-      throw new ApiException(
-          HttpStatus.BAD_REQUEST,
-          "INVALID_AI_REVIEW_RESULT",
-          "totalScore must be between 0 and " + Math.round(maxTotal * 100.0) / 100.0);
-    }
-  }
-
-  private void warnIfDecisionInconsistent(
+  /**
+   * 记录模型自算值与系统重算值的差异。
+   *
+   * <p>请求里的 totalScore / decision 只作为诊断信息，落库一律使用确定性结果。
+   */
+  private void logModelScoringOverride(
       AiReviewRepository.AiReviewJobRecord job,
-      double totalScore,
-      String decision) {
-    ObjectNode snapshot = normalizeRuleSnapshot(job.ruleSnapshotJson());
-    double passThreshold = snapshot.path("passThreshold").asDouble(DEFAULT_PASS_THRESHOLD);
-    double needHumanThreshold = snapshot.path("needHumanThreshold").asDouble(DEFAULT_NEED_HUMAN_THRESHOLD);
-    String expectedDecision;
-    if (totalScore >= passThreshold) {
-      expectedDecision = "PASS";
-    } else if (totalScore >= needHumanThreshold) {
-      expectedDecision = "NEED_HUMAN_REVIEW";
-    } else {
-      expectedDecision = "REJECT";
+      AiReviewCompleteRequest request,
+      AiReviewScoringPolicy.Result scoring) {
+    if (request == null) {
+      return;
     }
-    if (!expectedDecision.equals(decision)) {
-      log.warn(
-          "AI review decision inconsistent with thresholds: jobId={}, annotationId={}, totalScore={}, decision={}, expectedDecision={}, passThreshold={}, needHumanThreshold={}",
-          job.id(),
-          job.annotationId(),
-          totalScore,
-          decision,
-          expectedDecision,
-          passThreshold,
-          needHumanThreshold);
+
+    boolean scoreDiffers = request.totalScore() == null
+        || Math.abs(request.totalScore() - scoring.totalScore()) > 0.0001;
+    boolean decisionDiffers = request.decision() == null
+        || !request.decision().trim().equalsIgnoreCase(scoring.decision());
+
+    if (!scoreDiffers && !decisionDiffers) {
+      return;
     }
+
+    log.info(
+        "AI review scoring recomputed: jobId={}, annotationId={}, modelTotal={}, modelDecision={}, "
+            + "totalScore={}, decision={}",
+        job.id(),
+        job.annotationId(),
+        request.totalScore(),
+        request.decision(),
+        scoring.totalScore(),
+        scoring.decision());
   }
 
   private List<AiReviewDimension> parseDimensionsFromSnapshot(String ruleSnapshotJson) {
@@ -1343,17 +1324,6 @@ public class AiReviewService {
 
   private String nullToEmpty(String value) {
     return value == null ? "" : value;
-  }
-
-  private String normalizeDecision(String decision) {
-    if (decision == null || decision.isBlank()) {
-      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_AI_REVIEW_DECISION", "ai review decision is required");
-    }
-    String normalized = decision.trim().toUpperCase(Locale.ROOT);
-    if (!List.of("PASS", "REJECT", "NEED_HUMAN_REVIEW").contains(normalized)) {
-      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_AI_REVIEW_DECISION", "unsupported ai review decision");
-    }
-    return normalized;
   }
 
   private String normalizeRuleStatus(String status) {

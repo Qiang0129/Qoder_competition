@@ -4,7 +4,7 @@
 >
 > 本文描述的“基于 Qoder Agent SDK 替换预审执行器”方案已放弃并回退。原因：SDK 只能走本机 `qodercli` 与 Qoder 账号鉴权，无法注入前端模型配置页填写的 `apiBaseUrl / apiKey / modelName / reasoningEffort`，不满足后端自动化审核的运行方式。
 >
-> 现行方案改为自研进程内 Agent Runtime，见 [开发记录.md](../../开发记录.md) 中「2026-11-06 自研 Agent Runtime（替代 Qoder SDK）」。以下章节保留原文，不再更新。
+> 现行方案改为自研进程内 Agent Runtime，见 [开发记录.md](../../../开发记录.md) 中「2026-11-06 自研 Agent Runtime（替代 Qoder SDK）」。以下章节保留原文，不再更新。
 
 ## 1. 目标与边界
 
@@ -493,4 +493,4 @@ cd frontend && npm run build
 - 前端无需改动即可展示 Qoder 产生的预审结果。
 - 新增的配置项仅存在于 Agent 运行环境，不属于后端 API。
 
-第二阶段如果增加 Qoder 配置管理接口，先在 `docs/agent-extension/开发记录.md` 记录接口变更；提交发布时再同步 `submission/API文档/接口文档.md`。
+第二阶段如果增加 Qoder 配置管理接口，先在 `docs/ai-review/开发记录.md` 记录接口变更；提交发布时再同步 `submission/API文档/接口文档.md`。
