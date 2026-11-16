@@ -44,11 +44,27 @@ public class AgentZfrProperties {
     /** 系统提示词目录。 */
     private String promptsDir = "agent_zfr/prompts";
 
+    /**
+     * 标注规范（Skill）目录。
+     *
+     * 每个子目录放一个 SKILL.md，头部声明 name / description / whenToUse。
+     * 目录不存在时视为没有配置规范，load_skill 不会注册。
+     */
+    private String skillsDir = "agent_zfr/skills";
+
+    /**
+     * 主动提问等待回答的最长时间。
+     *
+     * 超时后工具返回失败结果，模型带着「用户没回答」继续作答，
+     * 不会让一次提问把整个会话挂死。
+     */
+    private long askUserTimeoutMs = 180000;
+
     /** backend 调用本服务时携带的内部令牌，为空表示不校验（仅本地调试可接受）。 */
     private String internalToken = "";
 
-    /** 单轮请求允许的最大步骤数，包含最后一次直接回答。 */
-    private int maxSteps = 6;
+    /** 单轮请求允许的最大步骤数，包含最后一次直接回答；工具调用和主动提问都会消耗步骤。 */
+    private int maxSteps = 10;
 
     private double temperature = 0.2;
 
@@ -103,6 +119,22 @@ public class AgentZfrProperties {
 
     public void setPromptsDir(String promptsDir) {
       this.promptsDir = promptsDir;
+    }
+
+    public String getSkillsDir() {
+      return skillsDir;
+    }
+
+    public void setSkillsDir(String skillsDir) {
+      this.skillsDir = skillsDir;
+    }
+
+    public long getAskUserTimeoutMs() {
+      return askUserTimeoutMs;
+    }
+
+    public void setAskUserTimeoutMs(long askUserTimeoutMs) {
+      this.askUserTimeoutMs = askUserTimeoutMs;
     }
 
     public String getInternalToken() {

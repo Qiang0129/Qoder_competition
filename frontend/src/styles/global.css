@@ -17161,6 +17161,41 @@ html.lh-public-page body {
   font-weight: 600;
 }
 
+/* 消息区外壳:承载「回到最新」按钮,本身不滚动 */
+.labeler-assistant-msg-scroll {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+/* 标注员上翻阅读时出现:点一下回到最新并恢复自动跟随 */
+.labeler-assistant-scroll-latest {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid rgba(47, 123, 255, 0.24);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--lh-primary);
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+  transform: translateX(-50%);
+  transition: background 0.2s ease;
+}
+
+.labeler-assistant-scroll-latest:hover {
+  background: var(--lh-primary-bg-6, rgba(47, 123, 255, 0.06));
+}
+
 /* 消息列表:占满抽屉中部,自动滚动,留底部间距给输入区遮挡阴影 */
 .labeler-assistant-messages {
   flex: 1 1 0;
@@ -17459,6 +17494,231 @@ html.lh-public-page body {
   margin-top: 2px;
 }
 
+/* 本轮命中的标注规范:胶囊标签,弱化到辅助信息的层级 */
+.labeler-assistant-skill-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.labeler-assistant-skill-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(47, 123, 255, 0.24);
+  background: var(--lh-primary-bg-6, rgba(47, 123, 255, 0.06));
+  color: var(--lh-primary);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+/* 工具执行过程:折叠条 + 展开后的明细,与气泡左对齐 */
+.labeler-assistant-tools {
+  max-width: 90%;
+}
+
+.labeler-assistant-tools-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px dashed #dbe3ee;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 11px;
+  line-height: 1.6;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.labeler-assistant-tools-toggle:hover {
+  border-color: var(--lh-primary);
+  background: var(--lh-primary-bg-4, rgba(47, 123, 255, 0.04));
+  color: var(--lh-primary);
+}
+
+.labeler-assistant-tools-list {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.labeler-assistant-tool {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid #eef2f7;
+  background: #fff;
+}
+
+.labeler-assistant-tool.is-error {
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.labeler-assistant-tool-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.labeler-assistant-tool-name {
+  color: #1f2a44;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.labeler-assistant-tool-meta {
+  flex: 0 0 auto;
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.labeler-assistant-tool.is-error .labeler-assistant-tool-meta {
+  color: #991b1b;
+}
+
+.labeler-assistant-tool-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+}
+
+.labeler-assistant-tool-label {
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.labeler-assistant-tool-block code {
+  display: block;
+  max-height: 140px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #f4f6f9;
+  color: #334155;
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.5) transparent;
+}
+
+.labeler-assistant-tool-error {
+  margin-top: 6px;
+  color: #b91c1c;
+  font-size: 11px;
+}
+
+/* AI 主动提问卡片:实线边框强调「需要你操作」，与普通气泡区分 */
+.labeler-assistant-question {
+  max-width: 90%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(47, 123, 255, 0.28);
+  background: #fff;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+
+.labeler-assistant-question-title {
+  color: #1f2a44;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.labeler-assistant-question-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.labeler-assistant-question-tag {
+  align-self: flex-start;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.labeler-assistant-question-text {
+  margin: 0;
+  color: #334155;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.labeler-assistant-question-text em {
+  color: #94a3b8;
+  font-size: 11px;
+  font-style: normal;
+}
+
+.labeler-assistant-question-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.labeler-assistant-question-option {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid #dbe3ee;
+  background: #fff;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.labeler-assistant-question-option:hover:not(:disabled) {
+  border-color: var(--lh-primary);
+  color: var(--lh-primary);
+}
+
+.labeler-assistant-question-option.is-selected {
+  border-color: var(--lh-primary);
+  background: var(--lh-primary);
+  color: #fff;
+}
+
+.labeler-assistant-question-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.labeler-assistant-question-input {
+  font-size: 12px;
+}
+
+.labeler-assistant-question-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 回答后的一行痕迹:只做留档，不再抢视觉重心 */
+.labeler-assistant-answered {
+  max-width: 90%;
+  color: #94a3b8;
+  font-size: 11px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
 /* 思考中三连点动画 */
 .labeler-assistant-msg-bubble.is-thinking {
   display: inline-flex;
@@ -17578,6 +17838,51 @@ html.lh-public-page body {
   font-size: 11px;
   color: #94a3b8;
   text-align: right;
+}
+
+/* 规范库:常驻输入区上方,点一下把 /规范名 插进输入框 */
+.labeler-assistant-skill-library {
+  display: flex;
+  gap: 8px;
+  padding: 8px 16px 0;
+}
+
+.labeler-assistant-skill-library-label {
+  flex: none;
+  font-size: 12px;
+  line-height: 22px;
+  color: #94a3b8;
+}
+
+.labeler-assistant-skill-library-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 54px;
+  overflow-y: auto;
+}
+
+.labeler-assistant-skill-library-item {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(47, 123, 255, 0.24);
+  background: var(--lh-primary-bg-6, rgba(47, 123, 255, 0.06));
+  color: var(--lh-primary);
+  font-size: 11px;
+  line-height: 20px;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.labeler-assistant-skill-library-item:hover:not(:disabled) {
+  background: var(--lh-primary);
+  color: #fff;
+}
+
+.labeler-assistant-skill-library-item:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 

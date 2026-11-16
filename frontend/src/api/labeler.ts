@@ -12,9 +12,14 @@ import { ApiError, apiRequest, buildApiUrl, getAuthToken } from './client';
 import type {
   Annotation,
   Assignment,
+  AssistantAnswerRequest,
   AssistantAskRequest,
   AssistantConversation,
   AssistantConversationSummary,
+  AssistantQuestionEvent,
+  AssistantSkillEvent,
+  AssistantSkillSummary,
+  AssistantToolEvent,
   AssignmentItem,
   BatchSubmitResponse,
   Draft,
@@ -32,6 +37,12 @@ import type {
 
 export interface AssistantStreamHandlers {
   onDelta: (delta: string) => void;
+  /** 工具执行开始 / 结束；前端按 callId 合并成一张卡片 */
+  onTool?: (event: AssistantToolEvent) => void;
+  /** AI 主动提问；渲染问答卡片并通过 answerAssistantQuestion 回传 */
+  onQuestion?: (event: AssistantQuestionEvent) => void;
+  /** 本轮显式加载的标注规范 */
+  onSkill?: (event: AssistantSkillEvent) => void;
   onDone?: () => void;
   onError?: (error: Error) => void;
   signal?: AbortSignal;
@@ -238,6 +249,27 @@ export const labelerApi = {
     );
   },
 
+  /**
+   * 标注规范目录：面板据此渲染「规范库」。
+   * agent 未启动或目录为空时后端返回空数组，前端自动隐藏该区域。
+   */
+  listAssistantSkills(): Promise<AssistantSkillSummary[]> {
+    return apiRequest<AssistantSkillSummary[]>('/labeler/assistant/skills');
+  },
+
+  /**
+   * 回传 AI 主动提问的答案。
+   *
+   * 本轮回答仍在 SSE 流上生成，不能在同一个连接上再发请求，
+   * 因此答案走独立接口，由后端校验会话归属后转发给 agent。
+   */
+  answerAssistantQuestion(payload: AssistantAnswerRequest): Promise<void> {
+    return apiRequest<void>('/labeler/assistant/answer', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   /** LLM 标注助手:直接读取 text/event-stream,不做普通 JSON 回退 */
   async streamAssistant(
     assignmentId: string,
@@ -278,6 +310,12 @@ export const labelerApi = {
         if (!parsed) continue;
         if (parsed.event === 'delta') {
           handlers.onDelta(parsed.data);
+        } else if (parsed.event === 'tool') {
+          handlers.onTool?.(JSON.parse(parsed.data) as AssistantToolEvent);
+        } else if (parsed.event === 'question') {
+          handlers.onQuestion?.(JSON.parse(parsed.data) as AssistantQuestionEvent);
+        } else if (parsed.event === 'skill') {
+          handlers.onSkill?.(JSON.parse(parsed.data) as AssistantSkillEvent);
         } else if (parsed.event === 'done') {
           doneEventReceived = true;
           handlers.onDone?.();
@@ -300,10 +338,26 @@ export const labelerApi = {
     if (!doneEventReceived && buffer.trim()) {
       const parsed = parseSseEvent(buffer);
       if (parsed?.event === 'delta') handlers.onDelta(parsed.data);
-      if (parsed?.event === 'done') handlers.onDone?.();
+      if (parsed?.event === 'tool') handlers.onTool?.(JSON.parse(parsed.data) as AssistantToolEvent);
+      if (parsed?.event === 'question') {
+        handlers.onQuestion?.(JSON.parse(parsed.data) as AssistantQuestionEvent);
+      }
+      if (parsed?.event === 'skill') {
+        handlers.onSkill?.(JSON.parse(parsed.data) as AssistantSkillEvent);
+      }
+      if (parsed?.event === 'done') {
+        doneEventReceived = true;
+        handlers.onDone?.();
+      }
       if (parsed?.event === 'error') throw new Error(parsed.data || 'AI 助手请求失败');
     }
     reader.releaseLock();
+
+    // 上游或容器提前关闭连接时不会有 done 事件，这里必须显式失败，
+    // 否则界面会留下一个「工具都跑完了但没有文字」的空气泡。
+    if (!doneEventReceived) {
+      throw new Error('AI 助手连接中断，请重新提问');
+    }
   },
 
   /** 字段级 LLM 触发组件:流式生成建议,最终由 Labeler 手动应用到目标字段 */

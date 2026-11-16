@@ -6,12 +6,22 @@ spring:
     name: labelhub-agent-zfr
   main:
     banner-mode: off
+  mvc:
+    async:
+      # /api/labeler-assistant/chat 用 StreamingResponseBody 推 SSE，多步工具调用常超过容器默认的 30s，
+      # 被掐断时表现为「工具都跑完了但没有回答文字」。略大于前端 300s 超时，让前端先给出超时提示。
+      request-timeout: ${LABELHUB_ZFR_ASYNC_TIMEOUT_MS:330000}
 
 labelhub:
   zfr:
     prompts-dir: ${LABELHUB_ZFR_PROMPTS_DIR:agent_zfr/prompts}
+    # 标注规范（Skill）目录：每个 <name>/SKILL.md 是一条规范，系统提示词只注入目录，正文按需加载
+    skills-dir: ${LABELHUB_ZFR_SKILLS_DIR:agent_zfr/skills}
+    # 主动提问的等待上限；超时后工具返回失败结果，模型带假设继续作答
+    ask-user-timeout-ms: ${LABELHUB_ZFR_ASK_USER_TIMEOUT_MS:180000}
     internal-token: ${LABELHUB_ZFR_INTERNAL_TOKEN:labelhub-local-agent-token}
-    max-steps: ${LABELHUB_ZFR_MAX_STEPS:6}
+    # 工具调用和主动提问各占一步，取值过小时模型还没轮到输出正文就用完步骤
+    max-steps: ${LABELHUB_ZFR_MAX_STEPS:10}
     temperature: ${LABELHUB_ZFR_TEMPERATURE:0.2}
     max-output-tokens: ${LABELHUB_ZFR_MAX_OUTPUT_TOKENS:1200}
     context-window-tokens: ${LABELHUB_ZFR_CONTEXT_WINDOW_TOKENS:32000}

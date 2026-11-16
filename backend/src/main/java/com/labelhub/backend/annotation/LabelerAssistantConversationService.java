@@ -145,14 +145,29 @@ public class LabelerAssistantConversationService {
     return key;
   }
 
+  /**
+   * 校验会话属于当前标注员，并返回规范化后的会话键。
+   *
+   * 主动提问的回答只能落在自己的会话里；否则任意标注员都能用别人的
+   * sessionKey 抢答，从而影响他人的对话。
+   */
+  public String requireOwnedSession(Authentication authentication, String sessionKey) {
+    AuthenticatedUser labeler = requireLabeler(authentication);
+    return requireConversation(normalizeSessionKey(sessionKey), labeler.id()).sessionKey();
+  }
+
   private AssistantConversationResponse toResponse(SessionRow row) {
     List<ConversationMessage> messages = repository.findMessages(row.id(), row.visibleFromSeq());
     List<AssistantConversationResponse.Message> visible = messages.stream()
-        .filter(message -> !message.content().isBlank())
+        // 工具事件的 content 可能为空（无参工具），但它本身仍是一条有效卡片。
+        .filter(message -> "tool".equals(message.role()) || !message.content().isBlank())
         .map(message -> new AssistantConversationResponse.Message(
             message.role(),
             message.content(),
-            format(message.createdAt())))
+            format(message.createdAt()),
+            message.callId(),
+            message.name(),
+            message.error()))
         .toList();
 
     return new AssistantConversationResponse(
