@@ -17161,6 +17161,41 @@ html.lh-public-page body {
   font-weight: 600;
 }
 
+/* 消息区外壳:承载「回到最新」按钮,本身不滚动 */
+.labeler-assistant-msg-scroll {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+/* 标注员上翻阅读时出现:点一下回到最新并恢复自动跟随 */
+.labeler-assistant-scroll-latest {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid rgba(47, 123, 255, 0.24);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--lh-primary);
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+  transform: translateX(-50%);
+  transition: background 0.2s ease;
+}
+
+.labeler-assistant-scroll-latest:hover {
+  background: var(--lh-primary-bg-6, rgba(47, 123, 255, 0.06));
+}
+
 /* 消息列表:占满抽屉中部,自动滚动,留底部间距给输入区遮挡阴影 */
 .labeler-assistant-messages {
   flex: 1 1 0;

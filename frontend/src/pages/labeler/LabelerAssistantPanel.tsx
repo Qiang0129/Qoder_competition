@@ -216,6 +216,9 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
   const [skillLibrary, setSkillLibrary] = useState<AssistantSkillSummary[]>([]);
   const [triggerPosition, setTriggerPosition] = useState<TriggerPosition>(() => loadTriggerPosition());
   const [triggerDragging, setTriggerDragging] = useState(false);
+  /** 是否处于「跟随最新」状态:手动上翻阅读时暂停自动滚动 */
+  const [followLatest, setFollowLatest] = useState(true);
+  const followLatestRef = useRef(true);
   const idSeed = useRef(1);
   const listRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<TriggerDragState | null>(null);
@@ -239,12 +242,40 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
     };
   }, []);
 
-  /** 滚到对话底部:每次发消息后调用,保证最新内容可见 */
-  const scrollToBottom = useCallback(() => {
+  /**
+   * 滚动到底部。
+   *
+   * 默认遵守跟随模式:标注员手动上翻阅读历史时不再强行拉回;
+   * 只有主动发消息、打开面板或切换会话(force)才无条件定位到最新。
+   */
+  const scrollToBottom = useCallback((force = false) => {
+    if (force) {
+      followLatestRef.current = true;
+      setFollowLatest(true);
+    } else if (!followLatestRef.current) {
+      return;
+    }
+
     requestAnimationFrame(() => {
       const el = listRef.current;
       if (el) el.scrollTop = el.scrollHeight;
     });
+  }, []);
+
+  /**
+   * 根据滚动位置更新跟随状态。
+   *
+   * 32px 容差吸收亚像素滚动与内容高度抖动;只在状态翻转时 setState,
+   * 避免滚动过程中反复重渲染整棵消息列表。
+   */
+  const handleMessagesScroll = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 32;
+    if (followLatestRef.current !== atBottom) {
+      followLatestRef.current = atBottom;
+      setFollowLatest(atBottom);
+    }
   }, []);
 
   /** 用服务端会话覆盖本地消息:打开面板、新建会话时都以服务端为准 */
@@ -253,7 +284,7 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
       setSessionKey(conversation.sessionKey);
       writeSelectedSessionKey(conversation.sessionKey);
       setMessages(buildMessagesFromConversation(conversation, idSeed));
-      scrollToBottom();
+      scrollToBottom(true);
     },
     [scrollToBottom],
   );
@@ -320,7 +351,7 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
    */
   useEffect(() => {
     if (!open) return;
-    const frame = requestAnimationFrame(() => scrollToBottom());
+    const frame = requestAnimationFrame(() => scrollToBottom(true));
     return () => cancelAnimationFrame(frame);
   }, [open, scrollToBottom]);
 
@@ -348,7 +379,7 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
       setMessages((prev) => [...prev, userMsg, assistantMsg]);
       setInput('');
       setPending(true);
-      scrollToBottom();
+      scrollToBottom(true);
       const controller = new AbortController();
       const timeoutId = window.setTimeout(() => controller.abort(), ASSISTANT_STREAM_TIMEOUT_MS);
       try {
@@ -754,7 +785,7 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
         extra={headerExtra}
         // 动画结束后再滚一次：首帧可能还在布局，避免停在顶部
         afterOpenChange={(visible) => {
-          if (visible) scrollToBottom();
+          if (visible) scrollToBottom(true);
         }}
         styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column' } }}
         rootClassName="labeler-assistant-drawer"
@@ -769,103 +800,114 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
           </span>
         </div>
 
-        {/* 消息列表 */}
-        <div className="labeler-assistant-messages" ref={listRef}>
-          {historyLoading ? (
-            <div className="labeler-assistant-empty">
-              <p className="labeler-assistant-empty-title">
-                <Spin size="small" style={{ marginRight: 8 }} />
-                正在加载历史对话…
-              </p>
-            </div>
-          ) : messages.length === 0 ? (
-            <div className="labeler-assistant-empty">
-              <p className="labeler-assistant-empty-title">还没有对话,试试这些问题:</p>
-              <div className="labeler-assistant-suggestions">
-                {SUGGESTED_PROMPTS.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    className="labeler-assistant-suggestion"
-                    onClick={() => send(prompt)}
-                  >
-                    {prompt}
-                  </button>
-                ))}
+        {/* 消息列表:外层负责定位「回到最新」按钮,内层负责滚动 */}
+        <div className="labeler-assistant-msg-scroll">
+          <div className="labeler-assistant-messages" ref={listRef} onScroll={handleMessagesScroll}>
+            {historyLoading ? (
+              <div className="labeler-assistant-empty">
+                <p className="labeler-assistant-empty-title">
+                  <Spin size="small" style={{ marginRight: 8 }} />
+                  正在加载历史对话…
+                </p>
               </div>
-            </div>
-          ) : (
-            messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`labeler-assistant-msg is-${msg.role}`}
-              >
-                <div className="labeler-assistant-msg-meta">
-                  <span>{msg.role === 'user' ? '我' : 'AI 助手'}</span>
-                  <span>{formatHHmm(msg.createdAt)}</span>
+            ) : messages.length === 0 ? (
+              <div className="labeler-assistant-empty">
+                <p className="labeler-assistant-empty-title">还没有对话,试试这些问题:</p>
+                <div className="labeler-assistant-suggestions">
+                  {SUGGESTED_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      className="labeler-assistant-suggestion"
+                      onClick={() => send(prompt)}
+                    >
+                      {prompt}
+                    </button>
+                  ))}
                 </div>
-                {msg.role === 'assistant' && msg.skills?.length ? (
-                  <div className="labeler-assistant-skill-chips">
-                    {msg.skills.map((skill, index) => (
-                      <span
-                        className="labeler-assistant-skill-chip"
-                        key={`${skill.name}-${index}`}
-                      >
-                        规范 · {skill.name}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-                {msg.role === 'assistant' && msg.tools?.length ? (
-                  <AssistantToolList tools={msg.tools} />
-                ) : null}
+              </div>
+            ) : (
+              messages.map((msg) => (
                 <div
-                  className={[
-                    'labeler-assistant-msg-bubble',
-                    msg.role === 'assistant' && msg.streaming && !msg.content ? 'is-thinking' : '',
-                    msg.failed ? 'is-error' : '',
-                  ].filter(Boolean).join(' ')}
+                  key={msg.id}
+                  className={`labeler-assistant-msg is-${msg.role}`}
                 >
-                  {msg.role === 'assistant' && msg.streaming && !msg.content ? (
-                    <span className="labeler-assistant-dots">
-                      <i />
-                      <i />
-                      <i />
-                    </span>
-                  ) : msg.role === 'assistant' ? (
-                    <AssistantMarkdown source={msg.content} />
-                  ) : (
-                    msg.content
+                  <div className="labeler-assistant-msg-meta">
+                    <span>{msg.role === 'user' ? '我' : 'AI 助手'}</span>
+                    <span>{formatHHmm(msg.createdAt)}</span>
+                  </div>
+                  {msg.role === 'assistant' && msg.skills?.length ? (
+                    <div className="labeler-assistant-skill-chips">
+                      {msg.skills.map((skill, index) => (
+                        <span
+                          className="labeler-assistant-skill-chip"
+                          key={`${skill.name}-${index}`}
+                        >
+                          规范 · {skill.name}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                  {msg.role === 'assistant' && msg.tools?.length ? (
+                    <AssistantToolList tools={msg.tools} />
+                  ) : null}
+                  <div
+                    className={[
+                      'labeler-assistant-msg-bubble',
+                      msg.role === 'assistant' && msg.streaming && !msg.content ? 'is-thinking' : '',
+                      msg.failed ? 'is-error' : '',
+                    ].filter(Boolean).join(' ')}
+                  >
+                    {msg.role === 'assistant' && msg.streaming && !msg.content ? (
+                      <span className="labeler-assistant-dots">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    ) : msg.role === 'assistant' ? (
+                      <AssistantMarkdown source={msg.content} />
+                    ) : (
+                      msg.content
+                    )}
+                  </div>
+                  {msg.role === 'assistant' && msg.question ? (
+                    <AssistantQuestionCard
+                      question={msg.question}
+                      submitting={submittingQuestion}
+                      onSubmit={(answers, skipped) =>
+                        void answerQuestion(msg.id, answers, skipped)}
+                    />
+                  ) : null}
+                  {msg.role === 'assistant' && msg.answeredSummary ? (
+                    <div className="labeler-assistant-answered">
+                      已回答：{msg.answeredSummary}
+                    </div>
+                  ) : null}
+                  {msg.role === 'assistant' && (
+                    <div className="labeler-assistant-msg-actions">
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<CopyOutlined />}
+                        onClick={() => copyToClipboard(msg.content)}
+                      >
+                        复制为参考
+                      </Button>
+                    </div>
                   )}
                 </div>
-                {msg.role === 'assistant' && msg.question ? (
-                  <AssistantQuestionCard
-                    question={msg.question}
-                    submitting={submittingQuestion}
-                    onSubmit={(answers, skipped) =>
-                      void answerQuestion(msg.id, answers, skipped)}
-                  />
-                ) : null}
-                {msg.role === 'assistant' && msg.answeredSummary ? (
-                  <div className="labeler-assistant-answered">
-                    已回答：{msg.answeredSummary}
-                  </div>
-                ) : null}
-                {msg.role === 'assistant' && (
-                  <div className="labeler-assistant-msg-actions">
-                    <Button
-                      type="link"
-                      size="small"
-                      icon={<CopyOutlined />}
-                      onClick={() => copyToClipboard(msg.content)}
-                    >
-                      复制为参考
-                    </Button>
-                  </div>
-                )}
-              </div>
-            ))
-          )}
+              ))
+            )}
+          </div>
+          {!followLatest && !historyLoading ? (
+            <button
+              type="button"
+              className="labeler-assistant-scroll-latest"
+              onClick={() => scrollToBottom(true)}
+            >
+              <DownOutlined /> 最新消息
+            </button>
+          ) : null}
         </div>
 
         {/* 规范库:常驻输入区上方,点一下把 /规范名 插进输入框 */}
