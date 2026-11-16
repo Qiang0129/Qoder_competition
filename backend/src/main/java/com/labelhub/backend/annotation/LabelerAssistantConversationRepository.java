@@ -101,6 +101,38 @@ public class LabelerAssistantConversationRepository {
        ORDER BY seq
       """;
 
+  /**
+   * 历史检索：按关键词在对话事件里找命中的会话。
+   *
+   * 刻意不过滤 visible_from_seq：被压缩掉的原文仍在事件表里，
+   * 标注员问「上次怎么判断的」时应该能搜到。每会话只取一条命中，
+   * 去重交给服务层，所以这里多取候选。
+   */
+  private static final String SEARCH_HISTORY = """
+      SELECT s.session_key, s.title, e.seq, e.event_type, e.created_at, e.payload_json
+        FROM agent_session_events e
+        JOIN agent_sessions s ON s.id = e.session_id
+       WHERE s.labeler_id = ?
+         AND s.agent_code = ?
+         AND s.session_key <> ?
+         AND e.event_type IN ('user/message', 'assistant/message')
+         AND e.payload_json LIKE ?
+       ORDER BY e.created_at DESC, e.seq DESC
+       LIMIT ?
+      """;
+
+  /** 读取单条历史事件原文；同样不限 visible_from_seq。 */
+  private static final String SELECT_HISTORY_EVENT = """
+      SELECT s.session_key, e.seq, e.event_type, e.created_at, e.payload_json
+        FROM agent_session_events e
+        JOIN agent_sessions s ON s.id = e.session_id
+       WHERE s.labeler_id = ?
+         AND s.agent_code = ?
+         AND s.session_key = ?
+         AND e.seq = ?
+       LIMIT 1
+      """;
+
   private final JdbcTemplate jdbcTemplate;
   private final ObjectMapper objectMapper;
 
@@ -159,6 +191,44 @@ public class LabelerAssistantConversationRepository {
         sessionId,
         Math.max(visibleFromSeq, 0),
         MAX_MESSAGES);
+  }
+
+  List<HistoryHitRow> searchHistory(
+      long labelerId,
+      String excludeSessionKey,
+      String pattern,
+      int limit
+  ) {
+    return jdbcTemplate.query(
+        SEARCH_HISTORY,
+        (resultSet, rowNum) -> new HistoryHitRow(
+            resultSet.getString("session_key"),
+            resultSet.getString("title"),
+            resultSet.getLong("seq"),
+            resultSet.getString("event_type"),
+            toLocalDateTime(resultSet.getTimestamp("created_at")),
+            resultSet.getString("payload_json")),
+        labelerId,
+        AGENT_CODE,
+        excludeSessionKey == null ? "" : excludeSessionKey,
+        pattern,
+        limit);
+  }
+
+  Optional<HistoryEventRow> findHistoryEvent(long labelerId, String sessionKey, long seq) {
+    List<HistoryEventRow> rows = jdbcTemplate.query(
+        SELECT_HISTORY_EVENT,
+        (resultSet, rowNum) -> new HistoryEventRow(
+            resultSet.getString("session_key"),
+            resultSet.getLong("seq"),
+            resultSet.getString("event_type"),
+            toLocalDateTime(resultSet.getTimestamp("created_at")),
+            resultSet.getString("payload_json")),
+        labelerId,
+        AGENT_CODE,
+        sessionKey,
+        seq);
+    return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
   }
 
   /** 把一条事件投影成前端可渲染的一行；工具事件保留 callId 供前端合并。 */
@@ -296,4 +366,21 @@ public class LabelerAssistantConversationRepository {
       int turnCount,
       LocalDateTime activityAt,
       String firstUserText) {}
+
+  /** 历史检索命中的一条事件。 */
+  record HistoryHitRow(
+      String sessionKey,
+      String title,
+      long seq,
+      String eventType,
+      LocalDateTime createdAt,
+      String payload) {}
+
+  /** 按会话键 + seq 读到的历史事件原文。 */
+  record HistoryEventRow(
+      String sessionKey,
+      long seq,
+      String eventType,
+      LocalDateTime createdAt,
+      String payload) {}
 }

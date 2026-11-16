@@ -4,6 +4,7 @@ import com.labelhub.agent.zfr.runtime.CancellationToken;
 import com.labelhub.agent.zfr.runtime.llm.ContentBlock;
 import com.labelhub.agent.zfr.runtime.llm.Message;
 import com.labelhub.agent.zfr.runtime.llm.TextBlock;
+import com.labelhub.agent.zfr.runtime.llm.ToolCallBlock;
 import com.labelhub.agent.zfr.runtime.llm.ToolSchema;
 import com.labelhub.agent.zfr.runtime.session.SessionEvent;
 import com.labelhub.agent.zfr.runtime.session.SessionEventData;
@@ -13,15 +14,23 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 
 /**
  * 请求前压缩与上下文超限恢复。
  *
- * 与参考实现的差异：这里不额外调用模型生成摘要，而是把被替换区域整理成确定性文本。
- * 标注助手单轮对话通常只有几步，这样既保留了「先裁剪工具结果、再摘要前缀」的处理顺序，
- * 又避免压缩本身再次消耗上下文、再次触发超限。
+ * 处理顺序与参考实现一致：先裁剪较早的工具结果，再把到最近一个步骤结束为止的
+ * 前缀替换成检查点摘要。摘要默认由一次独立的模型调用生成，明确要求保留关键规则、
+ * 标注员纠正与未解决问题；摘要失败、超时或输出为空时回退到确定性摘要，
+ * 压缩本身不会让本轮请求失败。
+ *
+ * 原始事件始终保留在会话日志里：压缩只修改模型可见的起点，不改写或删除历史，
+ * 因此压缩后的结论仍可回查原始对话。
  */
 public final class ContextCompactor {
+
+  private static final System.Logger LOG =
+      System.getLogger(ContextCompactor.class.getName());
 
   /** 始终保留最近几条工具结果原文，避免模型失去刚拿到的关键数据。 */
   private static final int KEEP_RECENT_TOOL_RESULTS = 2;
@@ -32,12 +41,36 @@ public final class ContextCompactor {
   /** 摘要中保留用户问题与最终回答的长度。 */
   private static final int SUMMARY_TEXT_CHARS = 400;
 
+  /** 摘要中最多列举的已加载规范数与字段建议数。 */
+  private static final int SUMMARY_FACT_LIMIT = 8;
+
+  /** 送给摘要模型的记录上限，超长时保留尾部（最近的对话决定下一步）。 */
+  private static final int MAX_TRANSCRIPT_CHARS = 12000;
+
+  /** 单条消息在记录中的预览上限，避免一条长工具结果捿满配额。 */
+  private static final int TRANSCRIPT_EVENT_CHARS = 1200;
+
+  /** 检查点最终长度上限，避免摘要本身再次挤爆上下文。 */
+  private static final int MAX_SUMMARY_CHARS = 4000;
+
   private final ContextBudget budget;
   private final TokenEstimator estimator;
 
+  /** 未配置时为 null：只用确定性摘要，不额外调用模型。 */
+  private final ContextSummarizer summarizer;
+
   public ContextCompactor(ContextBudget budget, TokenEstimator estimator) {
+    this(budget, estimator, null);
+  }
+
+  public ContextCompactor(
+      ContextBudget budget,
+      TokenEstimator estimator,
+      ContextSummarizer summarizer
+  ) {
     this.budget = Objects.requireNonNull(budget, "budget");
     this.estimator = Objects.requireNonNull(estimator, "estimator");
+    this.summarizer = summarizer;
   }
 
   public int estimateTokens(SessionLog session, List<ToolSchema> tools) {
@@ -93,18 +126,85 @@ public final class ContextCompactor {
       return dropped;
     }
 
-    // 2. 仍超出预算时，把到最近一个步骤结束为止的前缀替换成摘要。
-    int boundary = session.lastStepEndIndex();
-    if (boundary >= 0) {
-      int droppable = countVisibleEvents(session, boundary);
-      String summary = buildSummary(session, boundary);
-
-      if (session.summarizeThrough(boundary, summary)) {
-        dropped += droppable;
-      }
-    }
+    // 2. 仍超出预算时，把到最近一个步骤结束为止的前缀替换成检查点。
+    dropped += summarizeThroughLastStep(session, cancellation);
 
     return dropped;
+  }
+
+  /**
+   * 把前缀替换成检查点。
+   *
+   * 摘要质量不决定压缩成败：模型摘要失败时退回确定性摘要；
+   * 取消信号必须继续向上抛，不能被当成「摘要失败」吞掉。
+   */
+  private int summarizeThroughLastStep(SessionLog session, CancellationToken cancellation) {
+    int boundary = session.lastStepEndIndex();
+
+    if (boundary < 0) {
+      return 0;
+    }
+
+    int droppable = countVisibleEvents(session, boundary);
+    String checkpoint = buildCheckpoint(session, boundary, cancellation);
+
+    return session.summarizeThrough(boundary, checkpoint) ? droppable : 0;
+  }
+
+  /** 组装检查点：优先用模型摘要，附加系统校验的运行事实。 */
+  private String buildCheckpoint(
+      SessionLog session,
+      int throughIndex,
+      CancellationToken cancellation
+  ) {
+    Facts facts = collectFactsThrough(session, throughIndex);
+    String modelSummary = summarizeWithModel(session, throughIndex, cancellation);
+    StringBuilder checkpoint = new StringBuilder();
+    checkpoint.append("【会话检查点】此前 ")
+        .append(facts.eventCount())
+        .append(" 条消息（含工具调用）已压缩，原始事件仍保留在会话日志中，任务目标不变。\n");
+
+    if (modelSummary != null) {
+      checkpoint.append(modelSummary).append('\n');
+      // 模型摘要可能遗漏或误记；以下事实由会话日志直接推导，是权威版本。
+      checkpoint.append("\n### 系统校验的运行事实（以此为准）\n");
+    }
+
+    checkpoint.append(renderFacts(facts));
+    return truncate(checkpoint.toString().strip(), MAX_SUMMARY_CHARS);
+  }
+
+  /** 返回模型摘要；未配置摘要器或调用失败时返回 null，由调用方回退。 */
+  private String summarizeWithModel(
+      SessionLog session,
+      int throughIndex,
+      CancellationToken cancellation
+  ) {
+    if (summarizer == null) {
+      return null;
+    }
+
+    String transcript = buildTranscript(session, throughIndex);
+
+    if (transcript.isBlank()) {
+      return null;
+    }
+
+    try {
+      String summary = summarizer.summarize(new SummarizationInput(transcript), cancellation);
+
+      return summary == null || summary.isBlank() ? null : summary.strip();
+    } catch (CancellationException cancelled) {
+      throw cancelled;
+    } catch (RuntimeException failure) {
+      // 网关不支持、超时、输出为空都是可预期情况：回退而不中断本轮。
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "context summary failed, falling back to deterministic compaction: "
+              + failure.getMessage()
+      );
+      return null;
+    }
   }
 
   private int pruneToolResults(
@@ -157,12 +257,15 @@ public final class ContextCompactor {
     return pruned;
   }
 
-  /** 用被替换区域的运行事实拼出一段确定性摘要。 */
-  private String buildSummary(SessionLog session, int throughIndex) {
+  /** 从被替换区域收集需要跨压缩保留的运行事实。 */
+  private Facts collectFactsThrough(SessionLog session, int throughIndex) {
     List<SessionEvent> events = session.events();
     int visibleFrom = session.visibleFromIndex();
 
     Set<String> toolNames = new LinkedHashSet<>();
+    Set<String> loadedSkills = new LinkedHashSet<>();
+    Set<String> patchFields = new LinkedHashSet<>();
+    Set<String> draftSkills = new LinkedHashSet<>();
     String question = null;
     String lastAssistantText = null;
     int eventCount = 0;
@@ -185,6 +288,9 @@ public final class ContextCompactor {
         }
       } else if (data instanceof SessionEventData.ToolCall call) {
         toolNames.add(call.call().name());
+        // 规范与字段建议是压缩后仍必须保留的事实：否则模型会重复加载规范，
+        // 或声称已改草稿（实际只是提交了待确认建议）。
+        collectFacts(call.call(), loadedSkills, patchFields, draftSkills);
       } else if (data instanceof SessionEventData.AssistantMessage assistant) {
         String text = textOf(assistant.message());
         if (text != null) {
@@ -193,25 +299,129 @@ public final class ContextCompactor {
       }
     }
 
-    StringBuilder summary = new StringBuilder();
-    summary.append("此前 ")
-        .append(eventCount)
-        .append(" 条消息（含工具调用）已压缩，任务目标不变，继续回答当前问题。\n");
+    return new Facts(eventCount, question, toolNames, loadedSkills, patchFields,
+        draftSkills, lastAssistantText);
+  }
 
-    if (question != null) {
-      summary.append("标注员问题：").append(truncate(question, SUMMARY_TEXT_CHARS)).append('\n');
+  /** 把运行事实渲染成确定性文本，作为摘要的底线版本。 */
+  private String renderFacts(Facts facts) {
+    StringBuilder summary = new StringBuilder();
+
+    if (facts.question() != null) {
+      summary.append("标注员问题：")
+          .append(truncate(facts.question(), SUMMARY_TEXT_CHARS))
+          .append('\n');
     }
-    if (!toolNames.isEmpty()) {
-      summary.append("已调用工具：").append(String.join("、", toolNames)).append('\n');
+    if (!facts.toolNames().isEmpty()) {
+      summary.append("已调用工具：")
+          .append(String.join("、", facts.toolNames()))
+          .append('\n');
     }
-    if (lastAssistantText != null) {
+    if (!facts.loadedSkills().isEmpty()) {
+      summary.append("此前已加载规范：")
+          .append(String.join("、", limit(facts.loadedSkills())))
+          .append('\n');
+    }
+    if (!facts.patchFields().isEmpty()) {
+      summary.append("此前已提交待确认字段建议：")
+          .append(String.join("、", limit(facts.patchFields())))
+          .append("（是否写入草稿由标注员决定，不要假设已写入）\n");
+    }
+    if (!facts.draftSkills().isEmpty()) {
+      summary.append("此前已提交待确认规范草稿：")
+          .append(String.join("、", limit(facts.draftSkills())))
+          .append("（是否保存由标注员确认，不要声称已保存）\n");
+    }
+    if (facts.lastAssistantText() != null) {
       summary.append("此前回答要点：")
-          .append(truncate(lastAssistantText, SUMMARY_TEXT_CHARS))
+          .append(truncate(facts.lastAssistantText(), SUMMARY_TEXT_CHARS))
           .append('\n');
     }
 
     return summary.toString().strip();
   }
+
+  /**
+   * 把待压缩区域拍平成纯文本记录，送给摘要模型。
+   *
+   * 不直接回放模型消息：区域里可能含工具调用与工具结果，从头部裁剪会破坏
+   * 两者配对而遭协议拒绝；摘要只需要文本事实，拍平后不存在配对问题。
+   */
+  private String buildTranscript(SessionLog session, int throughIndex) {
+    StringBuilder transcript = new StringBuilder();
+    int visibleFrom = session.visibleFromIndex();
+
+    for (SessionEvent event : session.events()) {
+      if (event.seq() > throughIndex) {
+        break;
+      }
+      if (event.seq() < visibleFrom) {
+        continue;
+      }
+
+      String line = describeEvent(event.data());
+
+      if (line == null || line.isBlank()) {
+        continue;
+      }
+      if (!transcript.isEmpty()) {
+        transcript.append('\n');
+      }
+      transcript.append(line);
+    }
+
+    String text = transcript.toString().strip();
+
+    if (text.length() <= MAX_TRANSCRIPT_CHARS) {
+      return text;
+    }
+
+    // 保留尾部：越接近当前问题，越决定下一步该做什么。
+    return "（更早的记录已省略）\n"
+        + text.substring(text.length() - MAX_TRANSCRIPT_CHARS);
+  }
+
+  /** 单条事件在拍平记录中的一行；运行事件不参与摘要。 */
+  private String describeEvent(SessionEventData data) {
+    if (data instanceof SessionEventData.SystemMessage system) {
+      return "【系统规则】" + truncate(textOf(system.message()), TRANSCRIPT_EVENT_CHARS);
+    }
+    if (data instanceof SessionEventData.DeveloperMessage developer) {
+      return "【规范/开发者说明】"
+          + truncate(textOf(developer.message()), TRANSCRIPT_EVENT_CHARS);
+    }
+    if (data instanceof SessionEventData.UserMessage user) {
+      return "【标注员】" + truncate(textOf(user.message()), TRANSCRIPT_EVENT_CHARS);
+    }
+    if (data instanceof SessionEventData.AssistantMessage assistant) {
+      return "【助手】" + truncate(textOf(assistant.message()), TRANSCRIPT_EVENT_CHARS);
+    }
+    if (data instanceof SessionEventData.ToolCall call) {
+      return "【调用工具 " + call.call().name() + "】"
+          + truncate(call.call().arguments(), TOOL_PREVIEW_CHARS);
+    }
+    if (data instanceof SessionEventData.ToolResult result) {
+      return "【工具结果 " + result.message().source().name() + "】"
+          + truncate(textOf(result.message()), TOOL_PREVIEW_CHARS);
+    }
+
+    return null;
+  }
+
+  /**
+   * 被替换区域里需要跨压缩保留的运行事实。
+   *
+   * 这些字段全部来自会话日志，不依赖模型输出，因此可以单独渲染成权威摘要。
+   */
+  private record Facts(
+      int eventCount,
+      String question,
+      Set<String> toolNames,
+      Set<String> loadedSkills,
+      Set<String> patchFields,
+      Set<String> draftSkills,
+      String lastAssistantText
+  ) {}
 
   private int countVisibleEvents(SessionLog session, int throughIndex) {
     List<SessionEvent> events = session.events();
@@ -228,6 +438,88 @@ public final class ContextCompactor {
     }
 
     return count;
+  }
+
+  /** 从工具参数里提取需要跨压缩保留的事实。 */
+  private static void collectFacts(
+      ToolCallBlock call,
+      Set<String> loadedSkills,
+      Set<String> patchFields,
+      Set<String> draftSkills
+  ) {
+    switch (call.name()) {
+      case "load_skill" -> loadedSkills.addAll(stringValues(call.arguments(), "name"));
+      case "propose_patches" -> patchFields.addAll(stringValues(call.arguments(), "fieldPath"));
+      case "propose_skill" -> draftSkills.addAll(stringValues(call.arguments(), "name"));
+      default -> {
+        // 其余工具结果压缩后不再保留细节，只留工具名。
+      }
+    }
+  }
+
+  /**
+   * 从 JSON 参数字符串里取出某个键的字符串值。
+   *
+   * 这里刻意不引入 ObjectMapper：摘要必须是确定性、零模型调用的，
+   * 参数不合法时只是少收集一条事实，不影响压缩本身。
+   */
+  private static List<String> stringValues(String json, String key) {
+    if (json == null || json.isBlank()) {
+      return List.of();
+    }
+
+    List<String> values = new ArrayList<>();
+    String needle = "\"" + key + "\"";
+    int cursor = 0;
+
+    while (true) {
+      int keyIndex = json.indexOf(needle, cursor);
+
+      if (keyIndex < 0) {
+        break;
+      }
+
+      int colon = json.indexOf(':', keyIndex + needle.length());
+
+      if (colon < 0) {
+        break;
+      }
+
+      int quote = json.indexOf('"', colon + 1);
+
+      if (quote < 0) {
+        break;
+      }
+
+      int end = json.indexOf('"', quote + 1);
+
+      if (end < 0) {
+        break;
+      }
+
+      String value = json.substring(quote + 1, end).trim();
+
+      if (!value.isEmpty()) {
+        values.add(value);
+      }
+
+      cursor = end + 1;
+    }
+
+    return values;
+  }
+
+  private static List<String> limit(Set<String> values) {
+    List<String> limited = new ArrayList<>(SUMMARY_FACT_LIMIT);
+
+    for (String value : values) {
+      if (limited.size() == SUMMARY_FACT_LIMIT) {
+        break;
+      }
+      limited.add(value);
+    }
+
+    return limited;
   }
 
   private String describePrunedToolResult(Message.ToolResult message) {

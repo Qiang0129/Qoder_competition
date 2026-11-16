@@ -1,6 +1,7 @@
 package com.labelhub.backend.annotation;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -14,6 +15,7 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -48,6 +50,17 @@ public class LabelerAssistantAgentService {
   private static final String SKILLS_PATH = "/api/labeler-assistant/skills";
   private static final String INTERNAL_TOKEN_HEADER = "X-LabelHub-Agent-Token";
   private static final int MAX_ERROR_BODY_LENGTH = 4096;
+
+  /**
+   * 下发给 agent 的能力边界。
+   *
+   * 到这里请求已通过作业归属、可编辑与助手开关校验，所以五项具名能力都可授予；
+   * review 只派发只读子 Agent（并发、步骤与调用次数由 agent 侧预算限制），
+   * 不会替标注员写入任何数据。保留列表形式是为了以后能按任务策略收紧
+   * （例如只读作业不授予 propose）。
+   */
+  private static final List<String> DEFAULT_PERMISSIONS = List.of(
+      "read", "interact", "propose", "history", "skill", "review");
 
   private final LabelerAssistantSnapshotService snapshotService;
   private final LabelerAssistantService legacyService;
@@ -181,15 +194,16 @@ public class LabelerAssistantAgentService {
    * 读取 agent 的规范目录，供面板展示规范库。
    *
    * 目录只是辅助信息：agent 未启动、令牌不匹配或目录为空时返回空列表，
-   * 前端据此隐藏该区域，不阻断对话。
+   * 前端据此隐藏该区域，不阻断对话。labelerId 决定能看到哪些个人规范。
    */
-  public List<AssistantSkillSummary> listSkills() {
+  public List<AssistantSkillSummary> listSkills(long labelerId) {
     if (properties.getBaseUrl() == null || properties.getBaseUrl().isBlank()) {
       return List.of();
     }
 
     HttpRequest.Builder builder = HttpRequest.newBuilder()
-        .uri(URI.create(trimTrailingSlash(properties.getBaseUrl()) + SKILLS_PATH))
+        .uri(URI.create(trimTrailingSlash(properties.getBaseUrl())
+            + SKILLS_PATH + "?labelerId=" + labelerId))
         .timeout(Duration.ofMillis(Math.max(1000, properties.getConnectTimeoutMs())))
         .header(HttpHeaders.ACCEPT, "application/json");
 
@@ -222,6 +236,154 @@ public class LabelerAssistantAgentService {
       LOG.log(System.Logger.Level.WARNING, "assistant skills payload malformed", malformed);
       return List.of();
     }
+  }
+
+  /** 规范全文；不存在时返回 404，前端提示刷新规范库。 */
+  public AssistantSkillDetail getSkill(long labelerId, String name) {
+    HttpResponse<String> response = sendSkillRequest(
+        skillUri(name, labelerId), "GET", null);
+
+    if (response.statusCode() == 404) {
+      throw new ApiException(
+          HttpStatus.NOT_FOUND, "SKILL_NOT_FOUND", "assistant skill not found");
+    }
+    if (!isSuccess(response)) {
+      throw skillFailure(response);
+    }
+
+    try {
+      return objectMapper.readValue(response.body(), AssistantSkillDetail.class);
+    } catch (IOException malformed) {
+      throw new ApiException(
+          HttpStatus.BAD_GATEWAY, "ASSISTANT_SKILL_FAILED", "assistant skill payload malformed");
+    }
+  }
+
+  /**
+   * 保存个人规范。
+   *
+   * 内容由 agent 侧再校验一次（名称规则、长度、团队规范占名），
+   * 因此这里的错误信息必须原样带回前端，不能统一换成「保存失败」。
+   */
+  public AssistantSkillSummary saveSkill(long labelerId, AssistantSkillSaveRequest request) {
+    ObjectNode body = objectMapper.createObjectNode();
+    body.put("labelerId", Long.toString(labelerId));
+    body.put("name", request.name());
+    body.put("description", request.description());
+    body.put("whenToUse", request.whenToUse());
+    body.put("content", request.content());
+
+    HttpResponse<String> response = sendSkillRequest(
+        URI.create(trimTrailingSlash(properties.getBaseUrl()) + SKILLS_PATH),
+        "POST",
+        body.toString());
+
+    if (!isSuccess(response)) {
+      throw skillFailure(response);
+    }
+
+    try {
+      return objectMapper.readValue(response.body(), AssistantSkillSummary.class);
+    } catch (IOException malformed) {
+      throw new ApiException(
+          HttpStatus.BAD_GATEWAY, "ASSISTANT_SKILL_FAILED", "assistant skill payload malformed");
+    }
+  }
+
+  /** 删除个人规范；agent 侧只允许删自己的目录，团队规范会返回 409。 */
+  public void deleteSkill(long labelerId, String name) {
+    HttpResponse<String> response = sendSkillRequest(
+        skillUri(name, labelerId), "DELETE", null);
+
+    if (response.statusCode() == 404) {
+      throw new ApiException(
+          HttpStatus.NOT_FOUND, "SKILL_NOT_FOUND", "assistant skill not found");
+    }
+    if (!isSuccess(response)) {
+      throw skillFailure(response);
+    }
+  }
+
+  private URI skillUri(String name, long labelerId) {
+    return URI.create(trimTrailingSlash(properties.getBaseUrl())
+        + SKILLS_PATH + "/" + encode(name) + "?labelerId=" + labelerId);
+  }
+
+  private HttpResponse<String> sendSkillRequest(URI uri, String method, String body) {
+    if (properties.getBaseUrl() == null || properties.getBaseUrl().isBlank()) {
+      throw new ApiException(
+          HttpStatus.SERVICE_UNAVAILABLE, "ASSISTANT_UNAVAILABLE", "agent base url is not configured");
+    }
+
+    HttpRequest.Builder builder = HttpRequest.newBuilder()
+        .uri(uri)
+        .timeout(Duration.ofMillis(Math.max(1000, properties.getConnectTimeoutMs())))
+        .header(HttpHeaders.ACCEPT, "application/json");
+
+    if (properties.getInternalToken() != null && !properties.getInternalToken().isBlank()) {
+      builder.header(INTERNAL_TOKEN_HEADER, properties.getInternalToken());
+    }
+
+    if (body != null) {
+      builder.header(HttpHeaders.CONTENT_TYPE, "application/json");
+    }
+
+    builder.method(method, body == null
+        ? HttpRequest.BodyPublishers.noBody()
+        : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+
+    try {
+      return httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new ApiException(
+          HttpStatus.SERVICE_UNAVAILABLE, "ASSISTANT_UNAVAILABLE", "agent call interrupted");
+    } catch (IOException failure) {
+      throw new ApiException(
+          HttpStatus.SERVICE_UNAVAILABLE,
+          "ASSISTANT_UNAVAILABLE",
+          "agent call failed: " + failure.getMessage());
+    }
+  }
+
+  private boolean isSuccess(HttpResponse<String> response) {
+    return response.statusCode() >= 200 && response.statusCode() < 300;
+  }
+
+  /** 把 agent 的错误分类映射成前端可读的 ApiException。 */
+  private ApiException skillFailure(HttpResponse<String> response) {
+    String message = skillErrorMessage(response.body());
+
+    if (response.statusCode() == 409) {
+      return new ApiException(HttpStatus.CONFLICT, "SKILL_NAME_TAKEN", message);
+    }
+    if (response.statusCode() == 400) {
+      return new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SKILL", message);
+    }
+    return new ApiException(
+        HttpStatus.BAD_GATEWAY,
+        "ASSISTANT_SKILL_FAILED",
+        message.isBlank() ? "agent returned " + response.statusCode() : message);
+  }
+
+  private String skillErrorMessage(String body) {
+    if (body == null || body.isBlank()) {
+      return "";
+    }
+
+    try {
+      JsonNode node = objectMapper.readTree(body);
+      return node.path("message").asText("");
+    } catch (IOException ignored) {
+      return body.length() <= MAX_ERROR_BODY_LENGTH
+          ? body
+          : body.substring(0, MAX_ERROR_BODY_LENGTH);
+    }
+  }
+
+  private String encode(String value) {
+    return URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8)
+        .replace("+", "%20");
   }
 
   /** 逐行转发 agent 的 SSE 事件，同时收集答案用于审计。 */
@@ -335,6 +497,9 @@ public class LabelerAssistantAgentService {
     // 前端刷新或切换作业后继续使用同一个键即可接上历史，客户端也无法指定他人的会话。
     root.put("sessionKey", context.sessionKey());
     root.put("question", context.question());
+
+    ArrayNode permissions = root.putArray("permissions");
+    DEFAULT_PERMISSIONS.forEach(permissions::add);
 
     ArrayNode history = root.putArray("history");
     for (AssistantMessageRequest item : context.history()) {

@@ -119,6 +119,21 @@ public class BackendModelConfigClient {
     );
   }
 
+  /**
+   * 供其他 backend 内部调用复用的服务访问令牌。
+   *
+   * 历史检索等内部接口使用同一个 system_agent 身份，避免每个客户端各自登录。
+   */
+  public String accessToken() {
+    ensureToken();
+    return accessToken;
+  }
+
+  /** 令牌失效时清空，下一次调用重新登录。 */
+  public void invalidateAccessToken() {
+    accessToken = null;
+  }
+
   private void ensureToken() {
     if (accessToken != null && !accessToken.isBlank()) {
       return;

@@ -3,23 +3,31 @@ package com.labelhub.agent.zfr.assistant.skill;
 import com.labelhub.agent.zfr.config.AgentZfrProperties;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 
 /**
  * 标注规范（Skill）目录。
  *
- * 规范文件放在 labelhub.zfr.skills-dir 下的 <name>/SKILL.md，
+ * 规范文件放在 labelhub.zfr.skills-dir 下：
+ *   - <root>/<name>/SKILL.md：团队规范，由运营维护，助手侧只读；
+ *   - <root>/user/<labelerId>/<name>/SKILL.md：标注员自己的规范，
+ *     由对话创建或规范库删除，互相之间完全隔离。
  * 头部用 YAML 片段声明 name / description / whenToUse，正文是具体判定口径。
- * 系统提示词只注入「目录」，正文由 load_skill 工具按需加载，
+ * 系统提示词每轮只注入「目录」，正文由 load_skill 工具按需加载，
  * 避免把全部规范一次性塞进上下文。
  *
  * 目录规模是个位数量级，因此每次调用都重新扫描而不做缓存：
@@ -34,7 +42,23 @@ public class AssistantSkillCatalog {
   /** 规范名会出现在提示词与工具参数里，限制成保守字符集。 */
   private static final Pattern VALID_NAME = Pattern.compile("[a-z0-9][a-z0-9-]{0,63}");
 
+  /** 标注员标识来自 backend 的数值 ID，这里仍限制字符集，防止路径穿越。 */
+  private static final Pattern VALID_OWNER = Pattern.compile("[A-Za-z0-9_-]{1,32}");
+
   private static final String SKILL_FILE = "SKILL.md";
+  private static final String USER_DIR = "user";
+
+  /** 删除用回收区，不参与目录扫描；保留原文便于人工恢复。 */
+  private static final String TRASH_DIR = ".trash";
+
+  /** 与 load_skill 的截断上限保持一致：保存更长的正文只会得到半截内容。 */
+  public static final int MAX_BODY_LENGTH = 8000;
+  public static final int MAX_DESCRIPTION_LENGTH = 200;
+  public static final int MAX_WHEN_TO_USE_LENGTH = 200;
+
+  /** 团队规范与个人规范的来源标记，前端据此分组。 */
+  public static final String SOURCE_BUILTIN = "builtin";
+  public static final String SOURCE_PERSONAL = "mine";
 
   private final AgentZfrProperties properties;
 
@@ -42,73 +66,171 @@ public class AssistantSkillCatalog {
     this.properties = properties;
   }
 
-  /** 当前可用的规范目录，按名称排序保证提示词稳定。 */
-  public List<SkillSummary> list() {
-    Path root = skillsRoot();
+  /**
+   * 当前可用的规范目录：团队规范 + 该标注员的个人规范。
+   *
+   * ownerId 为空时只返回团队规范，供没有标注员上下文的调用方使用。
+   */
+  public List<SkillSummary> list(String ownerId) {
+    List<SkillSummary> skills = new ArrayList<>(scan(skillsRoot(), SOURCE_BUILTIN));
+    Path owned = ownerDirectory(ownerId, false);
 
-    if (!Files.isDirectory(root)) {
-      return List.of();
-    }
-
-    List<SkillSummary> skills = new ArrayList<>();
-
-    try (var entries = Files.list(root)) {
-      for (Path dir : entries.filter(Files::isDirectory).toList()) {
-        Path file = dir.resolve(SKILL_FILE);
-
-        if (!Files.isRegularFile(file)) {
-          continue;
-        }
-
-        String directoryName = dir.getFileName().toString();
-        SkillSummary summary = readSummary(directoryName, file);
-
-        if (summary != null) {
-          skills.add(summary);
-        }
-      }
-    } catch (IOException failure) {
-      LOG.log(System.Logger.Level.WARNING,
-          "failed to scan skills directory " + root + ": " + failure.getMessage());
-      return List.of();
+    if (owned != null) {
+      skills.addAll(scan(owned, SOURCE_PERSONAL));
     }
 
     skills.sort(Comparator.comparing(SkillSummary::name));
     return List.copyOf(skills);
   }
 
-  /** 读取一份规范的正文；名称非法或文件缺失时返回空。 */
-  public Optional<LoadedSkill> load(String name) {
+  public List<SkillSummary> list() {
+    return list(null);
+  }
+
+  /** 读取一份规范的正文；名称非法或文件缺失时返回空。个人规范优先。 */
+  public Optional<LoadedSkill> load(String name, String ownerId) {
     String normalized = normalizeName(name);
 
     if (normalized == null) {
       return Optional.empty();
     }
 
-    Path file = skillsRoot().resolve(normalized).resolve(SKILL_FILE);
+    Path owned = ownerDirectory(ownerId, false);
 
-    if (!Files.isRegularFile(file)) {
-      return Optional.empty();
+    if (owned != null) {
+      Optional<LoadedSkill> personal = read(
+          normalized, owned.resolve(normalized).resolve(SKILL_FILE), SOURCE_PERSONAL);
+
+      if (personal.isPresent()) {
+        return personal;
+      }
     }
+
+    return read(
+        normalized, skillsRoot().resolve(normalized).resolve(SKILL_FILE), SOURCE_BUILTIN);
+  }
+
+  public Optional<LoadedSkill> load(String name) {
+    return load(name, null);
+  }
+
+  /** 名称是否已被团队规范占用：个人规范不能覆盖团队口径。 */
+  public boolean ownsBuiltinName(String name) {
+    String normalized = normalizeName(name);
+    return normalized != null
+        && Files.isRegularFile(skillsRoot().resolve(normalized).resolve(SKILL_FILE));
+  }
+
+  /** 该标注员是否已有同名个人规范（决定卡片提示「新建」还是「更新」）。 */
+  public boolean ownsPersonal(String name, String ownerId) {
+    String normalized = normalizeName(name);
+    Path owned = ownerDirectory(ownerId, false);
+    return normalized != null
+        && owned != null
+        && Files.isRegularFile(owned.resolve(normalized).resolve(SKILL_FILE));
+  }
+
+  /**
+   * 保存（新建或覆盖）一条个人规范。
+   *
+   * 正文超过 load_skill 的上限时直接拒绝，而不是悄悄截断：
+   * 截断后的规范会让模型按半份口径作答，比保存失败更危险。
+   */
+  public SkillSummary save(
+      String ownerId,
+      String name,
+      String description,
+      String whenToUse,
+      String content
+  ) {
+    String owner = requireOwner(ownerId);
+    String normalized = requireName(name);
+
+    if (ownsBuiltinName(normalized)) {
+      throw AssistantSkillException.conflict(
+          "规范名 " + normalized + " 已被团队规范占用，请换一个名称");
+    }
+
+    String normalizedDescription = normalizeLine(description);
+
+    if (normalizedDescription.isEmpty()) {
+      throw AssistantSkillException.invalid("description 不能为空");
+    }
+    if (normalizedDescription.length() > MAX_DESCRIPTION_LENGTH) {
+      throw AssistantSkillException.invalid(
+          "description 最多 " + MAX_DESCRIPTION_LENGTH + " 个字符");
+    }
+
+    String normalizedWhenToUse = normalizeLine(whenToUse);
+
+    if (normalizedWhenToUse.length() > MAX_WHEN_TO_USE_LENGTH) {
+      throw AssistantSkillException.invalid(
+          "whenToUse 最多 " + MAX_WHEN_TO_USE_LENGTH + " 个字符");
+    }
+
+    String body = normalizeBody(content);
+
+    if (body.isEmpty()) {
+      throw AssistantSkillException.invalid("content 不能为空");
+    }
+    if (body.length() > MAX_BODY_LENGTH) {
+      throw AssistantSkillException.invalid(
+          "content 最多 " + MAX_BODY_LENGTH + " 个字符，请精简规范正文");
+    }
+
+    Path dir = ownerDirectory(owner, true).resolve(normalized);
 
     try {
-      Parsed parsed = parse(normalized, Files.readString(file, StandardCharsets.UTF_8));
-      return Optional.of(new LoadedSkill(parsed.summary(), parsed.body()));
+      Files.createDirectories(dir);
+      writeAtomically(dir.resolve(SKILL_FILE), render(
+          normalized, normalizedDescription, normalizedWhenToUse, body));
     } catch (IOException failure) {
-      LOG.log(System.Logger.Level.WARNING,
-          "failed to read skill " + file + ": " + failure.getMessage());
-      return Optional.empty();
+      throw AssistantSkillException.failed("保存规范失败", failure);
     }
+
+    return new SkillSummary(
+        normalized, normalizedDescription, normalizedWhenToUse, SOURCE_PERSONAL);
+  }
+
+  /**
+   * 删除一条个人规范。
+   *
+   * 不递归删除文件：把整个目录原子移动到 .trash，误删后还能人工恢复；
+   * 团队规范不允许通过这里删除。
+   */
+  public SkillSummary delete(String ownerId, String name) {
+    String owner = requireOwner(ownerId);
+    String normalized = requireName(name);
+    Path dir = ownerDirectory(owner, false).resolve(normalized);
+
+    if (!Files.isRegularFile(dir.resolve(SKILL_FILE))) {
+      throw AssistantSkillException.invalid("我的规范库里没有 " + normalized);
+    }
+
+    SkillSummary summary = load(normalized, owner)
+        .map(LoadedSkill::summary)
+        .orElse(new SkillSummary(normalized, "", "", SOURCE_PERSONAL));
+
+    try {
+      Path trash = skillsRoot().resolve(TRASH_DIR);
+      Files.createDirectories(trash);
+      move(dir, trash.resolve(
+          owner + "-" + normalized + "-" + System.currentTimeMillis()));
+    } catch (IOException failure) {
+      throw AssistantSkillException.failed("删除规范失败", failure);
+    }
+
+    return summary;
   }
 
   /**
    * 渲染系统提示词里的规范目录。
    *
-   * 没有规范时返回空串，调用方据此保持原提示词不变，
-   * 避免在没有配置规范的部署里多出一段空壳说明。
+   * 没有规范时返回空串，调用方据此跳过注入，避免在没有配置规范的部署里
+   * 多出一段空壳说明。
    */
-  public String renderIndex() {
-    List<SkillSummary> skills = list();
+  public String renderIndex(String ownerId) {
+    List<SkillSummary> skills = list(ownerId);
 
     if (skills.isEmpty()) {
       return "";
@@ -116,13 +238,16 @@ public class AssistantSkillCatalog {
 
     StringBuilder builder = new StringBuilder();
     builder.append("## 可用标注规范（Skills）\n");
-    builder.append("- 以下规范是团队沉淀的判定口径，涉及相关判断时优先遵循，不要凭个人经验臆造。\n");
+    builder.append("- 以下规范是团队沉淀或标注员自己保存的判定口径，涉及相关判断时优先遵循，不要凭个人经验臆造。\n");
 
     for (SkillSummary skill : skills) {
       builder.append("- ").append(skill.name()).append("：").append(skill.description());
 
       if (skill.whenToUse() != null && !skill.whenToUse().isBlank()) {
         builder.append("（适用：").append(skill.whenToUse()).append("）");
+      }
+      if (SOURCE_PERSONAL.equals(skill.source())) {
+        builder.append("（我的规范）");
       }
 
       builder.append('\n');
@@ -132,6 +257,10 @@ public class AssistantSkillCatalog {
     builder.append("标注员的问题以 /规范名 开头，表示他已明确要求按该规范作答。\n");
 
     return builder.toString();
+  }
+
+  public String renderIndex() {
+    return renderIndex(null);
   }
 
   /** 规范名统一小写并去掉首尾空白，兼容前端手输。 */
@@ -150,14 +279,103 @@ public class AssistantSkillCatalog {
     return Paths.get(dir);
   }
 
-  private SkillSummary readSummary(String directoryName, Path file) {
+  /**
+   * 个人规范目录。
+   *
+   * ownerId 非法时读路径返回 null（退化为只看团队规范），写路径直接报错，
+   * 避免把文件写到预期之外的位置。
+   */
+  private Path ownerDirectory(String ownerId, boolean create) {
+    if (ownerId == null || ownerId.isBlank()) {
+      return null;
+    }
+
+    String owner = ownerId.trim();
+
+    if (!VALID_OWNER.matcher(owner).matches()) {
+      if (create) {
+        throw AssistantSkillException.invalid("标注员标识不合法");
+      }
+      return null;
+    }
+
+    Path dir = skillsRoot().resolve(USER_DIR).resolve(owner);
+
+    if (create) {
+      try {
+        Files.createDirectories(dir);
+      } catch (IOException failure) {
+        throw AssistantSkillException.failed("创建规范目录失败", failure);
+      }
+    }
+
+    return dir;
+  }
+
+  private String requireOwner(String ownerId) {
+    if (ownerId == null || ownerId.isBlank()) {
+      throw AssistantSkillException.invalid("缺少标注员标识");
+    }
+
+    String owner = ownerId.trim();
+
+    if (!VALID_OWNER.matcher(owner).matches()) {
+      throw AssistantSkillException.invalid("标注员标识不合法");
+    }
+
+    return owner;
+  }
+
+  private String requireName(String name) {
+    String normalized = normalizeName(name);
+
+    if (normalized == null) {
+      throw AssistantSkillException.invalid(
+          "规范名只能包含小写字母、数字和短横线，且以字母或数字开头");
+    }
+
+    return normalized;
+  }
+
+  private List<SkillSummary> scan(Path root, String source) {
+    if (!Files.isDirectory(root)) {
+      return List.of();
+    }
+
+    List<SkillSummary> skills = new ArrayList<>();
+
+    try (var entries = Files.list(root)) {
+      for (Path dir : entries.filter(Files::isDirectory).toList()) {
+        Path file = dir.resolve(SKILL_FILE);
+
+        if (!Files.isRegularFile(file)) {
+          continue;
+        }
+
+        read(dir.getFileName().toString(), file, source)
+            .ifPresent(skill -> skills.add(skill.summary()));
+      }
+    } catch (IOException failure) {
+      LOG.log(System.Logger.Level.WARNING,
+          "failed to scan skills directory " + root + ": " + failure.getMessage());
+      return List.of();
+    }
+
+    return skills;
+  }
+
+  private Optional<LoadedSkill> read(String directoryName, Path file, String source) {
+    if (!Files.isRegularFile(file)) {
+      return Optional.empty();
+    }
+
     try {
-      Parsed parsed = parse(directoryName, Files.readString(file, StandardCharsets.UTF_8));
-      return parsed.summary();
+      Parsed parsed = parse(directoryName, Files.readString(file, StandardCharsets.UTF_8), source);
+      return Optional.of(new LoadedSkill(parsed.summary(), parsed.body()));
     } catch (IOException failure) {
       LOG.log(System.Logger.Level.WARNING,
           "failed to read skill " + file + ": " + failure.getMessage());
-      return null;
+      return Optional.empty();
     }
   }
 
@@ -167,7 +385,7 @@ public class AssistantSkillCatalog {
    * 只解析 "key: value" 这种最简形式：规范文件由人维护，
    * 引入 YAML 解析库会把部署依赖变重，收益很小。
    */
-  private Parsed parse(String directoryName, String raw) {
+  private Parsed parse(String directoryName, String raw, String source) {
     String text = raw.replace("\r\n", "\n").replace('\r', '\n');
     String name = directoryName;
     String description = "";
@@ -216,8 +434,96 @@ public class AssistantSkillCatalog {
         ? firstLine(body)
         : description;
 
-    SkillSummary summary = new SkillSummary(normalizedName, summaryDescription, whenToUse);
+    SkillSummary summary = new SkillSummary(
+        normalizedName, summaryDescription, whenToUse, source);
     return new Parsed(summary, body);
+  }
+
+  private String render(String name, String description, String whenToUse, String body) {
+    StringBuilder builder = new StringBuilder();
+    builder.append("---\n");
+    builder.append("name: ").append(name).append('\n');
+    builder.append("description: ").append(description).append('\n');
+
+    if (!whenToUse.isEmpty()) {
+      builder.append("whenToUse: ").append(whenToUse).append('\n');
+    }
+
+    builder.append("---\n\n");
+    builder.append(body).append('\n');
+    return builder.toString();
+  }
+
+  /**
+   * 规范化正文：统一换行、去掉模型可能自带的前言，避免重复 YAML 头。
+   */
+  private String normalizeBody(String content) {
+    if (content == null) {
+      return "";
+    }
+
+    String text = content.replace("\r\n", "\n").replace('\r', '\n').strip();
+
+    if (text.startsWith("\uFEFF")) {
+      text = text.substring(1).strip();
+    }
+
+    if (text.startsWith("---\n")) {
+      int end = text.indexOf("\n---", 4);
+
+      if (end > 0) {
+        String header = text.substring(4, end).toLowerCase(Locale.ROOT);
+
+        // 只剥离 name/description/whenToUse 这类元信息头；
+        // 正文里的 Markdown 分割线不应被误删。
+        if (header.contains("name:") || header.contains("description:")) {
+          text = text.substring(end + 4).strip();
+        }
+      }
+    }
+
+    return text;
+  }
+
+  /** 单行元信息：折叠换行与连续空白，避免把 YAML 结构写坏。 */
+  private static String normalizeLine(String value) {
+    if (value == null) {
+      return "";
+    }
+
+    String text = stripQuotes(value.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ').trim());
+
+    if (text.isEmpty()) {
+      return "";
+    }
+
+    return text.replaceAll("\\s{2,}", " ");
+  }
+
+  private static void writeAtomically(Path file, String content) throws IOException {
+    Path dir = file.getParent();
+    Path temp = dir.resolve(SKILL_FILE + ".tmp-" + UUID.randomUUID());
+
+    try {
+      Files.writeString(
+          temp,
+          content,
+          StandardCharsets.UTF_8,
+          StandardOpenOption.CREATE,
+          StandardOpenOption.TRUNCATE_EXISTING);
+      move(temp, file);
+    } finally {
+      Files.deleteIfExists(temp);
+    }
+  }
+
+  private static void move(Path source, Path target) throws IOException {
+    try {
+      Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+    } catch (AtomicMoveNotSupportedException | FileAlreadyExistsException unsupported) {
+      // 原子替换语义由文件系统决定：不支持或目标已存在时退回普通覆盖。
+      Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+    }
   }
 
   private static String firstLine(String body) {
@@ -245,8 +551,13 @@ public class AssistantSkillCatalog {
     return value;
   }
 
-  /** 目录里的一条规范摘要。 */
-  public record SkillSummary(String name, String description, String whenToUse) {}
+  /** 目录里的一条规范摘要。source 为 builtin 或 mine。 */
+  public record SkillSummary(
+      String name,
+      String description,
+      String whenToUse,
+      String source
+  ) {}
 
   /** 规范全文。 */
   public record LoadedSkill(SkillSummary summary, String body) {}

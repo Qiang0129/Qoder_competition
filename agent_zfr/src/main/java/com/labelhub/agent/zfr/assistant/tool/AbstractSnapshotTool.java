@@ -82,7 +82,7 @@ public abstract class AbstractSnapshotTool implements RuntimeTool {
     }
 
     try {
-      String payload = render(arguments);
+      String payload = render(arguments, callId);
       return CompletableFuture.completedFuture(
           ToolExecutionResult.success(List.of(new TextBlock(payload)))
       );
@@ -98,6 +98,14 @@ public abstract class AbstractSnapshotTool implements RuntimeTool {
 
   /** 生成返回给模型的文本，通常是 JSON 字符串。 */
   protected abstract String render(JsonNode arguments);
+
+  /**
+   * 需要调用 ID 的工具覆盖这个方法（例如把结构化结果关联到界面卡片）。
+   * 默认忽略调用 ID。
+   */
+  protected String render(JsonNode arguments, String callId) {
+    return render(arguments);
+  }
 
   protected String toJson(JsonNode node) {
     try {

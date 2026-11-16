@@ -24,8 +24,21 @@ public final class DefaultToolRuntime implements IToolRuntimePort {
 
   private final ObjectReader argumentReader;
 
+  /** 调用者能力约束；未配置时全部允许。 */
+  private final ToolAccessPolicy accessPolicy;
+
   public DefaultToolRuntime(InMemoryToolRegistry registry, ObjectMapper objectMapper) {
+    this(registry, objectMapper, ToolAccessPolicy.ALLOW_ALL);
+  }
+
+  /** 带访问策略的构造：工具列表展示与执行前都会按策略过滤。 */
+  public DefaultToolRuntime(
+      InMemoryToolRegistry registry,
+      ObjectMapper objectMapper,
+      ToolAccessPolicy accessPolicy
+  ) {
     this.registry = Objects.requireNonNull(registry, "registry");
+    this.accessPolicy = Objects.requireNonNull(accessPolicy, "accessPolicy");
     Objects.requireNonNull(objectMapper, "objectMapper");
 
     // 使用独立配置，不修改外部传进来的 ObjectMapper。
@@ -43,6 +56,7 @@ public final class DefaultToolRuntime implements IToolRuntimePort {
     Objects.requireNonNull(context, "context");
 
     return registry.all().stream()
+        .filter(tool -> accessPolicy.allows(tool.schema().name()))
         .filter(tool -> tool.isAvailable(context))
         .map(RuntimeTool::schema)
         .toList();
@@ -73,6 +87,10 @@ public final class DefaultToolRuntime implements IToolRuntimePort {
       }
 
       // 3. 执行时独立检查权限，不能只依赖展示过的工具列表。
+      if (!accessPolicy.allows(call.name())) {
+        return failure("TOOL_NOT_ALLOWED", "This tool is not granted to the caller");
+      }
+
       if (!tool.isAvailable(context)) {
         return failure("TOOL_NOT_ALLOWED", "This tool is not available in the current context");
       }
@@ -112,6 +130,10 @@ public final class DefaultToolRuntime implements IToolRuntimePort {
       }
 
       if (!tool.isAvailable(context)) {
+        return failure("TOOL_NOT_ALLOWED", "Tool access is no longer allowed");
+      }
+
+      if (!accessPolicy.allows(call.name())) {
         return failure("TOOL_NOT_ALLOWED", "Tool access is no longer allowed");
       }
 

@@ -3,7 +3,9 @@ package com.labelhub.backend.annotation;
 import java.util.List;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -22,12 +24,18 @@ public class LabelerAssistantConversationController {
 
   private final LabelerAssistantConversationService conversationService;
   private final LabelerAssistantAgentService agentService;
+  private final LabelerAssistantPatchService patchService;
+  private final LabelerAssistantSkillService skillService;
 
   public LabelerAssistantConversationController(
       LabelerAssistantConversationService conversationService,
-      LabelerAssistantAgentService agentService) {
+      LabelerAssistantAgentService agentService,
+      LabelerAssistantPatchService patchService,
+      LabelerAssistantSkillService skillService) {
     this.conversationService = conversationService;
     this.agentService = agentService;
+    this.patchService = patchService;
+    this.skillService = skillService;
   }
 
   /**
@@ -57,14 +65,66 @@ public class LabelerAssistantConversationController {
   }
 
   /**
-   * 可用的标注规范目录。
+   * 规范库列表：团队规范 + 当前标注员的个人规范。
    *
-   * 面板据此渲染「规范库」，标注员点一下就把 /规范名 插进输入框；
-   * agent 不可用时返回空列表，不影响正常对话。
+   * 面板据此渲染「规范库」，标注员点「在对话中使用」就把 /规范名 插进输入框；
+   * agent 不可用时返回空列表，不影响正常对话。source 区分团队规范和个人规范，
+   * 前端据此决定是否展示删除入口。
    */
   @GetMapping("/skills")
-  public List<AssistantSkillSummary> listSkills() {
-    return agentService.listSkills();
+  public List<AssistantSkillSummary> listSkills(Authentication authentication) {
+    return skillService.list(authentication);
+  }
+
+  /** 规范详情：规范库中点开时加载全文。 */
+  @GetMapping("/skills/{name}")
+  public AssistantSkillDetail getSkill(
+      Authentication authentication,
+      @PathVariable("name") String name) {
+    return skillService.get(authentication, name);
+  }
+
+  /**
+   * 保存个人规范。
+   *
+   * 只有标注员在规范草稿卡片上确认后才会走到这里：agent 只产出草稿，
+   * 写盘动作统一由 backend 校验归属后发起，并留下审计。
+   */
+  @PostMapping("/skills")
+  public AssistantSkillSummary saveSkill(
+      Authentication authentication,
+      @RequestBody AssistantSkillSaveRequest request) {
+    return skillService.save(authentication, request);
+  }
+
+  /**
+   * 删除个人规范。
+   *
+   * assignmentId 与 sessionKey 只用于归属校验和审计：规范按标注员隔离，
+   * 但删除动作总是发生在某次作业里，保留来源便于追溯。
+   */
+  @DeleteMapping("/skills/{name}")
+  public ResponseEntity<Void> deleteSkill(
+      Authentication authentication,
+      @PathVariable("name") String name,
+      @RequestParam("assignmentId") long assignmentId,
+      @RequestParam(name = "sessionKey", required = false) String sessionKey) {
+    skillService.delete(authentication, assignmentId, sessionKey, name);
+    return ResponseEntity.noContent().build();
+  }
+
+  /**
+   * 记录标注员对一组字段建议的决策。
+   *
+   * 应用与拒绝都会先写审计再返回：前端只在拿到 204 之后才把建议合入草稿，
+   * 保证「看到过什么建议、选了什么」都能在工作台审计里查到。
+   */
+  @PostMapping("/patches/decision")
+  public ResponseEntity<Void> decidePatches(
+      Authentication authentication,
+      @RequestBody AssistantPatchDecisionRequest request) {
+    patchService.recordDecision(authentication, request);
+    return ResponseEntity.noContent().build();
   }
 
   /**

@@ -1,17 +1,28 @@
 package com.labelhub.agent.zfr.assistant;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.agent.zfr.assistant.api.AssistantAnswerRequest;
+import com.labelhub.agent.zfr.assistant.history.AssistantHistoryClient;
 import com.labelhub.agent.zfr.assistant.interaction.AssistantInteractionRegistry;
 import com.labelhub.agent.zfr.assistant.interaction.AssistantQuestion;
 import com.labelhub.agent.zfr.assistant.interaction.AssistantUiBridge;
 import com.labelhub.agent.zfr.assistant.model.AssignmentSnapshot;
 import com.labelhub.agent.zfr.assistant.model.AssistantChatRequest;
 import com.labelhub.agent.zfr.assistant.model.ModelRuntimeConfig;
+import com.labelhub.agent.zfr.assistant.patch.AssistantPatchBridge;
+import com.labelhub.agent.zfr.assistant.patch.AssistantPatchProposal;
+import com.labelhub.agent.zfr.assistant.permission.AssistantPermissionPolicy;
+import com.labelhub.agent.zfr.assistant.permission.AssistantToolScope;
+import com.labelhub.agent.zfr.assistant.skill.AssistantSkillBridge;
 import com.labelhub.agent.zfr.assistant.skill.AssistantSkillCatalog;
 import com.labelhub.agent.zfr.assistant.skill.AssistantSkillCatalog.LoadedSkill;
+import com.labelhub.agent.zfr.assistant.skill.AssistantSkillProposal;
+import com.labelhub.agent.zfr.assistant.subagent.AssistantSubagentService;
+import com.labelhub.agent.zfr.assistant.subagent.SubagentBudget;
 import com.labelhub.agent.zfr.assistant.tool.AssistantTools;
+import com.labelhub.agent.zfr.assistant.tool.DelegateReviewTool;
 import com.labelhub.agent.zfr.assistant.validation.AssistantAnswerValidator;
 import com.labelhub.agent.zfr.config.AgentZfrProperties;
 import com.labelhub.agent.zfr.infrastructure.backend.BackendModelConfigClient;
@@ -25,6 +36,8 @@ import com.labelhub.agent.zfr.runtime.ReactLoopListener;
 import com.labelhub.agent.zfr.runtime.ReactLoopOptions;
 import com.labelhub.agent.zfr.runtime.context.ContextBudget;
 import com.labelhub.agent.zfr.runtime.context.ContextCompactor;
+import com.labelhub.agent.zfr.runtime.context.ContextSummarizer;
+import com.labelhub.agent.zfr.runtime.context.LlmContextSummarizer;
 import com.labelhub.agent.zfr.runtime.context.TokenEstimator;
 import com.labelhub.agent.zfr.runtime.llm.ContentBlock;
 import com.labelhub.agent.zfr.runtime.llm.Message;
@@ -40,6 +53,7 @@ import com.labelhub.agent.zfr.runtime.session.SessionMetadata;
 import com.labelhub.agent.zfr.runtime.session.SessionState;
 import com.labelhub.agent.zfr.runtime.session.SessionStoreFailures;
 import com.labelhub.agent.zfr.runtime.session.TurnEndReason;
+import com.labelhub.agent.zfr.runtime.tool.RuntimeTool;
 import com.labelhub.agent.zfr.runtime.tool.ToolExecutionResult;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
@@ -93,6 +107,8 @@ public class LabelerAssistantReActService {
   private final AssistantAnswerValidator answerValidator;
   private final AssistantSkillCatalog skillCatalog;
   private final AssistantInteractionRegistry interactions;
+  private final AssistantHistoryClient historyClient;
+  private final AssistantSubagentService subagentService;
 
   /** 未配置会话存储时为 null，此时每轮新建内存日志。 */
   private final ISessionLogStore sessionLogStore;
@@ -106,6 +122,8 @@ public class LabelerAssistantReActService {
       AssistantAnswerValidator answerValidator,
       AssistantSkillCatalog skillCatalog,
       AssistantInteractionRegistry interactions,
+      AssistantHistoryClient historyClient,
+      AssistantSubagentService subagentService,
       ObjectProvider<ISessionLogStore> sessionLogStores
   ) {
     this.objectMapper = objectMapper;
@@ -116,6 +134,8 @@ public class LabelerAssistantReActService {
     this.answerValidator = answerValidator;
     this.skillCatalog = skillCatalog;
     this.interactions = interactions;
+    this.historyClient = historyClient;
+    this.subagentService = subagentService;
     this.sessionLogStore = sessionLogStores.getIfAvailable();
   }
 
@@ -154,10 +174,15 @@ public class LabelerAssistantReActService {
       SseSink sink,
       CancellationSource cancellation
   ) {
-    SkillInvocation invocation = resolveSkillInvocation(normalizeQuestion(request.question()));
+    SkillInvocation invocation = resolveSkillInvocation(
+        normalizeQuestion(request.question()), request.labelerId());
     String question = invocation.question();
     List<AssistantChatRequest.HistoryItem> history = normalizeHistory(request.history());
     AssignmentSnapshot snapshot = AssignmentSnapshot.from(request);
+    // 能力边界由 backend 判定后下发：缺省只给只读+提问，不擅自扩权。
+    AssistantPermissionPolicy permissions = AssistantPermissionPolicy.of(request.permissions());
+    // 任务 + 角色 + 权限 + 工具名单：本轮所有工具注册与执行都以这个作用域为准。
+    AssistantToolScope scope = AssistantToolScope.main("chat", permissions);
 
     ModelRuntimeConfig config = modelConfigClient.resolve();
     sink.meta(config.modelName());
@@ -195,6 +220,8 @@ public class LabelerAssistantReActService {
     // 会话跨作业共享：每轮都追加当前作业上下文，
     // 否则模型会把历史消息里其他作业的快照当成本次要回答的作业。
     appendTurnContext(session, snapshot);
+    // 规范可以在对话里被创建或删除，目录只在变化时补一条，保证模型看到最新列表。
+    appendSkillCatalog(session, request.labelerId());
 
     // /规范名 是标注员的显式指令：把规范全文插在本轮上下文之后，
     // 既不改写只追加的系统提示词，也不会被后续轮次的作业上下文覆盖。
@@ -211,6 +238,24 @@ public class LabelerAssistantReActService {
       }
     };
 
+    // 字段建议同样只推前端、不写草稿：agent 侧没有落盘能力。
+    AssistantPatchBridge patchBridge = proposal -> {
+      try {
+        sink.patch(patchPayload(proposal));
+      } catch (RuntimeException ignored) {
+        // 同上：卡片推送失败不应该让本轮回答失败。
+      }
+    };
+
+    // 规范草稿同理：只推送待确认卡片，写盘由标注员确认后经 backend 触发。
+    AssistantSkillBridge skillBridge = proposal -> {
+      try {
+        sink.skillProposal(skillProposalPayload(proposal));
+      } catch (RuntimeException ignored) {
+        // 卡片推送失败不影响本轮回答。
+      }
+    };
+
     IToolRuntimePort tools = AssistantTools.createRuntime(
         snapshot,
         objectMapper,
@@ -218,7 +263,14 @@ public class LabelerAssistantReActService {
         skillCatalog,
         interactions,
         bridge,
-        properties.getZfr().getAskUserTimeoutMs()
+        properties.getZfr().getAskUserTimeoutMs(),
+        scope,
+        patchBridge,
+        skillBridge,
+        historyClient,
+        request.labelerId(),
+        session.sessionId(),
+        extraTools(scope, snapshot, request.labelerId())
     );
 
     ReactLoopAgent agent = new ReactLoopAgent(
@@ -228,7 +280,7 @@ public class LabelerAssistantReActService {
         session,
         llm,
         tools,
-        compactor()
+        compactor(config, llm)
     );
 
     AtomicInteger answerLength = new AtomicInteger();
@@ -324,6 +376,43 @@ public class LabelerAssistantReActService {
   }
 
   /**
+   * 规范目录只在变化时补一条系统消息。
+   *
+   * 会话提示词只在创建时写一次，而规范可以在对话里被创建或删除；
+   * 用「目录签名」作为消息 ID，同一份目录就不会每轮重复占用上下文，
+   * 目录变化（或旧消息被压缩隐藏）时再补一次。
+   */
+  private void appendSkillCatalog(SessionLog session, String labelerId) {
+    String index = skillCatalog.renderIndex(labelerId);
+
+    if (index.isBlank()) {
+      return;
+    }
+
+    String messageId = "skill-catalog-"
+        + Integer.toHexString(index.hashCode())
+        + "-"
+        + index.length();
+    int visibleFrom = session.visibleFromIndex();
+
+    for (var event : session.events()) {
+      if (event.seq() < visibleFrom) {
+        continue;
+      }
+      if (event.data() instanceof SessionEventData.SystemMessage system
+          && messageId.equals(system.message().id())) {
+        return;
+      }
+    }
+
+    session.append(new SessionEventData.SystemMessage(new Message.System(
+        messageId,
+        List.of(new TextBlock(index)),
+        new MessageSource.SystemPrompt()
+    )));
+  }
+
+  /**
    * 接收标注员对主动提问的回答。
    *
    * 只按 requestId 唤醒等待中的工具：请求 ID 由 agent 生成、一次性有效；
@@ -365,11 +454,9 @@ public class LabelerAssistantReActService {
     return interactions.answer(request.sessionKey(), request.requestId().trim(), payload.toString());
   }
 
-  /** 系统提示词 = 基础提示词 + 规范目录；没有配置规范时保持原样。 */
+  /** 系统提示词只描述角色与规则：规范目录随每轮上下文刷新，不写死在会话开头。 */
   private String systemPrompt() {
-    String base = promptTemplateLoader.render(PROMPT_FILE);
-    String skills = skillCatalog.renderIndex();
-    return skills.isBlank() ? base : base + "\n\n" + skills;
+    return promptTemplateLoader.render(PROMPT_FILE);
   }
 
   /**
@@ -378,14 +465,14 @@ public class LabelerAssistantReActService {
    * 名称不存在时不报错：可能只是一句以斜杠开头的普通提问，
    * 交给模型解释比直接给标注员一个 INVALID_REQUEST 更有用。
    */
-  private SkillInvocation resolveSkillInvocation(String question) {
+  private SkillInvocation resolveSkillInvocation(String question, String labelerId) {
     if (question == null || !question.startsWith("/")) {
       return new SkillInvocation(question, null);
     }
 
     int separator = question.indexOf(' ');
     String name = separator < 0 ? question.substring(1) : question.substring(1, separator);
-    Optional<LoadedSkill> skill = skillCatalog.load(name);
+    Optional<LoadedSkill> skill = skillCatalog.load(name, labelerId);
 
     if (skill.isEmpty()) {
       return new SkillInvocation(question, null);
@@ -454,10 +541,48 @@ public class LabelerAssistantReActService {
     return node.toString();
   }
 
+  /** 字段建议事件；value 保持 JSON 原样，由前端按字段类型渲染。 */
+  private String patchPayload(AssistantPatchProposal proposal) {
+    ObjectNode node = objectMapper.createObjectNode();
+    node.put("proposalId", proposal.proposalId());
+    node.put("callId", proposal.callId());
+    node.put("summary", proposal.summary());
+
+    ArrayNode items = node.putArray("items");
+
+    for (AssistantPatchProposal.Item item : proposal.items()) {
+      ObjectNode target = items.addObject();
+      target.put("fieldPath", item.fieldPath());
+      target.put("label", item.label());
+      target.set("value", item.value());
+      target.put("reason", item.reason());
+
+      if (item.confidence() != null) {
+        target.put("confidence", item.confidence());
+      }
+    }
+
+    return node.toString();
+  }
+
   private String skillPayload(LoadedSkill skill) {
     ObjectNode node = objectMapper.createObjectNode();
     node.put("name", skill.summary().name());
     node.put("description", skill.summary().description());
+    node.put("source", skill.summary().source());
+    return node.toString();
+  }
+
+  /** 规范草稿事件；正文随卡片下发，用户确认时前端再提交保存。 */
+  private String skillProposalPayload(AssistantSkillProposal proposal) {
+    ObjectNode node = objectMapper.createObjectNode();
+    node.put("proposalId", proposal.proposalId());
+    node.put("callId", proposal.callId());
+    node.put("name", proposal.name());
+    node.put("description", proposal.description());
+    node.put("whenToUse", proposal.whenToUse());
+    node.put("content", proposal.content());
+    node.put("existing", proposal.existing());
     return node.toString();
   }
 
@@ -554,7 +679,7 @@ public class LabelerAssistantReActService {
     return ChatCompletionsRuntimeFactory.defaultMaxTokensField(modelName);
   }
 
-  private ContextCompactor compactor() {
+  private ContextCompactor compactor(ModelRuntimeConfig config, ILlmRuntimePort llm) {
     AgentZfrProperties.Zfr zfr = properties.getZfr();
 
     ContextBudget budget = new ContextBudget(
@@ -563,7 +688,35 @@ public class LabelerAssistantReActService {
         COMPACTION_TRIGGER_RATIO
     );
 
-    return new ContextCompactor(budget, new TokenEstimator());
+    // 摘要调用不传工具、不写会话日志；关闭开关或调用失败时只用确定性摘要。
+    ContextSummarizer summarizer = zfr.isLlmCompaction()
+        ? new LlmContextSummarizer(
+            llm, PROVIDER, config.modelName(), zfr.getCompactionMaxTokens(), null)
+        : null;
+
+    return new ContextCompactor(budget, new TokenEstimator(), summarizer);
+  }
+
+  /**
+   * 本轮额外注册的工具。
+   *
+   * 子 Agent 复核需要 backend 下发 review 权限，并且每轮单独一份预算：
+   * 运行次数、并发、步骤与工具调用都由它约束，不会跨轮累积。
+   */
+  private List<RuntimeTool> extraTools(
+      AssistantToolScope scope,
+      AssignmentSnapshot snapshot,
+      String labelerId
+  ) {
+    if (!properties.getZfr().getSubagents().isEnabled()
+        || !scope.permissions().grants(AssistantPermissionPolicy.REVIEW)) {
+      return List.of();
+    }
+
+    SubagentBudget budget = new SubagentBudget(properties.getZfr().getSubagents());
+
+    return List.of(new DelegateReviewTool(
+        snapshot, objectMapper, subagentService, scope, budget, labelerId));
   }
 
   private void seedHistory(
@@ -679,7 +832,7 @@ public class LabelerAssistantReActService {
   }
 
   /** 把本轮事件写成前端已有的 SSE 协议：meta / delta / done / error，
-   * 并补充 tool / question / skill 三类增强事件。 */
+   * 并补充 tool / question / skill / patch / skill_proposal 五类增强事件。 */
   private static final class SseSink {
 
     private final Writer writer;
@@ -712,6 +865,16 @@ public class LabelerAssistantReActService {
     /** 本轮显式加载的标注规范，用于在气泡上方展示来源。 */
     private void skill(String payload) {
       event("skill", payload);
+    }
+
+    /** 待确认的字段建议；前端渲染成卡片，应用前必须回写审计。 */
+    private void patch(String payload) {
+      event("patch", payload);
+    }
+
+    /** 待确认的规范草稿；写盘同样要标注员确认。 */
+    private void skillProposal(String payload) {
+      event("skill_proposal", payload);
     }
 
     private void done() {

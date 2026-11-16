@@ -436,12 +436,78 @@ export interface AssistantSkillEvent {
   description?: string;
 }
 
+/** 单条字段建议：value 的形态由字段类型决定（字符串 / 字符串数组 / JSON） */
+export interface AssistantPatchItem {
+  /** 目标字段的 fieldName，与 answer 的键一致 */
+  fieldPath: string;
+  label?: string | null;
+  value: unknown;
+  reason: string;
+  /** 0-1 之间的把握程度，可能缺省 */
+  confidence?: number | null;
+}
+
+/** 一组待确认的字段建议；应用前必须先由后端写审计 */
+export interface AssistantPatchEvent {
+  proposalId: string;
+  callId: string;
+  summary: string;
+  items: AssistantPatchItem[];
+}
+
+/** 字段建议的决策请求体；apply 前会先落审计再返回 */
+export interface AssistantPatchDecisionRequest {
+  assignmentId: string;
+  sessionKey: string;
+  proposalId: string;
+  callId?: string;
+  decision: 'apply' | 'reject';
+  fieldPaths: string[];
+}
+
+/** 规范来源：团队规范只读，个人规范由标注员自建 */
+export type AssistantSkillSource = 'builtin' | 'mine';
+
 /** 规范库目录项：面板展示名称与说明，正文由 agent 按需加载 */
 export interface AssistantSkillSummary {
   name: string;
   description?: string | null;
   /** 适用场景，悬停时与 description 一起展示 */
   whenToUse?: string | null;
+  /** 团队规范或当前标注员的个人规范 */
+  source?: AssistantSkillSource | null;
+}
+
+/** 规范详情：点开规范库条目时加载的全文，只用于界面预览 */
+export interface AssistantSkillDetail extends AssistantSkillSummary {
+  content: string;
+  source: AssistantSkillSource;
+}
+
+/** 保存个人规范的请求体；assignmentId 与 sessionKey 只用于归属校验和审计 */
+export interface AssistantSkillSaveRequest {
+  assignmentId: string;
+  sessionKey: string;
+  name: string;
+  description: string;
+  whenToUse?: string;
+  content: string;
+}
+
+/**
+ * 助手提交的规范草稿。
+ *
+ * 工具只产出草稿，保存必须由标注员在卡片上确认；existing 为真表示
+ * 已有同名个人规范，确认后会覆盖。
+ */
+export interface AssistantSkillProposalEvent {
+  proposalId: string;
+  callId?: string;
+  name: string;
+  description: string;
+  whenToUse?: string | null;
+  content: string;
+  existing?: boolean;
 }
 
 /** 任务市场分页查询参数 */

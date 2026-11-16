@@ -16,8 +16,13 @@ import type {
   AssistantAskRequest,
   AssistantConversation,
   AssistantConversationSummary,
+  AssistantPatchDecisionRequest,
+  AssistantPatchEvent,
   AssistantQuestionEvent,
+  AssistantSkillDetail,
   AssistantSkillEvent,
+  AssistantSkillProposalEvent,
+  AssistantSkillSaveRequest,
   AssistantSkillSummary,
   AssistantToolEvent,
   AssignmentItem,
@@ -43,6 +48,10 @@ export interface AssistantStreamHandlers {
   onQuestion?: (event: AssistantQuestionEvent) => void;
   /** 本轮显式加载的标注规范 */
   onSkill?: (event: AssistantSkillEvent) => void;
+  /** 助手提交的规范草稿；保存前必须由标注员在卡片上确认 */
+  onSkillProposal?: (event: AssistantSkillProposalEvent) => void;
+  /** 待确认的字段建议；应用前必须调 decideAssistantPatch 写审计 */
+  onPatch?: (event: AssistantPatchEvent) => void;
   onDone?: () => void;
   onError?: (error: Error) => void;
   signal?: AbortSignal;
@@ -250,11 +259,40 @@ export const labelerApi = {
   },
 
   /**
-   * 标注规范目录：面板据此渲染「规范库」。
+   * 规范库目录：团队规范 + 当前标注员的个人规范。
    * agent 未启动或目录为空时后端返回空数组，前端自动隐藏该区域。
    */
   listAssistantSkills(): Promise<AssistantSkillSummary[]> {
     return apiRequest<AssistantSkillSummary[]>('/labeler/assistant/skills');
+  },
+
+  /** 规范详情：在规范库中点开条目时加载全文 */
+  getAssistantSkill(name: string): Promise<AssistantSkillDetail> {
+    return apiRequest<AssistantSkillDetail>(
+      `/labeler/assistant/skills/${encodeURIComponent(name)}`,
+    );
+  },
+
+  /** 保存个人规范；与团队规范同名会被后端以 409 拒绝 */
+  saveAssistantSkill(payload: AssistantSkillSaveRequest): Promise<AssistantSkillSummary> {
+    return apiRequest<AssistantSkillSummary>('/labeler/assistant/skills', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /** 删除个人规范；assignmentId 与 sessionKey 用于后端校验归属和写审计 */
+  deleteAssistantSkill(
+    name: string,
+    assignmentId: string,
+    sessionKey?: string | null,
+  ): Promise<void> {
+    const params = new URLSearchParams({ assignmentId });
+    if (sessionKey) params.set('sessionKey', sessionKey);
+    return apiRequest<void>(
+      `/labeler/assistant/skills/${encodeURIComponent(name)}?${params.toString()}`,
+      { method: 'DELETE' },
+    );
   },
 
   /**
@@ -265,6 +303,19 @@ export const labelerApi = {
    */
   answerAssistantQuestion(payload: AssistantAnswerRequest): Promise<void> {
     return apiRequest<void>('/labeler/assistant/answer', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /**
+   * 提交对一组字段建议的决策。
+   *
+   * 应用与拒绝都要先写审计；调用方只在成功后把建议合入草稿，
+   * 保证界面上出现过的建议与标注员的选择可追溯。
+   */
+  decideAssistantPatch(payload: AssistantPatchDecisionRequest): Promise<void> {
+    return apiRequest<void>('/labeler/assistant/patches/decision', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -316,6 +367,10 @@ export const labelerApi = {
           handlers.onQuestion?.(JSON.parse(parsed.data) as AssistantQuestionEvent);
         } else if (parsed.event === 'skill') {
           handlers.onSkill?.(JSON.parse(parsed.data) as AssistantSkillEvent);
+        } else if (parsed.event === 'skill_proposal') {
+          handlers.onSkillProposal?.(JSON.parse(parsed.data) as AssistantSkillProposalEvent);
+        } else if (parsed.event === 'patch') {
+          handlers.onPatch?.(JSON.parse(parsed.data) as AssistantPatchEvent);
         } else if (parsed.event === 'done') {
           doneEventReceived = true;
           handlers.onDone?.();
@@ -344,6 +399,9 @@ export const labelerApi = {
       }
       if (parsed?.event === 'skill') {
         handlers.onSkill?.(JSON.parse(parsed.data) as AssistantSkillEvent);
+      }
+      if (parsed?.event === 'skill_proposal') {
+        handlers.onSkillProposal?.(JSON.parse(parsed.data) as AssistantSkillProposalEvent);
       }
       if (parsed?.event === 'done') {
         doneEventReceived = true;

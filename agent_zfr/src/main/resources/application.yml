@@ -31,6 +31,19 @@ labelhub:
     include-usage: ${LABELHUB_ZFR_INCLUDE_USAGE:false}
     send-reasoning-effort: ${LABELHUB_ZFR_SEND_REASONING_EFFORT:false}
     send-temperature: ${LABELHUB_ZFR_SEND_TEMPERATURE:true}
+    # 请求前压缩：开启后用一次独立模型调用生成检查点摘要（保留关键规则、标注员纠正、
+    # 未解决问题），失败/超时/空输出时自动退回确定性摘要；原始事件始终保留在会话日志
+    llm-compaction: ${LABELHUB_ZFR_LLM_COMPACTION:true}
+    compaction-max-tokens: ${LABELHUB_ZFR_COMPACTION_MAX_TOKENS:800}
+    # 子 Agent 分工复核：一轮最多派发几次、同时几个、每个几步与几次工具调用
+    subagents:
+      enabled: ${LABELHUB_ZFR_SUBAGENTS_ENABLED:true}
+      max-concurrent: ${LABELHUB_ZFR_SUBAGENTS_MAX_CONCURRENT:2}
+      max-runs-per-turn: ${LABELHUB_ZFR_SUBAGENTS_MAX_RUNS_PER_TURN:3}
+      max-steps-per-run: ${LABELHUB_ZFR_SUBAGENTS_MAX_STEPS_PER_RUN:3}
+      max-tool-calls-per-run: ${LABELHUB_ZFR_SUBAGENTS_MAX_TOOL_CALLS_PER_RUN:6}
+      timeout-ms: ${LABELHUB_ZFR_SUBAGENTS_TIMEOUT_MS:90000}
+      max-output-tokens: ${LABELHUB_ZFR_SUBAGENTS_MAX_OUTPUT_TOKENS:600}
     # 会话库和 backend 是同一个库：凭据优先取 ZFR 专属变量，未设置时回落到 backend 的
     # LABELHUB_DB_*。否则只给 backend 配了密码、agent 仍用 root 空密码连接，
     # 表现为「能聊但换个对话/切个作业历史就没了」。

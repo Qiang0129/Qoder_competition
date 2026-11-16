@@ -73,6 +73,20 @@ public class AgentZfrProperties {
     /** 估算上下文窗口大小，用于请求前压缩。 */
     private int contextWindowTokens = 32000;
 
+    /**
+     * 压缩时是否额外调用一次模型生成检查点摘要。
+     *
+     * 开启后保留关键规则、标注员纠正与未解决问题；调用失败、超时或输出为空时
+     * 自动回退到确定性摘要，压缩本身不会让本轮请求失败。
+     */
+    private boolean llmCompaction = true;
+
+    /** 摘要调用的输出上限：太小会丢事实，太大会再次挤占上下文。 */
+    private int compactionMaxTokens = 800;
+
+    /** 子 Agent 分工复核的预算。 */
+    private Subagents subagents = new Subagents();
+
     /** 单次模型请求的整体超时时间。 */
     private long requestTimeoutMs = 120000;
 
@@ -185,6 +199,30 @@ public class AgentZfrProperties {
       this.requestTimeoutMs = requestTimeoutMs;
     }
 
+    public boolean isLlmCompaction() {
+      return llmCompaction;
+    }
+
+    public void setLlmCompaction(boolean llmCompaction) {
+      this.llmCompaction = llmCompaction;
+    }
+
+    public int getCompactionMaxTokens() {
+      return compactionMaxTokens;
+    }
+
+    public void setCompactionMaxTokens(int compactionMaxTokens) {
+      this.compactionMaxTokens = compactionMaxTokens;
+    }
+
+    public Subagents getSubagents() {
+      return subagents;
+    }
+
+    public void setSubagents(Subagents subagents) {
+      this.subagents = subagents;
+    }
+
     public long getIdleTimeoutMs() {
       return idleTimeoutMs;
     }
@@ -231,6 +269,92 @@ public class AgentZfrProperties {
 
     public void setSession(Session session) {
       this.session = session;
+    }
+  }
+
+  /**
+   * 子 Agent 分工复核的预算。
+   *
+   * 与 gode-harness 的作用域文档一致：一次派发同时受运行次数、并发数、
+   * 单个角色的步骤与工具调用数、以及整体耗时约束，避免复核把主请求拖长或放大成本。
+   */
+  public static class Subagents {
+
+    /** 关闭后 delegate_review 不会注册，主助手回到单线程自查。 */
+    private boolean enabled = true;
+
+    /** 同时运行的子 Agent 数；超出的派发会等待，等不到就按预算耗尽跳过。 */
+    private int maxConcurrent = 2;
+
+    /** 一轮对话最多派发几次子 Agent。 */
+    private int maxRunsPerTurn = 3;
+
+    /** 单个子 Agent 的步骤上限，实际取与角色上限的较小值。 */
+    private int maxStepsPerRun = 3;
+
+    /** 单个子 Agent 的工具调用上限，超出后返回 TOOL_BUDGET_EXCEEDED。 */
+    private int maxToolCallsPerRun = 6;
+
+    /** 一次派发的整体时间上限，超时后取消仍在运行的子 Agent。 */
+    private long timeoutMs = 90000;
+
+    /** 子 Agent 单次模型请求的输出上限，实际取与主配置的较小值。 */
+    private int maxOutputTokens = 600;
+
+    public boolean isEnabled() {
+      return enabled;
+    }
+
+    public void setEnabled(boolean enabled) {
+      this.enabled = enabled;
+    }
+
+    public int getMaxConcurrent() {
+      return maxConcurrent;
+    }
+
+    public void setMaxConcurrent(int maxConcurrent) {
+      this.maxConcurrent = maxConcurrent;
+    }
+
+    public int getMaxRunsPerTurn() {
+      return maxRunsPerTurn;
+    }
+
+    public void setMaxRunsPerTurn(int maxRunsPerTurn) {
+      this.maxRunsPerTurn = maxRunsPerTurn;
+    }
+
+    public int getMaxStepsPerRun() {
+      return maxStepsPerRun;
+    }
+
+    public void setMaxStepsPerRun(int maxStepsPerRun) {
+      this.maxStepsPerRun = maxStepsPerRun;
+    }
+
+    public int getMaxToolCallsPerRun() {
+      return maxToolCallsPerRun;
+    }
+
+    public void setMaxToolCallsPerRun(int maxToolCallsPerRun) {
+      this.maxToolCallsPerRun = maxToolCallsPerRun;
+    }
+
+    public long getTimeoutMs() {
+      return timeoutMs;
+    }
+
+    public void setTimeoutMs(long timeoutMs) {
+      this.timeoutMs = timeoutMs;
+    }
+
+    public int getMaxOutputTokens() {
+      return maxOutputTokens;
+    }
+
+    public void setMaxOutputTokens(int maxOutputTokens) {
+      this.maxOutputTokens = maxOutputTokens;
     }
   }
 

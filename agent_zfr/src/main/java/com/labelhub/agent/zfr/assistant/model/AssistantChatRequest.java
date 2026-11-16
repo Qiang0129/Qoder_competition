@@ -25,7 +25,12 @@ public record AssistantChatRequest(
     JsonNode rawPayload,
     JsonNode fields,
     JsonNode draftAnswer,
-    JsonNode latestAnswer
+    JsonNode latestAnswer,
+    /**
+     * backend 授予本轮的工具能力：read / interact / propose / history。
+     * 为空时按「只读 + 主动提问」处理，保证旧版 backend 仍可对话。
+     */
+    List<String> permissions
 ) {
 
   /** 前端会话历史中的一条消息。 */

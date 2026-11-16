@@ -43,6 +43,7 @@ import {
 import LabelerAssistantPanel from './LabelerAssistantPanel';
 import type {
   AssignmentItem,
+  AssistantPatchItem,
   BatchSubmitInvalidItem,
   LabelerItemHistory,
   ReportIssueCategory,
@@ -285,8 +286,8 @@ export default function AnswerPage() {
     const initial = normalized.latestAnnotation && normalized.status === 'submitted'
       ? normalized.latestAnnotation.answerJson
       : normalized.editable === false
-      ? normalized.latestAnnotation?.answerJson ?? normalized.draft?.answerJson ?? {}
-      : normalized.draft?.answerJson ?? normalized.latestAnnotation?.answerJson ?? {};
+        ? normalized.latestAnnotation?.answerJson ?? normalized.draft?.answerJson ?? {}
+        : normalized.draft?.answerJson ?? normalized.latestAnnotation?.answerJson ?? {};
     setAnswer(initial);
     setDraftSavedAt(normalized.draft?.updatedAt ?? null);
     setDirty(false);
@@ -1074,8 +1075,19 @@ export default function AnswerPage() {
       {/*
         AI 标注助手:仅在当前题可编辑时渲染。
         Owner 任务级开关关闭或题目锁定时,不展示任何助手入口。
+        字段建议由标注员在面板里确认,确认后(且后端审计先落盘)才合入当前表单:
+        这里只负责把值写进 answer,草稿保存仍走页面原有链路。
       */}
-      {item.llmAssistEnabled === true && canEdit ? <LabelerAssistantPanel item={item} /> : null}
+      {item.llmAssistEnabled === true && canEdit ? (
+        <LabelerAssistantPanel
+          item={item}
+          onApplyPatches={(patches: AssistantPatchItem[]) => {
+            for (const patch of patches) {
+              updateField(patch.fieldPath, patch.value);
+            }
+          }}
+        />
+      ) : null}
     </Space>
   );
 }

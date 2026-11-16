@@ -25,11 +25,14 @@ public final class LoadSkillTool extends AbstractSnapshotTool {
   private static final int MAX_BODY_LENGTH = 8000;
 
   private final AssistantSkillCatalog catalog;
+  /** 标注员标识：同时决定能看到哪些个人规范。 */
+  private final String ownerId;
 
   public LoadSkillTool(
       AssignmentSnapshot snapshot,
       ObjectMapper objectMapper,
-      AssistantSkillCatalog catalog
+      AssistantSkillCatalog catalog,
+      String ownerId
   ) {
     super(
         snapshot,
@@ -40,6 +43,7 @@ public final class LoadSkillTool extends AbstractSnapshotTool {
         parameters(objectMapper)
     );
     this.catalog = catalog;
+    this.ownerId = ownerId;
   }
 
   @Override
@@ -52,7 +56,7 @@ public final class LoadSkillTool extends AbstractSnapshotTool {
       throw new IllegalArgumentException("name is required");
     }
 
-    if (catalog.load(name).isEmpty()) {
+    if (catalog.load(name, ownerId).isEmpty()) {
       throw new IllegalArgumentException(
           "unknown skill: " + name + "; available: " + availableNames());
     }
@@ -62,7 +66,7 @@ public final class LoadSkillTool extends AbstractSnapshotTool {
   protected String render(JsonNode arguments) {
     String name = arguments.path("name").asText("");
 
-    Optional<LoadedSkill> skill = catalog.load(name);
+    Optional<LoadedSkill> skill = catalog.load(name, ownerId);
 
     if (skill.isEmpty()) {
       // 参数校验后目录可能刚被改动，这里仍按正常失败返回，不让整轮失败。
@@ -73,6 +77,7 @@ public final class LoadSkillTool extends AbstractSnapshotTool {
     ObjectNode result = objectMapper.createObjectNode();
     result.put("name", summary.name());
     result.put("description", summary.description());
+    result.put("source", summary.source());
 
     if (summary.whenToUse() != null && !summary.whenToUse().isBlank()) {
       result.put("whenToUse", summary.whenToUse());
@@ -83,7 +88,7 @@ public final class LoadSkillTool extends AbstractSnapshotTool {
   }
 
   private String availableNames() {
-    List<SkillSummary> skills = catalog.list();
+    List<SkillSummary> skills = catalog.list(ownerId);
 
     if (skills.isEmpty()) {
       return "(none configured)";

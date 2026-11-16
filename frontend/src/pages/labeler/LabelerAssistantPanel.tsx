@@ -2,17 +2,33 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowLeftOutlined,
+  CheckOutlined,
   CloseOutlined,
   CopyOutlined,
+  DeleteOutlined,
   DownOutlined,
   HistoryOutlined,
+  MessageOutlined,
   PlusOutlined,
+  ReadOutlined,
+  SearchOutlined,
   SendOutlined,
   ThunderboltFilled,
   ToolOutlined,
   UpOutlined,
 } from '@ant-design/icons';
-import { App as AntdApp, Button, Drawer, Dropdown, Input, Spin, Tooltip, Typography } from 'antd';
+import {
+  App as AntdApp,
+  Button,
+  Drawer,
+  Dropdown,
+  Input,
+  Popconfirm,
+  Spin,
+  Tooltip,
+  Typography,
+} from 'antd';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -25,9 +41,13 @@ import type {
   AssistantAnswerItem,
   AssistantConversation,
   AssistantConversationSummary,
+  AssistantPatchEvent,
+  AssistantPatchItem,
   AssistantQuestionEvent,
   AssistantQuestionItem,
+  AssistantSkillDetail,
   AssistantSkillEvent,
+  AssistantSkillProposalEvent,
   AssistantSkillSummary,
   AssistantToolActivity,
 } from '../../types/labeler';
@@ -41,7 +61,8 @@ import type {
  *   - 数据流:调用后端 LLM 助手接口,后端负责模型配置、上下文裁剪与审计。
  *   - 会话:历史存在服务端,按标注员隔离、跨作业共享;打开面板即拉取当前会话,
  *     切换作业不会清空对话,只有点「新建对话」才会换一条新会话。
- *   - 安全边界:助手只能"复制到剪贴板",绝不直接写答案字段,避免污染人类标注。
+ *   - 安全边界:助手不能直接写答案;字段建议只推待确认卡片,
+ *     标注员点「应用到草稿」并经过后端审计后才合入当前表单。
  *   - 上下文:把 raw_payload 的非媒体字段 + 当前 schema 字段名作为系统提示发给 LLM(后端落地时实现)。
  *
  * 之所以做成独立组件而不是直接塞 AnswerPage:
@@ -68,6 +89,14 @@ interface AssistantMessage {
   answeredSummary?: string;
   /** 本轮显式加载的标注规范 */
   skills?: AssistantSkillEvent[];
+  /** 本轮提交的字段建议卡片 */
+  patches?: AssistantPatchEvent[];
+  /** 每条建议的决策结果,用于把卡片置为已应用/已忽略 */
+  patchDecisions?: Record<string, 'applied' | 'rejected'>;
+  /** 本轮助手提交的规范草稿 */
+  skillProposals?: AssistantSkillProposalEvent[];
+  /** 规范草稿的决策结果,用于把卡片置为已保存/已忽略 */
+  skillProposalDecisions?: Record<string, 'saved' | 'dismissed'>;
 }
 
 /** 几条引导问题,标注员卡壳时点击直接发送,降低开口成本 */
@@ -195,7 +224,14 @@ function saveTriggerPosition(position: TriggerPosition) {
   }
 }
 
-export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }) {
+export default function LabelerAssistantPanel({
+  item,
+  onApplyPatches,
+}: {
+  item: AssignmentItem;
+  /** 把已确认的字段建议写入草稿;未提供时只能拒绝,不能应用 */
+  onApplyPatches?: (items: AssistantPatchItem[]) => void;
+}) {
   const { message } = AntdApp.useApp();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
@@ -212,8 +248,22 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
   const [conversationListOpen, setConversationListOpen] = useState(false);
   /** 正在提交主动提问的答案,期间禁用卡片按钮避免重复提交 */
   const [submittingQuestion, setSubmittingQuestion] = useState(false);
-  /** 服务端提供的标注规范目录;拉取失败时保持为空,界面自动隐藏规范库 */
+  /** 正在提交字段建议决策的 proposalId,期间禁用该卡片按钮 */
+  const [decidingPatch, setDecidingPatch] = useState<string | null>(null);
+  /** 服务端提供的规范目录;拉取失败时保持为空,界面自动隐藏规范库 */
   const [skillLibrary, setSkillLibrary] = useState<AssistantSkillSummary[]>([]);
+  /** 当前视图:对话或规范库。规范库只是一个入口,不影响对话状态 */
+  const [view, setView] = useState<'chat' | 'library'>('chat');
+  /** 规范库搜索词:只过滤本地目录,不发请求 */
+  const [skillQuery, setSkillQuery] = useState('');
+  /** 正在查看详情的规范名;为空时展示列表 */
+  const [skillDetailName, setSkillDetailName] = useState<string | null>(null);
+  const [skillDetail, setSkillDetail] = useState<AssistantSkillDetail | null>(null);
+  const [skillDetailLoading, setSkillDetailLoading] = useState(false);
+  /** 正在删除的个人规范名,期间禁用删除按钮 */
+  const [deletingSkill, setDeletingSkill] = useState<string | null>(null);
+  /** 正在保存的规范草稿 proposalId,期间禁用卡片按钮 */
+  const [savingSkill, setSavingSkill] = useState<string | null>(null);
   const [triggerPosition, setTriggerPosition] = useState<TriggerPosition>(() => loadTriggerPosition());
   const [triggerDragging, setTriggerDragging] = useState(false);
   /** 是否处于「跟随最新」状态:手动上翻阅读时暂停自动滚动 */
@@ -321,27 +371,25 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
     };
   }, [applyConversation]);
 
+  /** 刷新规范目录;失败时静默保留旧数据,不影响对话 */
+  const refreshSkillLibrary = useCallback(async () => {
+    try {
+      setSkillLibrary(await labelerApi.listAssistantSkills());
+    } catch {
+      /* 规范库不可用时保持原值 */
+    }
+  }, []);
+
   /**
-   * 规范库在每次打开面板时刷新一次。
+   * 规范库在每次打开面板、切到规范库视图时刷新一次。
    *
    * 规范是运营内容,改完 SKILL.md 不需要重启 agent;拉取失败时静默隐藏,
    * 不影响正常对话(对话链路会另行报错)。
    */
   useEffect(() => {
     if (!open) return;
-    let cancelled = false;
-    labelerApi
-      .listAssistantSkills()
-      .then((skills) => {
-        if (!cancelled) setSkillLibrary(skills);
-      })
-      .catch(() => {
-        /* 规范库不可用时保持为空 */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open]);
+    void refreshSkillLibrary();
+  }, [open, refreshSkillLibrary]);
 
   /**
    * 打开面板时定位到最新消息。
@@ -439,6 +487,26 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
                 ),
               );
             },
+            onSkillProposal: (event) => {
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === assistantId
+                    ? { ...msg, skillProposals: [...(msg.skillProposals ?? []), event] }
+                    : msg,
+                ),
+              );
+              scrollToBottom();
+            },
+            onPatch: (event) => {
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === assistantId
+                    ? { ...msg, patches: [...(msg.patches ?? []), event] }
+                    : msg,
+                ),
+              );
+              scrollToBottom();
+            },
           },
         );
       } catch (error) {
@@ -517,6 +585,59 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
       }
     },
     [message, messages, scrollToBottom, sessionKey],
+  );
+
+  /**
+   * 处理一组字段建议。
+   *
+   * 先让后端写审计，拿到成功响应后才合入草稿：agent 没有写权限，
+   * 真正的写入发生在这里，并由 annotation 页的重保存链路处理校验。
+   */
+  const decidePatch = useCallback(
+    async (messageId: number, patch: AssistantPatchEvent, decision: 'apply' | 'reject') => {
+      if (!sessionKey) {
+        message.error('会话还未就绪，请关闭面板重新打开后再试。');
+        return;
+      }
+      if (decision === 'apply' && !onApplyPatches) {
+        message.error('当前页面不支持写入草稿，请手动参考这些建议。');
+        return;
+      }
+      setDecidingPatch(patch.proposalId);
+      try {
+        await labelerApi.decideAssistantPatch({
+          assignmentId: item.assignmentId,
+          sessionKey,
+          proposalId: patch.proposalId,
+          callId: patch.callId,
+          decision,
+          fieldPaths: patch.items.map((entry) => entry.fieldPath),
+        });
+        if (decision === 'apply') {
+          onApplyPatches?.(patch.items);
+          message.success(`已把 ${patch.items.length} 条建议填入草稿，请复核后保存。`);
+        }
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId
+              ? {
+                ...msg,
+                patchDecisions: {
+                  ...(msg.patchDecisions ?? {}),
+                  [patch.proposalId]: decision === 'apply' ? 'applied' : 'rejected',
+                },
+              }
+              : msg,
+          ),
+        );
+      } catch (error) {
+        message.error(getApiErrorMessage(error, '提交字段建议的决策失败，请重试。'));
+      } finally {
+        setDecidingPatch(null);
+        scrollToBottom();
+      }
+    },
+    [item.assignmentId, message, onApplyPatches, scrollToBottom, sessionKey],
   );
 
   /**
@@ -606,9 +727,45 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
     });
   }, [conversationListLoading, conversations, sessionKey]);
 
+  /** 切到对话/规范库;进入规范库时刷新一次目录 */
+  const toggleView = useCallback(() => {
+    setView((prev) => {
+      if (prev === 'library') {
+        setSkillDetailName(null);
+        return 'chat';
+      }
+      void refreshSkillLibrary();
+      return 'library';
+    });
+  }, [refreshSkillLibrary]);
+
+  /** 规范库分组:个人规范与团队规范分开,搜索词只匹配名称/说明/适用场景 */
+  const skillGroups = useMemo(() => {
+    const keyword = skillQuery.trim().toLowerCase();
+    const matches = (skill: AssistantSkillSummary) => {
+      if (!keyword) return true;
+      return [skill.name, skill.description ?? '', skill.whenToUse ?? ''].some((text) =>
+        text.toLowerCase().includes(keyword),
+      );
+    };
+    return {
+      mine: skillLibrary.filter((skill) => skill.source === 'mine' && matches(skill)),
+      team: skillLibrary.filter((skill) => skill.source !== 'mine' && matches(skill)),
+    };
+  }, [skillLibrary, skillQuery]);
+
   const headerExtra = useMemo(
     () => (
       <div className="labeler-assistant-header-extra">
+        <Tooltip title={view === 'library' ? '返回对话' : '规范库'}>
+          <Button
+            type="text"
+            size="small"
+            className={view === 'library' ? 'is-active' : undefined}
+            icon={view === 'library' ? <MessageOutlined /> : <ReadOutlined />}
+            onClick={toggleView}
+          />
+        </Tooltip>
         <Dropdown
           open={conversationListOpen}
           onOpenChange={handleConversationListOpenChange}
@@ -651,12 +808,130 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
       openConversation,
       pending,
       startNewConversation,
+      toggleView,
+      view,
     ],
   );
 
   /** 点规范库:把 /规范名 插到问题最前面,用户补充问题后发送 */
   const insertSkill = useCallback((name: string) => {
     setInput((prev) => (prev.trimStart().startsWith('/') ? prev : `/${name} ${prev}`));
+  }, []);
+
+  /** 打开规范详情;详情只用于预览,不会写进对话上下文 */
+  const openSkillDetail = useCallback(
+    async (name: string) => {
+      setSkillDetailName(name);
+      setSkillDetail(null);
+      setSkillDetailLoading(true);
+      try {
+        setSkillDetail(await labelerApi.getAssistantSkill(name));
+      } catch (error) {
+        setSkillDetailName(null);
+        message.error(getApiErrorMessage(error, '加载规范详情失败,请重试。'));
+      } finally {
+        setSkillDetailLoading(false);
+      }
+    },
+    [message],
+  );
+
+  /** 在对话中使用某条规范:切回对话并把 /规范名 插进输入框 */
+  const useSkillInChat = useCallback(
+    (name: string) => {
+      setView('chat');
+      setSkillDetailName(null);
+      setSkillDetail(null);
+      insertSkill(name);
+    },
+    [insertSkill],
+  );
+
+  /** 删除个人规范;团队规范不会渲染删除入口,后端也会再拦一次 */
+  const removeSkill = useCallback(
+    async (name: string) => {
+      if (!sessionKey) {
+        message.error('会话还未就绪，请关闭面板重新打开后再试。');
+        return;
+      }
+      setDeletingSkill(name);
+      try {
+        await labelerApi.deleteAssistantSkill(name, item.assignmentId, sessionKey);
+        message.success(`已删除规范 /${name}`);
+        setSkillDetailName(null);
+        setSkillDetail(null);
+        await refreshSkillLibrary();
+      } catch (error) {
+        message.error(getApiErrorMessage(error, '删除规范失败,请重试。'));
+      } finally {
+        setDeletingSkill(null);
+      }
+    },
+    [item.assignmentId, message, refreshSkillLibrary, sessionKey],
+  );
+
+  /**
+   * 保存规范草稿。
+   *
+   * 助手只提交草稿;真正写盘发生在这里,由后端校验会话与作业归属后发起,
+   * 写入成功后刷新规范库,让新规范立刻可用。
+   */
+  const saveSkillProposal = useCallback(
+    async (messageId: number, proposal: AssistantSkillProposalEvent) => {
+      if (!sessionKey) {
+        message.error('会话还未就绪，请关闭面板重新打开后再试。');
+        return;
+      }
+      setSavingSkill(proposal.proposalId);
+      try {
+        await labelerApi.saveAssistantSkill({
+          assignmentId: item.assignmentId,
+          sessionKey,
+          name: proposal.name,
+          description: proposal.description,
+          whenToUse: proposal.whenToUse ?? undefined,
+          content: proposal.content,
+        });
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId
+              ? {
+                ...msg,
+                skillProposalDecisions: {
+                  ...(msg.skillProposalDecisions ?? {}),
+                  [proposal.proposalId]: 'saved',
+                },
+              }
+              : msg,
+          ),
+        );
+        message.success(`已保存到我的规范库：/${proposal.name}`);
+        await refreshSkillLibrary();
+      } catch (error) {
+        message.error(getApiErrorMessage(error, '保存规范失败,请重试。'));
+      } finally {
+        setSavingSkill(null);
+        scrollToBottom();
+      }
+    },
+    [item.assignmentId, message, refreshSkillLibrary, scrollToBottom, sessionKey],
+  );
+
+  /** 忽略规范草稿:只在本地置灰,不调接口也不写审计 */
+  const dismissSkillProposal = useCallback((messageId: number, proposalId: string) => {
+    setMessages((prev) =>
+      prev.map((msg) =>
+        msg.id === messageId
+          ? {
+            ...msg,
+            skillProposalDecisions: {
+              ...(msg.skillProposalDecisions ?? {}),
+              [proposalId]: 'dismissed',
+            },
+          }
+          : msg,
+      ),
+    );
   }, []);
 
   const copyToClipboard = useCallback(
@@ -790,184 +1065,360 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
         styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column' } }}
         rootClassName="labeler-assistant-drawer"
       >
-        {/* 顶部说明:让标注员清楚助手能做什么、不能做什么 */}
-        <div className="labeler-assistant-tip">
-          <ThunderboltFilled style={{ color: 'var(--lh-primary)' }} />
-          <span>
-            助手可以解释题目、Schema 字段和判断思路,只给参考,
-            <Typography.Text strong>不会直接写入答案</Typography.Text>。
-            对话跟随账号,切换作业不会丢失。
-          </span>
-        </div>
+        {view === 'library' ? (
+          /* 规范库视图：团队规范只读，个人规范可删除；正文只预览，不占对话上下文 */
+          <div className="labeler-assistant-library">
+            <div className="labeler-assistant-library-toolbar">
+              <Input
+                allowClear
+                size="small"
+                prefix={<SearchOutlined />}
+                placeholder="搜索规范名称、用途或适用场景"
+                value={skillQuery}
+                onChange={(event) => setSkillQuery(event.target.value)}
+              />
+              <Button
+                size="small"
+                icon={<PlusOutlined />}
+                onClick={() => {
+                  setView('chat');
+                  setInput('帮我把下面的判断口径整理成我的规范：');
+                }}
+              >
+                对话创建
+              </Button>
+            </div>
 
-        {/* 消息列表:外层负责定位「回到最新」按钮,内层负责滚动 */}
-        <div className="labeler-assistant-msg-scroll">
-          <div className="labeler-assistant-messages" ref={listRef} onScroll={handleMessagesScroll}>
-            {historyLoading ? (
-              <div className="labeler-assistant-empty">
-                <p className="labeler-assistant-empty-title">
-                  <Spin size="small" style={{ marginRight: 8 }} />
-                  正在加载历史对话…
-                </p>
-              </div>
-            ) : messages.length === 0 ? (
-              <div className="labeler-assistant-empty">
-                <p className="labeler-assistant-empty-title">还没有对话,试试这些问题:</p>
-                <div className="labeler-assistant-suggestions">
-                  {SUGGESTED_PROMPTS.map((prompt) => (
+            <div className="labeler-assistant-library-scroll">
+              {skillDetailName ? (
+                skillDetailLoading ? (
+                  <div className="labeler-assistant-library-loading">
+                    <Spin size="small" /> 正在加载规范…
+                  </div>
+                ) : skillDetail ? (
+                  <div className="labeler-assistant-library-detail">
                     <button
-                      key={prompt}
                       type="button"
-                      className="labeler-assistant-suggestion"
-                      onClick={() => send(prompt)}
+                      className="labeler-assistant-library-back"
+                      onClick={() => {
+                        setSkillDetailName(null);
+                        setSkillDetail(null);
+                      }}
                     >
-                      {prompt}
+                      <ArrowLeftOutlined /> 返回规范库
                     </button>
+                    <div className="labeler-assistant-library-detail-head">
+                      <span className="labeler-assistant-library-name">/{skillDetail.name}</span>
+                      <span
+                        className={`labeler-assistant-library-badge${skillDetail.source === 'mine' ? ' is-mine' : ''}`}
+                      >
+                        {skillDetail.source === 'mine' ? '个人规范' : '团队规范'}
+                      </span>
+                    </div>
+                    {skillDetail.description ? (
+                      <p className="labeler-assistant-library-desc">{skillDetail.description}</p>
+                    ) : null}
+                    {skillDetail.whenToUse ? (
+                      <p className="labeler-assistant-library-when">适用：{skillDetail.whenToUse}</p>
+                    ) : null}
+                    <div className="labeler-assistant-library-content">
+                      <AssistantMarkdown source={skillDetail.content} />
+                    </div>
+                    <div className="labeler-assistant-library-actions">
+                      <Button
+                        type="primary"
+                        size="small"
+                        icon={<SendOutlined />}
+                        disabled={pending || historyLoading}
+                        onClick={() => useSkillInChat(skillDetail.name)}
+                      >
+                        在对话中使用
+                      </Button>
+                      {skillDetail.source === 'mine' ? (
+                        <Popconfirm
+                          title={`删除规范 /${skillDetail.name}？`}
+                          description="只会删除你自己的规范，删除后无法恢复。"
+                          okText="删除"
+                          okButtonProps={{ danger: true }}
+                          cancelText="取消"
+                          onConfirm={() => void removeSkill(skillDetail.name)}
+                        >
+                          <Button
+                            danger
+                            size="small"
+                            icon={<DeleteOutlined />}
+                            loading={deletingSkill === skillDetail.name}
+                          >
+                            删除
+                          </Button>
+                        </Popconfirm>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null
+              ) : (
+                <>
+                  {[
+                    {
+                      key: 'mine',
+                      title: '我的规范',
+                      items: skillGroups.mine,
+                      hint: '在对话里让助手「把这条记成规范」，确认草稿卡片后就会出现在这里。',
+                    },
+                    {
+                      key: 'team',
+                      title: '团队规范',
+                      items: skillGroups.team,
+                      hint: '',
+                    },
+                  ].map((group) => (
+                    <div key={group.key} className="labeler-assistant-library-group">
+                      <div className="labeler-assistant-library-group-title">
+                        {group.title}
+                        <span>{group.items.length}</span>
+                      </div>
+                      {group.items.length ? (
+                        group.items.map((skill) => (
+                          <button
+                            type="button"
+                            key={skill.name}
+                            className="labeler-assistant-library-item"
+                            onClick={() => void openSkillDetail(skill.name)}
+                          >
+                            <span className="labeler-assistant-library-item-head">
+                              <span className="labeler-assistant-library-name">/{skill.name}</span>
+                              {skill.source === 'mine' ? (
+                                <span className="labeler-assistant-library-badge is-mine">个人</span>
+                              ) : null}
+                            </span>
+                            <span className="labeler-assistant-library-desc">
+                              {skill.description?.trim() || '暂无说明'}
+                            </span>
+                          </button>
+                        ))
+                      ) : (
+                        <p className="labeler-assistant-library-empty">
+                          {group.hint || (skillQuery.trim() ? '没有匹配的规范' : '暂无团队规范')}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* 顶部说明:让标注员清楚助手能做什么、不能做什么 */}
+            <div className="labeler-assistant-tip">
+              <ThunderboltFilled style={{ color: 'var(--lh-primary)' }} />
+              <span>
+                助手可以解释题目、Schema 字段和判断思路,只给参考。
+                <Typography.Text strong>字段建议需你确认后才填入草稿</Typography.Text>,
+                不会自动提交。对话跟随账号,切换作业不会丢失。
+              </span>
+            </div>
+
+            {/* 消息列表:外层负责定位「回到最新」按钮,内层负责滚动 */}
+            <div className="labeler-assistant-msg-scroll">
+              <div className="labeler-assistant-messages" ref={listRef} onScroll={handleMessagesScroll}>
+                {historyLoading ? (
+                  <div className="labeler-assistant-empty">
+                    <p className="labeler-assistant-empty-title">
+                      <Spin size="small" style={{ marginRight: 8 }} />
+                      正在加载历史对话…
+                    </p>
+                  </div>
+                ) : messages.length === 0 ? (
+                  <div className="labeler-assistant-empty">
+                    <p className="labeler-assistant-empty-title">还没有对话,试试这些问题:</p>
+                    <div className="labeler-assistant-suggestions">
+                      {SUGGESTED_PROMPTS.map((prompt) => (
+                        <button
+                          key={prompt}
+                          type="button"
+                          className="labeler-assistant-suggestion"
+                          onClick={() => send(prompt)}
+                        >
+                          {prompt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  messages.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className={`labeler-assistant-msg is-${msg.role}`}
+                    >
+                      <div className="labeler-assistant-msg-meta">
+                        <span>{msg.role === 'user' ? '我' : 'AI 助手'}</span>
+                        <span>{formatHHmm(msg.createdAt)}</span>
+                      </div>
+                      {msg.role === 'assistant' && msg.skills?.length ? (
+                        <div className="labeler-assistant-skill-chips">
+                          {msg.skills.map((skill, index) => (
+                            <span
+                              className="labeler-assistant-skill-chip"
+                              key={`${skill.name}-${index}`}
+                            >
+                              规范 · {skill.name}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                      {msg.role === 'assistant' && msg.tools?.length ? (
+                        <AssistantToolList tools={msg.tools} />
+                      ) : null}
+                      <div
+                        className={[
+                          'labeler-assistant-msg-bubble',
+                          msg.role === 'assistant' && msg.streaming && !msg.content ? 'is-thinking' : '',
+                          msg.failed ? 'is-error' : '',
+                        ].filter(Boolean).join(' ')}
+                      >
+                        {msg.role === 'assistant' && msg.streaming && !msg.content ? (
+                          <span className="labeler-assistant-dots">
+                            <i />
+                            <i />
+                            <i />
+                          </span>
+                        ) : msg.role === 'assistant' ? (
+                          <AssistantMarkdown source={msg.content} />
+                        ) : (
+                          msg.content
+                        )}
+                      </div>
+                      {msg.role === 'assistant' && msg.patches?.length ? (
+                        <div className="labeler-assistant-patches">
+                          {msg.patches.map((patch) => (
+                            <AssistantPatchCard
+                              key={patch.proposalId}
+                              patch={patch}
+                              decision={msg.patchDecisions?.[patch.proposalId]}
+                              deciding={decidingPatch === patch.proposalId}
+                              disabled={pending}
+                              onApply={() => void decidePatch(msg.id, patch, 'apply')}
+                              onReject={() => void decidePatch(msg.id, patch, 'reject')}
+                            />
+                          ))}
+                        </div>
+                      ) : null}
+                      {msg.role === 'assistant' && msg.skillProposals?.length ? (
+                        <div className="labeler-assistant-patches">
+                          {msg.skillProposals.map((proposal) => (
+                            <AssistantSkillProposalCard
+                              key={proposal.proposalId}
+                              proposal={proposal}
+                              decision={msg.skillProposalDecisions?.[proposal.proposalId]}
+                              saving={savingSkill === proposal.proposalId}
+                              disabled={pending}
+                              onSave={() => void saveSkillProposal(msg.id, proposal)}
+                              onDismiss={() => dismissSkillProposal(msg.id, proposal.proposalId)}
+                            />
+                          ))}
+                        </div>
+                      ) : null}
+                      {msg.role === 'assistant' && msg.question ? (
+                        <AssistantQuestionCard
+                          question={msg.question}
+                          submitting={submittingQuestion}
+                          onSubmit={(answers, skipped) =>
+                            void answerQuestion(msg.id, answers, skipped)}
+                        />
+                      ) : null}
+                      {msg.role === 'assistant' && msg.answeredSummary ? (
+                        <div className="labeler-assistant-answered">
+                          已回答：{msg.answeredSummary}
+                        </div>
+                      ) : null}
+                      {msg.role === 'assistant' && (
+                        <div className="labeler-assistant-msg-actions">
+                          <Button
+                            type="link"
+                            size="small"
+                            icon={<CopyOutlined />}
+                            onClick={() => copyToClipboard(msg.content)}
+                          >
+                            复制为参考
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+              {!followLatest && !historyLoading ? (
+                <button
+                  type="button"
+                  className="labeler-assistant-scroll-latest"
+                  onClick={() => scrollToBottom(true)}
+                >
+                  <DownOutlined /> 最新消息
+                </button>
+              ) : null}
+            </div>
+
+            {/* 规范库:常驻输入区上方,点一下把 /规范名 插进输入框 */}
+            {skillLibrary.length > 0 ? (
+              <div className="labeler-assistant-skill-library">
+                <span className="labeler-assistant-skill-library-label">规范库</span>
+                <div className="labeler-assistant-skill-library-list">
+                  {skillLibrary.map((skill) => (
+                    <Tooltip
+                      key={skill.name}
+                      title={[skill.description, skill.whenToUse ? `适用：${skill.whenToUse}` : '']
+                        .filter(Boolean)
+                        .join('｜')}
+                    >
+                      <button
+                        type="button"
+                        className="labeler-assistant-skill-library-item"
+                        onClick={() => insertSkill(skill.name)}
+                        disabled={pending || historyLoading}
+                      >
+                        /{skill.name}
+                      </button>
+                    </Tooltip>
                   ))}
                 </div>
               </div>
-            ) : (
-              messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`labeler-assistant-msg is-${msg.role}`}
-                >
-                  <div className="labeler-assistant-msg-meta">
-                    <span>{msg.role === 'user' ? '我' : 'AI 助手'}</span>
-                    <span>{formatHHmm(msg.createdAt)}</span>
-                  </div>
-                  {msg.role === 'assistant' && msg.skills?.length ? (
-                    <div className="labeler-assistant-skill-chips">
-                      {msg.skills.map((skill, index) => (
-                        <span
-                          className="labeler-assistant-skill-chip"
-                          key={`${skill.name}-${index}`}
-                        >
-                          规范 · {skill.name}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                  {msg.role === 'assistant' && msg.tools?.length ? (
-                    <AssistantToolList tools={msg.tools} />
-                  ) : null}
-                  <div
-                    className={[
-                      'labeler-assistant-msg-bubble',
-                      msg.role === 'assistant' && msg.streaming && !msg.content ? 'is-thinking' : '',
-                      msg.failed ? 'is-error' : '',
-                    ].filter(Boolean).join(' ')}
-                  >
-                    {msg.role === 'assistant' && msg.streaming && !msg.content ? (
-                      <span className="labeler-assistant-dots">
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                    ) : msg.role === 'assistant' ? (
-                      <AssistantMarkdown source={msg.content} />
-                    ) : (
-                      msg.content
-                    )}
-                  </div>
-                  {msg.role === 'assistant' && msg.question ? (
-                    <AssistantQuestionCard
-                      question={msg.question}
-                      submitting={submittingQuestion}
-                      onSubmit={(answers, skipped) =>
-                        void answerQuestion(msg.id, answers, skipped)}
-                    />
-                  ) : null}
-                  {msg.role === 'assistant' && msg.answeredSummary ? (
-                    <div className="labeler-assistant-answered">
-                      已回答：{msg.answeredSummary}
-                    </div>
-                  ) : null}
-                  {msg.role === 'assistant' && (
-                    <div className="labeler-assistant-msg-actions">
-                      <Button
-                        type="link"
-                        size="small"
-                        icon={<CopyOutlined />}
-                        onClick={() => copyToClipboard(msg.content)}
-                      >
-                        复制为参考
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
-          {!followLatest && !historyLoading ? (
-            <button
-              type="button"
-              className="labeler-assistant-scroll-latest"
-              onClick={() => scrollToBottom(true)}
-            >
-              <DownOutlined /> 最新消息
-            </button>
-          ) : null}
-        </div>
+            ) : null}
 
-        {/* 规范库:常驻输入区上方,点一下把 /规范名 插进输入框 */}
-        {skillLibrary.length > 0 ? (
-          <div className="labeler-assistant-skill-library">
-            <span className="labeler-assistant-skill-library-label">规范库</span>
-            <div className="labeler-assistant-skill-library-list">
-              {skillLibrary.map((skill) => (
-                <Tooltip
-                  key={skill.name}
-                  title={[skill.description, skill.whenToUse ? `适用：${skill.whenToUse}` : '']
-                    .filter(Boolean)
-                    .join('｜')}
+            {/* 底部输入区:输入框与发送按钮同行,类似现代 Chat 应用 */}
+            <div className="labeler-assistant-input">
+              <div className="labeler-assistant-input-row">
+                <Input.TextArea
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onPressEnter={(e) => {
+                    if (!e.shiftKey) {
+                      e.preventDefault();
+                      send();
+                    }
+                  }}
+                  placeholder="输入你的问题…"
+                  autoSize={{ minRows: 1, maxRows: 4 }}
+                  disabled={pending || historyLoading}
+                  maxLength={500}
+                  className="labeler-assistant-textarea"
+                />
+                <button
+                  type="button"
+                  className="labeler-assistant-send-btn"
+                  disabled={!input.trim() || pending || historyLoading}
+                  onClick={() => send()}
+                  aria-label="发送"
                 >
-                  <button
-                    type="button"
-                    className="labeler-assistant-skill-library-item"
-                    onClick={() => insertSkill(skill.name)}
-                    disabled={pending || historyLoading}
-                  >
-                    /{skill.name}
-                  </button>
-                </Tooltip>
-              ))}
+                  <SendOutlined />
+                </button>
+              </div>
+              <span className="labeler-assistant-input-hint">
+                Enter 发送 · Shift+Enter 换行 · {input.length}/500
+              </span>
             </div>
-          </div>
-        ) : null}
-
-        {/* 底部输入区:输入框与发送按钮同行,类似现代 Chat 应用 */}
-        <div className="labeler-assistant-input">
-          <div className="labeler-assistant-input-row">
-            <Input.TextArea
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onPressEnter={(e) => {
-                if (!e.shiftKey) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-              placeholder="输入你的问题…"
-              autoSize={{ minRows: 1, maxRows: 4 }}
-              disabled={pending || historyLoading}
-              maxLength={500}
-              className="labeler-assistant-textarea"
-            />
-            <button
-              type="button"
-              className="labeler-assistant-send-btn"
-              disabled={!input.trim() || pending || historyLoading}
-              onClick={() => send()}
-              aria-label="发送"
-            >
-              <SendOutlined />
-            </button>
-          </div>
-          <span className="labeler-assistant-input-hint">
-            Enter 发送 · Shift+Enter 换行 · {input.length}/500
-          </span>
-        </div>
+          </>
+        )}
       </Drawer>
     </>
   );
@@ -1112,6 +1563,11 @@ const TOOL_LABELS: Record<string, string> = {
   validate_draft_answer: '校验草稿答案',
   ask_user_question: '向你确认信息',
   load_skill: '加载标注规范',
+  propose_patches: '提交字段建议',
+  propose_skill: '提交规范草稿',
+  delegate_review: '分身复核（规范/字段/证据）',
+  search_history: '检索历史对话',
+  read_history_event: '读取历史事件',
 };
 
 function toolLabel(name: string): string {
@@ -1284,6 +1740,168 @@ function AssistantQuestionCard({
       </div>
     </div>
   );
+}
+
+/**
+ * 字段建议卡片。
+ *
+ * 应用前先调后端写审计，成功后才合入草稿；决策后卡片保留但置为已完成，
+ * 让标注员能回看这轮建议到底是什么。
+ */
+function AssistantPatchCard({
+  patch,
+  decision,
+  deciding,
+  disabled,
+  onApply,
+  onReject,
+}: {
+  patch: AssistantPatchEvent;
+  decision?: 'applied' | 'rejected';
+  deciding: boolean;
+  disabled: boolean;
+  onApply: () => void;
+  onReject: () => void;
+}) {
+  const settled = Boolean(decision);
+
+  return (
+    <div className={`labeler-assistant-patch${settled ? ' is-settled' : ''}`}>
+      <div className="labeler-assistant-patch-head">
+        <span className="labeler-assistant-patch-title">
+          在你确认前不会写入草稿
+        </span>
+        {decision === 'applied' ? (
+          <span className="labeler-assistant-patch-status is-applied">已应用</span>
+        ) : decision === 'rejected' ? (
+          <span className="labeler-assistant-patch-status">已忽略</span>
+        ) : null}
+      </div>
+      {patch.summary ? (
+        <p className="labeler-assistant-patch-summary">{patch.summary}</p>
+      ) : null}
+      <ul className="labeler-assistant-patch-items">
+        {patch.items.map((item) => (
+          <li key={item.fieldPath} className="labeler-assistant-patch-item">
+            <div className="labeler-assistant-patch-item-head">
+              <span className="labeler-assistant-patch-field">
+                {item.label?.trim() || item.fieldPath}
+              </span>
+              {typeof item.confidence === 'number' ? (
+                <span className="labeler-assistant-patch-confidence">
+                  把握 {Math.round(item.confidence * 100)}%
+                </span>
+              ) : null}
+            </div>
+            <div className="labeler-assistant-patch-value">{formatPatchValue(item.value)}</div>
+            <div className="labeler-assistant-patch-reason">{item.reason}</div>
+          </li>
+        ))}
+      </ul>
+      {settled ? null : (
+        <div className="labeler-assistant-patch-actions">
+          <Button
+            type="primary"
+            size="small"
+            icon={<CheckOutlined />}
+            loading={deciding}
+            disabled={disabled}
+            onClick={onApply}
+          >
+            应用到草稿
+          </Button>
+          <Button type="text" size="small" disabled={deciding || disabled} onClick={onReject}>
+            忽略
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 规范草稿卡片。
+ *
+ * 助手只提交草稿，保存前不会写盘：确认后先由后端校验会话与作业归属，
+ * 再调用 agent 写入个人目录并写审计；决策后卡片保留，方便回看。
+ */
+function AssistantSkillProposalCard({
+  proposal,
+  decision,
+  saving,
+  disabled,
+  onSave,
+  onDismiss,
+}: {
+  proposal: AssistantSkillProposalEvent;
+  decision?: 'saved' | 'dismissed';
+  saving: boolean;
+  disabled: boolean;
+  onSave: () => void;
+  onDismiss: () => void;
+}) {
+  const settled = Boolean(decision);
+
+  return (
+    <div className={`labeler-assistant-skill-proposal${settled ? ' is-settled' : ''}`}>
+      <div className="labeler-assistant-skill-proposal-head">
+        <span className="labeler-assistant-skill-proposal-title">
+          规范草稿 · 保存前不会写入规范库
+        </span>
+        {decision === 'saved' ? (
+          <span className="labeler-assistant-patch-status is-applied">已保存</span>
+        ) : decision === 'dismissed' ? (
+          <span className="labeler-assistant-patch-status">已忽略</span>
+        ) : proposal.existing ? (
+          <span className="labeler-assistant-patch-status">同名将覆盖</span>
+        ) : null}
+      </div>
+      <div className="labeler-assistant-skill-proposal-name">/{proposal.name}</div>
+      {proposal.description ? (
+        <p className="labeler-assistant-skill-proposal-desc">{proposal.description}</p>
+      ) : null}
+      {proposal.whenToUse ? (
+        <p className="labeler-assistant-skill-proposal-desc">适用：{proposal.whenToUse}</p>
+      ) : null}
+      <div className="labeler-assistant-skill-proposal-content">{proposal.content}</div>
+      {settled ? null : (
+        <div className="labeler-assistant-patch-actions">
+          <Button
+            type="primary"
+            size="small"
+            icon={<CheckOutlined />}
+            loading={saving}
+            disabled={disabled}
+            onClick={onSave}
+          >
+            保存到我的规范库
+          </Button>
+          <Button type="text" size="small" disabled={saving || disabled} onClick={onDismiss}>
+            忽略
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 把建议值转成一行可读文本；数组与对象不展开，避免卡片过长 */
+function formatPatchValue(value: unknown): string {
+  if (value === null || value === undefined) return '空值';
+  if (Array.isArray(value)) {
+    const text = value.map((item) => String(item)).join('、');
+    return text.length <= 200 ? text : `${text.slice(0, 200)}…`;
+  }
+  if (typeof value === 'string') {
+    return value.length <= 200 ? value : `${value.slice(0, 200)}…`;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  try {
+    const text = JSON.stringify(value);
+    return text && text.length <= 200 ? text : `${text?.slice(0, 200) ?? ''}…`;
+  } catch {
+    return '[复杂取值]';
+  }
 }
 
 /** 时间戳格式化为 HH:mm,与系统其它对话气泡风格一致 */
