@@ -36,8 +36,8 @@
 - 基础技术文档：`submission/相关文档/基础技术文档.docx`。
 - 关键技术点：`submission/相关文档/关键技术点.md`。
 - 系统架构图：`submission/相关文档/系统架构图.png`。
-- Agent 优化路线：`docs/agent-extension/路线图.md`。
-- Agent 扩展设计：`docs/agent-extension/archive/2026-11/旧路线与废弃方案/Agent扩展方案.md`。
+- Agent 优化路线：`docs/ai-review/路线图.md`。
+- Agent 扩展设计：`docs/ai-review/archive/2026-11/旧路线与废弃方案/Agent扩展方案.md`。
 - 课题要求原文未随仓库提供，需求范围以 `项目实施计划书.docx` 为准。
 
 ### AI Coding 过程记录

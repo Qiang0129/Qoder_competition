@@ -493,4 +493,4 @@ cd frontend && npm run build
 - 前端无需改动即可展示 Qoder 产生的预审结果。
 - 新增的配置项仅存在于 Agent 运行环境，不属于后端 API。
 
-第二阶段如果增加 Qoder 配置管理接口，先在 `docs/agent-extension/开发记录.md` 记录接口变更；提交发布时再同步 `submission/API文档/接口文档.md`。
+第二阶段如果增加 Qoder 配置管理接口，先在 `docs/ai-review/开发记录.md` 记录接口变更；提交发布时再同步 `submission/API文档/接口文档.md`。
