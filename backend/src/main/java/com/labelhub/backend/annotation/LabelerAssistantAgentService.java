@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.backend.annotation.AnnotationRepository.AssignmentItemRecord;
+import com.labelhub.backend.auth.ApiException;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -19,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Locale;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
@@ -40,6 +42,7 @@ public class LabelerAssistantAgentService {
       System.getLogger(LabelerAssistantAgentService.class.getName());
 
   private static final String CHAT_PATH = "/api/labeler-assistant/chat";
+  private static final String ANSWER_PATH = "/api/labeler-assistant/answer";
   private static final String INTERNAL_TOKEN_HEADER = "X-LabelHub-Agent-Token";
   private static final int MAX_ERROR_BODY_LENGTH = 4096;
 
@@ -110,6 +113,65 @@ public class LabelerAssistantAgentService {
     }
 
     relay(outputStream, context, response.body());
+  }
+
+  /**
+   * 把标注员的回答转给 agent_zfr，唤醒正在等待的问卷工具。
+   *
+   * 这是一次普通 JSON 请求：提问本身已经在 SSE 流里推送过，
+   * 回答走独立通道才能让同一轮对话继续往下走。
+   */
+  public void forwardAnswer(AssistantAnswerRequest request) {
+    if (request == null || request.requestId() == null || request.requestId().isBlank()) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST, "INVALID_ANSWER", "assistant answer requestId is required");
+    }
+
+    if (properties.getBaseUrl() == null || properties.getBaseUrl().isBlank()) {
+      throw new ApiException(
+          HttpStatus.SERVICE_UNAVAILABLE, "ASSISTANT_UNAVAILABLE", "agent base url is not configured");
+    }
+
+    HttpRequest.Builder builder = HttpRequest.newBuilder()
+        .uri(URI.create(trimTrailingSlash(properties.getBaseUrl()) + ANSWER_PATH))
+        .timeout(Duration.ofMillis(Math.max(1000, properties.getConnectTimeoutMs())))
+        .header(HttpHeaders.CONTENT_TYPE, "application/json");
+
+    if (properties.getInternalToken() != null && !properties.getInternalToken().isBlank()) {
+      builder.header(INTERNAL_TOKEN_HEADER, properties.getInternalToken());
+    }
+
+    HttpResponse<String> response;
+
+    try {
+      response = httpClient.send(
+          builder.POST(HttpRequest.BodyPublishers.ofString(
+              objectMapper.writeValueAsString(request), StandardCharsets.UTF_8))
+              .build(),
+          HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new ApiException(
+          HttpStatus.SERVICE_UNAVAILABLE, "ASSISTANT_UNAVAILABLE", "agent call interrupted");
+    } catch (IOException failure) {
+      throw new ApiException(
+          HttpStatus.SERVICE_UNAVAILABLE,
+          "ASSISTANT_UNAVAILABLE",
+          "agent call failed: " + failure.getMessage());
+    }
+
+    if (response.statusCode() == 410) {
+      // 提问已经超时或被上一轮结束掉，前端应提示重新提问而不是重试。
+      throw new ApiException(
+          HttpStatus.CONFLICT, "ANSWER_EXPIRED", "this question is no longer waiting for an answer");
+    }
+
+    if (response.statusCode() < 200 || response.statusCode() >= 300) {
+      throw new ApiException(
+          HttpStatus.BAD_GATEWAY,
+          "ASSISTANT_ANSWER_FAILED",
+          "agent returned " + response.statusCode());
+    }
   }
 
   /** 逐行转发 agent 的 SSE 事件，同时收集答案用于审计。 */

@@ -327,9 +327,67 @@ export interface AssistantHistoryMessage {
 
 /** 服务端返回的一条历史消息；createdAt 为 ISO-8601 本地时间 */
 export interface AssistantConversationMessage {
-  role: 'user' | 'assistant';
+  /** tool 行是工具调用的参数或结果摘要，由前端按 callId 合并成卡片 */
+  role: 'user' | 'assistant' | 'tool';
   content: string;
   createdAt?: string | null;
+  /** 工具调用 ID；只有 role 为 tool 时有值 */
+  callId?: string | null;
+  /** 工具名称；只有 role 为 tool 时有值 */
+  toolName?: string | null;
+  /** 工具是否执行失败 */
+  isError?: boolean | null;
+}
+
+/** 一次工具调用的前端视图：同一 callId 的 running / 终态事件合并成一张卡片 */
+export interface AssistantToolActivity {
+  callId: string;
+  name: string;
+  status: 'running' | 'success' | 'error';
+  /** 参数 JSON 预览，超长由后端截断 */
+  arguments?: string;
+  /** 结果预览，超长由后端截断 */
+  resultPreview?: string;
+  errorCode?: string;
+  elapsedMs?: number;
+}
+
+/** 主动提问中的一个候选项 */
+export interface AssistantQuestionOption {
+  label: string;
+  description?: string;
+}
+
+/** 主动提问中的一个问题 */
+export interface AssistantQuestionItem {
+  id: string;
+  header?: string;
+  question: string;
+  multiSelect: boolean;
+  options: AssistantQuestionOption[];
+  allowFreeText: boolean;
+}
+
+/** AI 主动提问事件：requestId 用于回传答案，callId 用于关联工具卡片 */
+export interface AssistantQuestionEvent {
+  callId: string;
+  requestId: string;
+  questions: AssistantQuestionItem[];
+}
+
+/** 单个问题的回答 */
+export interface AssistantAnswerItem {
+  questionId: string;
+  selected: string[];
+  freeText?: string;
+}
+
+/** 回传主动提问答案的请求体 */
+export interface AssistantAnswerRequest {
+  sessionKey: string;
+  requestId: string;
+  answers: AssistantAnswerItem[];
+  skipped?: boolean;
 }
 
 /** 标注助手会话：按标注员隔离、跨作业共享 */
@@ -359,6 +417,23 @@ export interface AssistantAskRequest {
   history?: AssistantHistoryMessage[];
   /** 目标会话键；省略时后端使用该标注员的当前会话 */
   sessionKey?: string;
+}
+
+/** 一次工具调用的实时状态事件 */
+export interface AssistantToolEvent {
+  callId: string;
+  name: string;
+  status: AssistantToolActivity['status'];
+  arguments?: string;
+  resultPreview?: string;
+  errorCode?: string;
+  elapsedMs?: number;
+}
+
+/** 本轮显式加载的标注规范 */
+export interface AssistantSkillEvent {
+  name: string;
+  description?: string;
 }
 
 /** 任务市场分页查询参数 */

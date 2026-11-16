@@ -1,9 +1,11 @@
 package com.labelhub.backend.annotation;
 
 import java.util.List;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -19,10 +21,13 @@ import org.springframework.web.bind.annotation.RestController;
 public class LabelerAssistantConversationController {
 
   private final LabelerAssistantConversationService conversationService;
+  private final LabelerAssistantAgentService agentService;
 
   public LabelerAssistantConversationController(
-      LabelerAssistantConversationService conversationService) {
+      LabelerAssistantConversationService conversationService,
+      LabelerAssistantAgentService agentService) {
     this.conversationService = conversationService;
+    this.agentService = agentService;
   }
 
   /**
@@ -49,5 +54,21 @@ public class LabelerAssistantConversationController {
   public List<AssistantConversationSummary> listConversations(
       Authentication authentication) {
     return conversationService.list(authentication);
+  }
+
+  /**
+   * 回答 AI 的主动提问。
+   *
+   * 提问在 SSE 流里推送，回答必须走独立请求：本轮回答还在生成中，
+   * 不能在同一个连接上再发一次请求。这里先校验会话归属，再转发给 agent。
+   */
+  @PostMapping("/answer")
+  public ResponseEntity<Void> answer(
+      Authentication authentication,
+      @RequestBody AssistantAnswerRequest request) {
+    conversationService.requireOwnedSession(
+        authentication, request == null ? null : request.sessionKey());
+    agentService.forwardAnswer(request);
+    return ResponseEntity.noContent().build();
   }
 }

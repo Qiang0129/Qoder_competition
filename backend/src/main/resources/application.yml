@@ -14,6 +14,11 @@ spring:
     multipart:
       max-file-size: 20MB
       max-request-size: 22MB
+  mvc:
+    async:
+      # 标注助手用 StreamingResponseBody 转发 agent 的 SSE，容器默认 30s 会掐断多步工具调用，
+      # 表现为「工具都跑完了但没有回答文字」。略大于前端 300s 超时，让前端先给出超时提示。
+      request-timeout: ${LABELHUB_MVC_ASYNC_TIMEOUT_MS:330000}
   data:
     redis:
       host: ${LABELHUB_REDIS_HOST:127.0.0.1}

@@ -55,6 +55,31 @@ public class AssistantController {
         .body(service.stream(request));
   }
 
+  /**
+   * 标注员对主动提问的回答。
+   *
+   * 答案不是一提问就立刻到达，因此不能走 /chat 的 SSE 连接，
+   * 而是单独 POST 回来唤醒正在阻塞的工具。
+   */
+  @PostMapping(path = "/answer")
+  public ResponseEntity<Void> answer(
+      @RequestHeader(name = INTERNAL_TOKEN_HEADER, required = false) String token,
+      @RequestBody(required = false) AssistantAnswerRequest request
+  ) {
+    if (!tokenMatches(token)) {
+      return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+    }
+
+    if (request == null || request.requestId() == null || request.requestId().isBlank()) {
+      return ResponseEntity.badRequest().build();
+    }
+
+    // 410 表示提问已超时、已结束或不属于该会话，前端据此提示重新提问。
+    return service.answer(request)
+        ? ResponseEntity.noContent().build()
+        : ResponseEntity.status(HttpStatus.GONE).build();
+  }
+
   private boolean tokenMatches(String token) {
     String expected = properties.getZfr().getInternalToken();
 

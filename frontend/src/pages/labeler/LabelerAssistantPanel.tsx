@@ -4,10 +4,13 @@ import { createPortal } from 'react-dom';
 import {
   CloseOutlined,
   CopyOutlined,
+  DownOutlined,
   HistoryOutlined,
   PlusOutlined,
   SendOutlined,
   ThunderboltFilled,
+  ToolOutlined,
+  UpOutlined,
 } from '@ant-design/icons';
 import { App as AntdApp, Button, Drawer, Dropdown, Input, Spin, Tooltip, Typography } from 'antd';
 import ReactMarkdown from 'react-markdown';
@@ -19,8 +22,13 @@ import { labelerApi } from '../../api/labeler';
 import { AiAssistantIcon } from '../../components/icons';
 import type {
   AssignmentItem,
+  AssistantAnswerItem,
   AssistantConversation,
   AssistantConversationSummary,
+  AssistantQuestionEvent,
+  AssistantQuestionItem,
+  AssistantSkillEvent,
+  AssistantToolActivity,
 } from '../../types/labeler';
 
 /**
@@ -51,6 +59,14 @@ interface AssistantMessage {
   streaming?: boolean;
   /** 流式请求失败时标记,用于样式提示 */
   failed?: boolean;
+  /** 本轮调用过的工具;同一 callId 的 running / 终态事件合并成一项 */
+  tools?: AssistantToolActivity[];
+  /** 等待标注员回答的提问;回答后清空 */
+  question?: AssistantQuestionEvent | null;
+  /** 已提交回答的摘要,用于回答后保留一行痕迹 */
+  answeredSummary?: string;
+  /** 本轮显式加载的标注规范 */
+  skills?: AssistantSkillEvent[];
 }
 
 /** 几条引导问题,标注员卡壳时点击直接发送,降低开口成本 */
@@ -59,7 +75,7 @@ const SUGGESTED_PROMPTS = [
   '当前 Schema 字段分别表示什么意思?',
   '我应该从哪些维度判断这条标注的好坏?',
 ];
-const ASSISTANT_STREAM_TIMEOUT_MS = 120_000;
+const ASSISTANT_STREAM_TIMEOUT_MS = 300_000;
 const ASSISTANT_TRIGGER_SIZE = 48;
 const ASSISTANT_TRIGGER_EDGE_MARGIN = 0;
 const ASSISTANT_TRIGGER_DEFAULT_RIGHT_GAP = 32;
@@ -193,6 +209,8 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
   const [conversations, setConversations] = useState<AssistantConversationSummary[]>([]);
   const [conversationListLoading, setConversationListLoading] = useState(false);
   const [conversationListOpen, setConversationListOpen] = useState(false);
+  /** 正在提交主动提问的答案,期间禁用卡片按钮避免重复提交 */
+  const [submittingQuestion, setSubmittingQuestion] = useState(false);
   const [triggerPosition, setTriggerPosition] = useState<TriggerPosition>(() => loadTriggerPosition());
   const [triggerDragging, setTriggerDragging] = useState(false);
   const idSeed = useRef(1);
@@ -231,14 +249,7 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
     (conversation: AssistantConversation) => {
       setSessionKey(conversation.sessionKey);
       writeSelectedSessionKey(conversation.sessionKey);
-      setMessages(
-        conversation.messages.map((msg) => ({
-          id: idSeed.current++,
-          role: msg.role,
-          content: msg.content,
-          createdAt: msg.createdAt ?? new Date().toISOString(),
-        })),
-      );
+      setMessages(buildMessagesFromConversation(conversation, idSeed));
       scrollToBottom();
     },
     [scrollToBottom],
@@ -326,6 +337,40 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
                 ),
               );
             },
+            onTool: (event) => {
+              setMessages((prev) =>
+                prev.map((msg) => {
+                  if (msg.id !== assistantId) return msg;
+                  const next: AssistantMessage = {
+                    ...msg,
+                    tools: upsertToolActivity(msg.tools, event),
+                  };
+                  // 工具结束时同步关闭它的问答卡片（超时/中断也走这条路径）。
+                  if (event.status !== 'running' && msg.question?.callId === event.callId) {
+                    next.question = null;
+                  }
+                  return next;
+                }),
+              );
+              scrollToBottom();
+            },
+            onQuestion: (event) => {
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === assistantId ? { ...msg, question: event } : msg,
+                ),
+              );
+              scrollToBottom();
+            },
+            onSkill: (event) => {
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === assistantId
+                    ? { ...msg, skills: [...(msg.skills ?? []), event] }
+                    : msg,
+                ),
+              );
+            },
           },
         );
       } catch (error) {
@@ -356,6 +401,54 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
       }
     },
     [historyLoading, input, item.assignmentId, message, messages, pending, scrollToBottom, sessionKey],
+  );
+
+  /**
+   * 提交主动提问的答案。
+   *
+   * 本轮回答仍在同一个 SSE 流上生成，因此答案必须走独立接口；
+   * 提交成功后把卡片收起，并在气泡里留一行已答摘要，方便回看。
+   */
+  const answerQuestion = useCallback(
+    async (messageId: number, answers: AssistantAnswerItem[], skipped: boolean) => {
+      const target = messages.find((msg) => msg.id === messageId);
+      const question = target?.question;
+
+      if (!question) return;
+
+      if (!sessionKey) {
+        message.error('会话还未就绪，请关闭面板重新打开后再试。');
+        return;
+      }
+
+      setSubmittingQuestion(true);
+
+      try {
+        await labelerApi.answerAssistantQuestion({
+          sessionKey,
+          requestId: question.requestId,
+          answers,
+          skipped,
+        });
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId
+              ? {
+                ...msg,
+                question: null,
+                answeredSummary: skipped ? '已跳过这次提问' : summarizeAnswers(question, answers),
+              }
+              : msg,
+          ),
+        );
+      } catch (error) {
+        message.error(getApiErrorMessage(error, '提交回答失败，请重试。'));
+      } finally {
+        setSubmittingQuestion(false);
+        scrollToBottom();
+      }
+    },
+    [message, messages, scrollToBottom, sessionKey],
   );
 
   /**
@@ -665,6 +758,21 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
                   <span>{msg.role === 'user' ? '我' : 'AI 助手'}</span>
                   <span>{formatHHmm(msg.createdAt)}</span>
                 </div>
+                {msg.role === 'assistant' && msg.skills?.length ? (
+                  <div className="labeler-assistant-skill-chips">
+                    {msg.skills.map((skill, index) => (
+                      <span
+                        className="labeler-assistant-skill-chip"
+                        key={`${skill.name}-${index}`}
+                      >
+                        规范 · {skill.name}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                {msg.role === 'assistant' && msg.tools?.length ? (
+                  <AssistantToolList tools={msg.tools} />
+                ) : null}
                 <div
                   className={[
                     'labeler-assistant-msg-bubble',
@@ -684,6 +792,19 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
                     msg.content
                   )}
                 </div>
+                {msg.role === 'assistant' && msg.question ? (
+                  <AssistantQuestionCard
+                    question={msg.question}
+                    submitting={submittingQuestion}
+                    onSubmit={(answers, skipped) =>
+                      void answerQuestion(msg.id, answers, skipped)}
+                  />
+                ) : null}
+                {msg.role === 'assistant' && msg.answeredSummary ? (
+                  <div className="labeler-assistant-answered">
+                    已回答：{msg.answeredSummary}
+                  </div>
+                ) : null}
                 {msg.role === 'assistant' && (
                   <div className="labeler-assistant-msg-actions">
                     <Button
@@ -735,6 +856,319 @@ export default function LabelerAssistantPanel({ item }: { item: AssignmentItem }
         </div>
       </Drawer>
     </>
+  );
+}
+
+/**
+ * 把服务端历史投影成本地消息列表。
+ *
+ * 事件顺序是 user/message → tool/call → tool/result → assistant/message，
+ * 因此工具行先暂存，等这一轮的助手消息出现后再挂上去，与实时 SSE 使用同一套卡片；
+ * 若这一轮没有助手消息（中断或失败），补一条提示气泡承载工具卡片，避免信息丢失。
+ */
+function buildMessagesFromConversation(
+  conversation: AssistantConversation,
+  idSeed: { current: number },
+): AssistantMessage[] {
+  const result: AssistantMessage[] = [];
+  let pendingTools: AssistantToolActivity[] = [];
+  let pendingAt: string | null = null;
+
+  const placeholder = (): AssistantMessage => ({
+    id: idSeed.current++,
+    role: 'assistant',
+    content: '本轮未生成回复（可能被中断或失败）。',
+    createdAt: pendingAt ?? new Date().toISOString(),
+    failed: true,
+  });
+
+  const flushTools = (target: AssistantMessage): AssistantMessage => {
+    if (pendingTools.length === 0) return target;
+    target.tools = pendingTools;
+    target.createdAt = pendingAt ?? target.createdAt;
+    pendingTools = [];
+    pendingAt = null;
+    return target;
+  };
+
+  for (const message of conversation.messages) {
+    if (message.role === 'tool') {
+      const callId =
+        message.callId ?? `history-tool-${result.length}-${pendingTools.length}`;
+      const known = pendingTools.some((tool) => tool.callId === callId);
+      pendingTools = known
+        ? upsertToolActivity(pendingTools, {
+          callId,
+          status: message.isError ? 'error' : 'success',
+          resultPreview: message.content,
+        })
+        : upsertToolActivity(pendingTools, {
+          callId,
+          name: message.toolName ?? undefined,
+          status: 'running',
+          arguments: message.content,
+        });
+      pendingAt = pendingAt ?? message.createdAt ?? null;
+      continue;
+    }
+
+    if (message.role === 'assistant') {
+      result.push(flushTools({
+        id: idSeed.current++,
+        role: 'assistant',
+        content: message.content,
+        createdAt: message.createdAt ?? new Date().toISOString(),
+      }));
+      continue;
+    }
+
+    // 还没等到助手回复就来了下一条用户消息：先把暂存的工具卡片落地。
+    if (pendingTools.length > 0) result.push(flushTools(placeholder()));
+
+    result.push({
+      id: idSeed.current++,
+      role: 'user',
+      content: message.content,
+      createdAt: message.createdAt ?? new Date().toISOString(),
+    });
+  }
+
+  if (pendingTools.length > 0) result.push(flushTools(placeholder()));
+
+  return result;
+}
+
+interface ToolActivityPatch {
+  callId: string;
+  name?: string;
+  status: AssistantToolActivity['status'];
+  arguments?: string;
+  resultPreview?: string;
+  errorCode?: string;
+  elapsedMs?: number;
+}
+
+/** 同一 callId 的多次事件合并成一张卡片，缺省字段沿用上一版 */
+function upsertToolActivity(
+  tools: AssistantToolActivity[] | undefined,
+  patch: ToolActivityPatch,
+): AssistantToolActivity[] {
+  const list = tools ? [...tools] : [];
+  const index = list.findIndex((tool) => tool.callId === patch.callId);
+  const previous = index >= 0 ? list[index] : undefined;
+  const next: AssistantToolActivity = {
+    callId: patch.callId,
+    name: patch.name ?? previous?.name ?? '',
+    status: patch.status,
+    arguments: patch.arguments ?? previous?.arguments,
+    resultPreview: patch.resultPreview ?? previous?.resultPreview,
+    errorCode: patch.errorCode ?? previous?.errorCode,
+    elapsedMs: patch.elapsedMs ?? previous?.elapsedMs,
+  };
+
+  if (index >= 0) list[index] = next;
+  else list.push(next);
+
+  return list;
+}
+
+/** 把已提交的回答压成一行摘要，回答后保留可回看的痕迹 */
+function summarizeAnswers(
+  question: AssistantQuestionEvent,
+  answers: AssistantAnswerItem[],
+): string {
+  const parts: string[] = [];
+
+  for (const answer of answers) {
+    const value = [...answer.selected, answer.freeText ?? ''].filter(Boolean).join('、');
+    if (!value) continue;
+    const item = question.questions.find((candidate) => candidate.id === answer.questionId);
+    parts.push(`${item?.question ?? answer.questionId} → ${value}`);
+  }
+
+  return parts.length > 0 ? parts.join('；') : '已提交';
+}
+
+/** 工具名 → 中文说明；未登记的工具直接展示原名，便于排查 */
+const TOOL_LABELS: Record<string, string> = {
+  get_assignment_brief: '读取作业概要',
+  get_item_content: '读取题目内容',
+  get_form_schema: '读取表单字段',
+  get_current_draft: '读取当前草稿',
+  validate_draft_answer: '校验草稿答案',
+  ask_user_question: '向你确认信息',
+  load_skill: '加载标注规范',
+};
+
+function toolLabel(name: string): string {
+  return TOOL_LABELS[name] ?? name;
+}
+
+/** 工具执行过程:默认收起，运行中也能点开看参数 */
+function AssistantToolList({ tools }: { tools: AssistantToolActivity[] }) {
+  const [expanded, setExpanded] = useState(false);
+  const running = tools.some((tool) => tool.status === 'running');
+  const failed = tools.filter((tool) => tool.status === 'error').length;
+  const summary = running
+    ? `正在执行 ${tools.length} 个工具…`
+    : failed > 0
+      ? `执行 ${tools.length} 个工具，${failed} 个失败`
+      : `已执行 ${tools.length} 个工具`;
+
+  return (
+    <div className="labeler-assistant-tools">
+      <button
+        type="button"
+        className="labeler-assistant-tools-toggle"
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        {running ? <Spin size="small" /> : <ToolOutlined />}
+        <span>{summary}</span>
+        {expanded ? <UpOutlined /> : <DownOutlined />}
+      </button>
+      {expanded ? (
+        <ul className="labeler-assistant-tools-list">
+          {tools.map((tool) => (
+            <li key={tool.callId} className={`labeler-assistant-tool is-${tool.status}`}>
+              <div className="labeler-assistant-tool-head">
+                <span className="labeler-assistant-tool-name">{toolLabel(tool.name)}</span>
+                <span className="labeler-assistant-tool-meta">
+                  {tool.status === 'running'
+                    ? '执行中'
+                    : tool.status === 'error'
+                      ? '失败'
+                      : '完成'}
+                  {typeof tool.elapsedMs === 'number' && tool.elapsedMs > 0
+                    ? ` · ${tool.elapsedMs}ms`
+                    : ''}
+                </span>
+              </div>
+              {tool.arguments ? (
+                <div className="labeler-assistant-tool-block">
+                  <span className="labeler-assistant-tool-label">参数</span>
+                  <code>{tool.arguments}</code>
+                </div>
+              ) : null}
+              {tool.resultPreview ? (
+                <div className="labeler-assistant-tool-block">
+                  <span className="labeler-assistant-tool-label">结果</span>
+                  <code>{tool.resultPreview}</code>
+                </div>
+              ) : null}
+              {tool.errorCode ? (
+                <div className="labeler-assistant-tool-error">{tool.errorCode}</div>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+/** AI 主动提问卡片:选项点选为主，自由输入为辅，允许直接跳过 */
+function AssistantQuestionCard({
+  question,
+  submitting,
+  onSubmit,
+}: {
+  question: AssistantQuestionEvent;
+  submitting: boolean;
+  onSubmit: (answers: AssistantAnswerItem[], skipped: boolean) => void;
+}) {
+  const [selected, setSelected] = useState<Record<string, string[]>>({});
+  const [freeText, setFreeText] = useState<Record<string, string>>({});
+
+  const toggle = (item: AssistantQuestionItem, label: string) => {
+    setSelected((prev) => {
+      const current = prev[item.id] ?? [];
+
+      if (!item.multiSelect) {
+        return { ...prev, [item.id]: [label] };
+      }
+
+      return {
+        ...prev,
+        [item.id]: current.includes(label)
+          ? current.filter((value) => value !== label)
+          : [...current, label],
+      };
+    });
+  };
+
+  const answers: AssistantAnswerItem[] = question.questions.map((item) => ({
+    questionId: item.id,
+    selected: selected[item.id] ?? [],
+    freeText: freeText[item.id]?.trim() || undefined,
+  }));
+
+  return (
+    <div className="labeler-assistant-question">
+      <div className="labeler-assistant-question-title">
+        需要你确认一下，AI 才能给出更准确的建议
+      </div>
+      {question.questions.map((item) => (
+        <div className="labeler-assistant-question-item" key={item.id}>
+          {item.header ? (
+            <span className="labeler-assistant-question-tag">{item.header}</span>
+          ) : null}
+          <p className="labeler-assistant-question-text">
+            {item.question}
+            {item.multiSelect ? <em>（可多选）</em> : null}
+          </p>
+          {item.options.length > 0 ? (
+            <div className="labeler-assistant-question-options">
+              {item.options.map((option) => {
+                const active = (selected[item.id] ?? []).includes(option.label);
+                return (
+                  <button
+                    key={option.label}
+                    type="button"
+                    className={`labeler-assistant-question-option${active ? ' is-selected' : ''}`}
+                    title={option.description}
+                    disabled={submitting}
+                    onClick={() => toggle(item, option.label)}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+          {item.allowFreeText ? (
+            <Input
+              size="small"
+              className="labeler-assistant-question-input"
+              value={freeText[item.id] ?? ''}
+              placeholder="也可以直接补充说明"
+              maxLength={200}
+              disabled={submitting}
+              onChange={(event) =>
+                setFreeText((prev) => ({ ...prev, [item.id]: event.target.value }))
+              }
+            />
+          ) : null}
+        </div>
+      ))}
+      <div className="labeler-assistant-question-actions">
+        <Button
+          type="primary"
+          size="small"
+          loading={submitting}
+          onClick={() => onSubmit(answers, false)}
+        >
+          提交回答
+        </Button>
+        <Button
+          type="text"
+          size="small"
+          disabled={submitting}
+          onClick={() => onSubmit([], true)}
+        >
+          跳过
+        </Button>
+      </div>
+    </div>
   );
 }
 

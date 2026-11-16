@@ -31,6 +31,10 @@ public class LabelerAssistantConversationRepository {
   /** 会话列表一次最多返回的条数。 */
   private static final int MAX_CONVERSATIONS = 20;
 
+  /** 工具卡片只展示摘要，事件日志里的完整内容不给前端。 */
+  private static final int MAX_TOOL_ARGUMENT_LENGTH = 300;
+  private static final int MAX_TOOL_RESULT_LENGTH = 400;
+
   private static final String SELECT_COLUMNS = """
       SELECT id, session_key, title, status, last_message_preview, visible_from_seq,
              last_event_at, created_at, updated_at
@@ -79,17 +83,18 @@ public class LabelerAssistantConversationRepository {
       """;
 
   /**
-   * 只取用户与助手的消息事件，取最近 MAX_MESSAGES 条后按时间正序返回。
+   * 取用户、助手消息与工具事件，取最近 MAX_MESSAGES 条后按时间正序返回。
    *
    * 被压缩的事件不再进入模型历史，这里同样从 visible_from_seq 开始取，
-   * 避免前端看到模型已经忘掉的旧内容。
+   * 避免前端看到模型已经忘掉的旧内容。工具事件按 callId 合并由前端完成：
+   * 同一次调用会有 tool/call 与 tool/result 两条事件。
    */
   private static final String SELECT_MESSAGES = """
       SELECT event_type, payload_json, created_at
         FROM (SELECT seq, event_type, payload_json, created_at
                 FROM agent_session_events
                WHERE session_id = ?
-                 AND event_type IN ('user/message', 'assistant/message')
+                 AND event_type IN ('user/message', 'assistant/message', 'tool/call', 'tool/result')
                  AND seq >= ?
                ORDER BY seq DESC
                LIMIT ?) AS recent
@@ -147,13 +152,70 @@ public class LabelerAssistantConversationRepository {
   List<ConversationMessage> findMessages(long sessionId, int visibleFromSeq) {
     return jdbcTemplate.query(
         SELECT_MESSAGES,
-        (resultSet, rowNum) -> new ConversationMessage(
-            "assistant/message".equals(resultSet.getString("event_type")) ? "assistant" : "user",
-            extractText(resultSet.getString("payload_json")),
+        (resultSet, rowNum) -> toMessage(
+            resultSet.getString("event_type"),
+            resultSet.getString("payload_json"),
             toLocalDateTime(resultSet.getTimestamp("created_at"))),
         sessionId,
         Math.max(visibleFromSeq, 0),
         MAX_MESSAGES);
+  }
+
+  /** 把一条事件投影成前端可渲染的一行；工具事件保留 callId 供前端合并。 */
+  private ConversationMessage toMessage(
+      String eventType,
+      String payload,
+      LocalDateTime createdAt
+  ) {
+    if ("tool/call".equals(eventType)) {
+      JsonNode call = readTree(payload).path("call");
+      return new ConversationMessage(
+          "tool",
+          truncate(call.path("arguments").asText(""), MAX_TOOL_ARGUMENT_LENGTH),
+          createdAt,
+          call.path("id").asText(null),
+          call.path("name").asText(null),
+          false);
+    }
+
+    if ("tool/result".equals(eventType)) {
+      JsonNode message = readTree(payload).path("message");
+      return new ConversationMessage(
+          "tool",
+          truncate(extractText(payload), MAX_TOOL_RESULT_LENGTH),
+          createdAt,
+          message.path("toolCallId").asText(null),
+          message.path("source").path("name").asText(null),
+          message.path("isError").asBoolean(false));
+    }
+
+    return new ConversationMessage(
+        "assistant/message".equals(eventType) ? "assistant" : "user",
+        extractText(payload),
+        createdAt,
+        null,
+        null,
+        false);
+  }
+
+  private JsonNode readTree(String payload) {
+    if (payload == null || payload.isBlank()) {
+      return objectMapper.createObjectNode();
+    }
+
+    try {
+      return objectMapper.readTree(payload);
+    } catch (JsonProcessingException exception) {
+      return objectMapper.createObjectNode();
+    }
+  }
+
+  private static String truncate(String value, int maxLength) {
+    if (value == null) {
+      return "";
+    }
+
+    return value.length() <= maxLength ? value : value.substring(0, maxLength) + "…";
   }
 
   private SessionRow mapSession(ResultSet resultSet, int rowNum) throws SQLException {
@@ -216,8 +278,14 @@ public class LabelerAssistantConversationRepository {
       LocalDateTime createdAt,
       LocalDateTime updatedAt) {}
 
-  /** 从事件负载投影出的一条用户可见消息。 */
-  record ConversationMessage(String role, String content, LocalDateTime createdAt) {}
+  /** 从事件负载投影出的一条用户可见消息；工具事件带 callId 与工具名。 */
+  record ConversationMessage(
+      String role,
+      String content,
+      LocalDateTime createdAt,
+      String callId,
+      String name,
+      boolean error) {}
 
   /** 会话列表中的一行。 */
   record SessionSummaryRow(
