@@ -7,6 +7,7 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.agent.client.BackendClient;
 import com.labelhub.agent.config.AgentProperties;
 import com.labelhub.agent.model.AiReviewJobClaimResponse;
@@ -35,6 +36,9 @@ class AiReviewOrchestratorTest {
   /** 指向不存在的路径，确保使用内置兜底提示词，避免受仓库内模板文件影响。 */
   private static final PromptTemplateLoader LOADER = new PromptTemplateLoader("/tmp/labelhub-prompts-not-exist");
 
+  private final AiReviewScoringPolicy scoringPolicy = new AiReviewScoringPolicy();
+  private final AiReviewResultValidator resultValidator = new AiReviewResultValidator(scoringPolicy);
+
   private BackendClient backendClient;
   private AgentProperties properties;
   private AtomicReference<AgentTurnRequest> captured;
@@ -57,7 +61,9 @@ class AiReviewOrchestratorTest {
         request -> {
           captured.set(request);
           return new AgentTurnResult("{}", reviewResponse(), AgentUsage.empty(), 42L, 1);
-        });
+        },
+        scoringPolicy,
+        resultValidator);
   }
 
   @Test
@@ -129,7 +135,9 @@ class AiReviewOrchestratorTest {
         LOADER,
         request -> {
           throw new AgentRuntimeException(AgentRuntimeException.TIMEOUT, "Model API call timed out");
-        });
+        },
+        scoringPolicy,
+        resultValidator);
 
     assertThatThrownBy(() -> client.review(job()))
         .isInstanceOf(AgentRuntimeException.class)
@@ -221,9 +229,53 @@ class AiReviewOrchestratorTest {
     assertThat(captured.get().userPrompt()).contains("请审核").contains("A");
   }
 
+  @Test
+  void overridesModelDecisionWithComputedScore() throws Exception {
+    when(backendClient.getModelRuntimeConfig()).thenReturn(activeConfig());
+    client = newOrchestrator(request -> new AgentTurnResult(
+        "{}", reviewResponse(scoreNode("accuracy", 40), 90, "PASS", "ok"), AgentUsage.empty(), 12L, 1));
+
+    AiReviewLlmResult result = client.review(job());
+
+    assertThat(result.totalScore()).isEqualTo(40.0);
+    assertThat(result.decision()).isEqualTo("REJECT");
+  }
+
+  @Test
+  void rejectsUnknownScoreDimension() throws Exception {
+    when(backendClient.getModelRuntimeConfig()).thenReturn(activeConfig());
+    ObjectNode scores = scoreNode("accuracy", 88).put("overall", 90);
+    client = newOrchestrator(request -> new AgentTurnResult(
+        "{}", reviewResponse(scores, 88, "PASS", "ok"), AgentUsage.empty(), 12L, 1));
+
+    assertThatThrownBy(() -> client.review(job()))
+        .isInstanceOfSatisfying(AgentRuntimeException.class, exception -> {
+          assertThat(exception.errorCode()).isEqualTo(AgentRuntimeException.OUTPUT_INVALID);
+          assertThat(exception.retryable()).isTrue();
+        });
+  }
+
+  @Test
+  void rejectsBlankComment() throws Exception {
+    when(backendClient.getModelRuntimeConfig()).thenReturn(activeConfig());
+    client = newOrchestrator(request -> new AgentTurnResult(
+        "{}", reviewResponse(scoreNode("accuracy", 88), 88, "PASS", ""), AgentUsage.empty(), 12L, 1));
+
+    assertThatThrownBy(() -> client.review(job()))
+        .isInstanceOfSatisfying(AgentRuntimeException.class, exception ->
+            assertThat(exception.errorCode()).isEqualTo(AgentRuntimeException.OUTPUT_INVALID));
+  }
+
   private AiReviewOrchestrator newOrchestrator(AgentRuntime runtime) {
     return new AiReviewOrchestrator(
-        backendClient, properties, MAPPER, new AiReviewOutputParser(MAPPER), LOADER, runtime);
+        backendClient,
+        properties,
+        MAPPER,
+        new AiReviewOutputParser(MAPPER),
+        LOADER,
+        runtime,
+        scoringPolicy,
+        resultValidator);
   }
 
   private static AiModelRuntimeConfig activeConfig() {
@@ -280,13 +332,30 @@ class AiReviewOrchestratorTest {
             """));
   }
 
+  private static ObjectNode scoreNode(String key, double value) {
+    return MAPPER.createObjectNode().put(key, value);
+  }
+
   private static JsonNode reviewResponse() {
-    try {
-      return MAPPER.readTree("""
-          {"output_text":"{\\"scores\\":{\\"accuracy\\":88},\\"totalScore\\":88,\\"decision\\":\\"PASS\\",\\"comment\\":\\"ok\\",\\"riskFlags\\":[],\\"evidence\\":[]}"}
-          """);
-    } catch (Exception exception) {
-      throw new IllegalStateException(exception);
-    }
+    return reviewResponse(scoreNode("accuracy", 88), 88, "PASS", "ok");
+  }
+
+  private static JsonNode reviewResponse(
+      JsonNode scores,
+      double totalScore,
+      String decision,
+      String comment
+  ) {
+    ObjectNode payload = MAPPER.createObjectNode();
+    payload.set("scores", scores);
+    payload.put("totalScore", totalScore);
+    payload.put("decision", decision);
+    payload.put("comment", comment);
+    payload.set("riskFlags", MAPPER.createArrayNode());
+    payload.set("evidence", MAPPER.createArrayNode());
+
+    ObjectNode response = MAPPER.createObjectNode();
+    response.put("output_text", payload.toString());
+    return response;
   }
 }

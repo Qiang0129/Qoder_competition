@@ -52,6 +52,8 @@ public class AiReviewOrchestrator {
   private final AiReviewOutputParser outputParser;
   private final PromptTemplateLoader promptTemplateLoader;
   private final AgentRuntime agentRuntime;
+  private final AiReviewScoringPolicy scoringPolicy;
+  private final AiReviewResultValidator resultValidator;
   private final PromptGuard promptGuard;
   private final FieldIssueNormalizer fieldIssueNormalizer;
 
@@ -61,13 +63,17 @@ public class AiReviewOrchestrator {
       ObjectMapper objectMapper,
       AiReviewOutputParser outputParser,
       PromptTemplateLoader promptTemplateLoader,
-      AgentRuntime agentRuntime) {
+      AgentRuntime agentRuntime,
+      AiReviewScoringPolicy scoringPolicy,
+      AiReviewResultValidator resultValidator) {
     this.backendClient = backendClient;
     this.properties = properties;
     this.objectMapper = objectMapper;
     this.outputParser = outputParser;
     this.promptTemplateLoader = promptTemplateLoader;
     this.agentRuntime = agentRuntime;
+    this.scoringPolicy = scoringPolicy;
+    this.resultValidator = resultValidator;
     AgentProperties.Prompt prompt = properties.getLlm().getPrompt();
     this.promptGuard = new PromptGuard(new PromptGuard.Limits(
         prompt.getMaxRawPayloadChars(),
@@ -88,10 +94,14 @@ public class AiReviewOrchestrator {
         true,
         OUTPUT_SCHEMA_NAME,
         1));
-    return normalizeFieldIssues(
+    AiReviewLlmResult parsed = normalizeFieldIssues(
         outputParser.parse(
             result.rawResponse(), result.latencyMs(), modelConfig.model(), result.usage()),
         job.schemaSnapshot());
+    AiReviewScoringPolicy.Rule rule = resultValidator.validate(parsed, job.ruleSnapshot());
+    AiReviewScoringPolicy.Result scoring = scoringPolicy.score(parsed.scores(), rule);
+    logScoringOverride(job, parsed, scoring);
+    return withScoring(parsed, scoring);
   }
 
   /** 单样本沙箱：preview 只拼 Prompt，run 额外调用模型；不创建或修改 job。 */
@@ -122,6 +132,9 @@ public class AiReviewOrchestrator {
         outputParser.parse(
             result.rawResponse(), result.latencyMs(), modelConfig.model(), result.usage()),
         request.schemaSnapshot());
+    AiReviewScoringPolicy.Rule rule = resultValidator.validate(parsed, request.ruleSnapshot());
+    AiReviewScoringPolicy.Result scoring = scoringPolicy.score(parsed.scores(), rule);
+    AiReviewLlmResult finalized = withScoring(parsed, scoring);
     return new AiReviewPreviewResponse(
         systemPrompt,
         userPrompt,
@@ -129,7 +142,7 @@ public class AiReviewOrchestrator {
         estimatedTokens,
         modelConfig.model(),
         result.rawResponse(),
-        parsed,
+        finalized,
         result.latencyMs(),
         result.usage());
   }
@@ -147,6 +160,57 @@ public class AiReviewOrchestrator {
         result.modelName(),
         result.latencyMs(),
         result.usage());
+  }
+
+  /** 用系统计算结果替换模型自算的 totalScore 与 decision。 */
+  private AiReviewLlmResult withScoring(
+      AiReviewLlmResult result,
+      AiReviewScoringPolicy.Result scoring
+  ) {
+    return new AiReviewLlmResult(
+        result.scores(),
+        scoring.totalScore(),
+        scoring.decision(),
+        result.comment(),
+        result.riskFlags(),
+        result.evidence(),
+        result.fieldIssues(),
+        result.rawResponse(),
+        result.modelName(),
+        result.latencyMs(),
+        result.usage());
+  }
+
+  /**
+   * 记录模型自算值与系统结果不一致的情况，用于后续 Prompt 和评测分析。
+   * 原始响应已经保存在 rawResponse 中，这里只附加可检索的日志。
+   */
+  private void logScoringOverride(
+      AiReviewJobClaimResponse job,
+      AiReviewLlmResult modelResult,
+      AiReviewScoringPolicy.Result scoring
+  ) {
+    boolean scoreDiffers = modelResult.totalScore() == null
+        || Math.abs(modelResult.totalScore() - scoring.totalScore()) > 0.0001;
+    boolean decisionDiffers = modelResult.decision() == null
+        || !modelResult.decision().equalsIgnoreCase(scoring.decision());
+
+    if (!scoreDiffers && !decisionDiffers) {
+      return;
+    }
+
+    String jobId = job == null || job.job() == null ? "-" : job.job().jobId();
+    String annotationId = job == null ? "-" : job.annotationId();
+
+    log.info(
+        "AI review scoring overridden: jobId={}, annotationId={}, modelTotal={}, modelDecision={}, "
+            + "computedTotal={}, computedDecision={}",
+        jobId,
+        annotationId,
+        modelResult.totalScore(),
+        modelResult.decision(),
+        scoring.totalScore(),
+        scoring.decision());
   }
 
   private ModelConfig resolveModelConfig() {

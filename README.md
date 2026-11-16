@@ -221,8 +221,9 @@ git diff --check
 - [submission/API文档/接口文档.md](submission/API文档/接口文档.md)：接口维护记录，完整契约以 Swagger 为准。
 - [submission/相关文档/基础技术文档.docx](submission/相关文档/基础技术文档.docx)：技术说明主文档。
 - [submission/相关文档/关键技术点.md](submission/相关文档/关键技术点.md)：关键技术点补充。
+- [docs/agent-extension/路线图.md](docs/agent-extension/路线图.md)：当前 AI 预审 Agent 优化路线与任务状态。
 - [docs/agent-extension/开发记录.md](docs/agent-extension/开发记录.md)：Agent 扩展开发的计划与实现记录。
-- [docs/agent-extension/archive/2026-11/Agent扩展方案.md](docs/agent-extension/archive/2026-11/Agent扩展方案.md)：Qoder Agent 扩展设计稿（已废弃，仅作历史留档）。
+- [docs/agent-extension/archive/2026-11/旧路线与废弃方案/Agent扩展方案.md](docs/agent-extension/archive/2026-11/旧路线与废弃方案/Agent扩展方案.md)：Qoder Agent 扩展设计稿（已废弃，仅作历史留档）。
 
 过程记录：
 - [submission/相关文档/阶段计划.md](submission/相关文档/阶段计划.md)：阶段计划。
