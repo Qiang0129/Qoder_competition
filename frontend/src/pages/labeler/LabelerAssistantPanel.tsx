@@ -50,6 +50,7 @@ import type {
   AssistantSkillProposalEvent,
   AssistantSkillSummary,
   AssistantToolActivity,
+  AssistantUsageEvent,
 } from '../../types/labeler';
 
 /**
@@ -97,6 +98,8 @@ interface AssistantMessage {
   skillProposals?: AssistantSkillProposalEvent[];
   /** 规范草稿的决策结果,用于把卡片置为已保存/已忽略 */
   skillProposalDecisions?: Record<string, 'saved' | 'dismissed'>;
+  /** 本轮 token 用量;done 之前下发,只用于展示 */
+  usage?: AssistantUsageEvent;
 }
 
 /** 几条引导问题,标注员卡壳时点击直接发送,降低开口成本 */
@@ -506,6 +509,13 @@ export default function LabelerAssistantPanel({
                 ),
               );
               scrollToBottom();
+            },
+            onUsage: (event) => {
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === assistantId ? { ...msg, usage: event } : msg,
+                ),
+              );
             },
           },
         );
@@ -1289,6 +1299,9 @@ export default function LabelerAssistantPanel({
                           msg.content
                         )}
                       </div>
+                      {msg.role === 'assistant' && msg.usage ? (
+                        <div className="labeler-assistant-usage">{formatUsage(msg.usage)}</div>
+                      ) : null}
                       {msg.role === 'assistant' && msg.patches?.length ? (
                         <div className="labeler-assistant-patches">
                           {msg.patches.map((patch) => (
@@ -1911,6 +1924,36 @@ function formatHHmm(iso: string): string {
   const hh = String(date.getHours()).padStart(2, '0');
   const mm = String(date.getMinutes()).padStart(2, '0');
   return `${hh}:${mm}`;
+}
+
+/** 大数字压缩成 1.2k，避免用量行过长把气泡挤窄 */
+function formatTokenCount(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return '0';
+  if (value < 1000) return String(value);
+  const scaled = value / 1000;
+  return `${scaled >= 10 ? Math.round(scaled) : scaled.toFixed(1)}k`;
+}
+
+/**
+ * 本轮用量文案。
+ *
+ * 只展示后端上报过的数字：网关未开 include_usage 时没有数据，
+ * 这里明确写「未统计」，不拿 0 假装免费。
+ */
+function formatUsage(usage: AssistantUsageEvent): string {
+  const totals = usage.turnTotals;
+  if (!totals || totals.calls === 0) {
+    return '本轮未统计到 token 用量';
+  }
+  const parts = [
+    `本轮 ${formatTokenCount(totals.totalTokens)} tokens`,
+    `输入 ${formatTokenCount(totals.inputTokens)}`,
+    `输出 ${formatTokenCount(totals.outputTokens)}`,
+  ];
+  if (usage.untrackedSteps) {
+    parts.push(`${usage.untrackedSteps} 个步骤未上报`);
+  }
+  return parts.join(' · ');
 }
 
 /** 会话列表的时间:当天只显示时分,更早的补上日期,保持列表紧凑 */

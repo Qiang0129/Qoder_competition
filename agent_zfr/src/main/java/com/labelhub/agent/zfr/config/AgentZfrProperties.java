@@ -103,10 +103,11 @@ public class AgentZfrProperties {
     /**
      * 是否要求流式响应附带 usage。
      *
-     * 部分兼容网关不识别 stream_options 而直接返回 400，因此默认关闭，
-     * 关闭后上下文预算改用字符估算，不影响循环正确性。
+     * 用量统计完全依赖它：关闭后每轮仍能回答，但 token 事件为空，
+     * 前端只能显示「本轮未统计」。因此默认开启；部分兼容网关不识别
+     * stream_options 而直接返回 400，这种环境需要显式关掉。
      */
-    private boolean includeUsage = false;
+    private boolean includeUsage = true;
 
     /**
      * 是否下发 reasoning_effort。

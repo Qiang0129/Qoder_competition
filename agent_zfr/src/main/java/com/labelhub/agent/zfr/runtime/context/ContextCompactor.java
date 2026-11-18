@@ -158,14 +158,15 @@ public final class ContextCompactor {
       CancellationToken cancellation
   ) {
     Facts facts = collectFactsThrough(session, throughIndex);
-    String modelSummary = summarizeWithModel(session, throughIndex, cancellation);
+    ContextSummarizer.SummaryOutput modelSummary =
+        summarizeWithModel(session, throughIndex, cancellation);
     StringBuilder checkpoint = new StringBuilder();
     checkpoint.append("【会话检查点】此前 ")
         .append(facts.eventCount())
         .append(" 条消息（含工具调用）已压缩，原始事件仍保留在会话日志中，任务目标不变。\n");
 
     if (modelSummary != null) {
-      checkpoint.append(modelSummary).append('\n');
+      checkpoint.append(modelSummary.text()).append('\n');
       // 模型摘要可能遗漏或误记；以下事实由会话日志直接推导，是权威版本。
       checkpoint.append("\n### 系统校验的运行事实（以此为准）\n");
     }
@@ -174,8 +175,13 @@ public final class ContextCompactor {
     return truncate(checkpoint.toString().strip(), MAX_SUMMARY_CHARS);
   }
 
-  /** 返回模型摘要；未配置摘要器或调用失败时返回 null，由调用方回退。 */
-  private String summarizeWithModel(
+  /**
+   * 返回模型摘要；未配置摘要器或调用失败时返回 null，由调用方回退。
+   *
+   * 成功时先把本次摘要调用的用量写进会话日志：摘要是额外的一次真实模型调用，
+   * 不记录的话会话总量会偏低。
+   */
+  private ContextSummarizer.SummaryOutput summarizeWithModel(
       SessionLog session,
       int throughIndex,
       CancellationToken cancellation
@@ -191,9 +197,17 @@ public final class ContextCompactor {
     }
 
     try {
-      String summary = summarizer.summarize(new SummarizationInput(transcript), cancellation);
+      ContextSummarizer.SummaryOutput output =
+          summarizer.summarize(new SummarizationInput(transcript), cancellation);
 
-      return summary == null || summary.isBlank() ? null : summary.strip();
+      if (output == null || output.text() == null || output.text().isBlank()) {
+        return null;
+      }
+
+      recordSummaryUsage(session, output);
+
+      return new ContextSummarizer.SummaryOutput(
+          output.text().strip(), output.model(), output.usage());
     } catch (CancellationException cancelled) {
       throw cancelled;
     } catch (RuntimeException failure) {
@@ -205,6 +219,55 @@ public final class ContextCompactor {
       );
       return null;
     }
+  }
+
+  /**
+   * 记录摘要调用的用量。
+   *
+   * 位置取最近的 StepStart：压缩总是发生在某个步骤的请求之前，这次开销算在
+   * 正在进行的步骤头上，前端「本轮消耗」才不会漏掉它。
+   * 找不到步骤位置时宁可不记，也不编造位置。
+   * 事件追加在边界之后，不影响 summarizeThrough 的可见起点语义。
+   */
+  private void recordSummaryUsage(
+      SessionLog session,
+      ContextSummarizer.SummaryOutput output
+  ) {
+    if (output.usage() == null) {
+      return;
+    }
+
+    long[] position = currentPosition(session);
+
+    if (position == null) {
+      return;
+    }
+
+    String model = output.model() == null || output.model().isBlank()
+        ? "unknown"
+        : output.model();
+
+    try {
+      session.append(new SessionEventData.ModelUsage(
+          position[0], position[1], "compaction", model, output.usage()));
+    } catch (RuntimeException failure) {
+      // 用量只是审计事实：写不进去不影响压缩结果。
+      LOG.log(System.Logger.Level.WARNING,
+          "context summary usage not recorded: " + failure.getMessage());
+    }
+  }
+
+  /** 最近开始的步骤位置（turn, step）；还没有开始任何步骤时返回 null。 */
+  private static long[] currentPosition(SessionLog session) {
+    List<SessionEvent> events = session.events();
+
+    for (int index = events.size() - 1; index >= 0; index--) {
+      if (events.get(index).data() instanceof SessionEventData.StepStart start) {
+        return new long[] {start.turn(), start.step()};
+      }
+    }
+
+    return null;
   }
 
   private int pruneToolResults(

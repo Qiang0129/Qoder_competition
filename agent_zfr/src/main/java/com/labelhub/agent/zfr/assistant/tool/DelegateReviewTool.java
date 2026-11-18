@@ -12,7 +12,10 @@ import com.labelhub.agent.zfr.assistant.subagent.SubagentProfile;
 import com.labelhub.agent.zfr.assistant.subagent.SubagentResult;
 import com.labelhub.agent.zfr.runtime.CancellationToken;
 import com.labelhub.agent.zfr.runtime.llm.TextBlock;
+import com.labelhub.agent.zfr.runtime.llm.TokenUsageTotals;
 import com.labelhub.agent.zfr.runtime.llm.ToolSchema;
+import com.labelhub.agent.zfr.runtime.session.SessionEventData;
+import com.labelhub.agent.zfr.runtime.session.SessionLog;
 import com.labelhub.agent.zfr.runtime.tool.RuntimeTool;
 import com.labelhub.agent.zfr.runtime.tool.ToolExecutionContext;
 import com.labelhub.agent.zfr.runtime.tool.ToolExecutionResult;
@@ -31,8 +34,14 @@ import java.util.concurrent.CompletionStage;
  *   - 返回给主助手的是紧凑结论，不是子 Agent 的完整对话，避免上下文二次膨胀。
  *
  * 子 Agent 永远不直接面对标注员，最终措辞和待确认卡片仍由主助手负责。
+ *
+ * 子会话的 token 用量也要写回父会话：子 Agent 的模型调用发生在自己的日志里，
+ * 不合并的话「本次对话花了多少」会严重低估。
  */
 public final class DelegateReviewTool implements RuntimeTool {
+
+  private static final System.Logger LOG =
+      System.getLogger(DelegateReviewTool.class.getName());
 
   public static final String NAME = "delegate_review";
 
@@ -50,6 +59,7 @@ public final class DelegateReviewTool implements RuntimeTool {
   private final AssistantToolScope parentScope;
   private final SubagentBudget budget;
   private final String labelerId;
+  private final SessionLog parentSession;
   private final ToolSchema schema;
 
   public DelegateReviewTool(
@@ -58,7 +68,8 @@ public final class DelegateReviewTool implements RuntimeTool {
       AssistantSubagentService subagents,
       AssistantToolScope parentScope,
       SubagentBudget budget,
-      String labelerId
+      String labelerId,
+      SessionLog parentSession
   ) {
     this.snapshot = Objects.requireNonNull(snapshot, "snapshot");
     this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
@@ -66,6 +77,7 @@ public final class DelegateReviewTool implements RuntimeTool {
     this.parentScope = Objects.requireNonNull(parentScope, "parentScope");
     this.budget = Objects.requireNonNull(budget, "budget");
     this.labelerId = labelerId;
+    this.parentSession = parentSession;
     this.schema = new ToolSchema(
         NAME,
         "把当前作业派给只读子 Agent 复核，并拿回结构化结论。"
@@ -138,8 +150,42 @@ public final class DelegateReviewTool implements RuntimeTool {
           "NO_SUBAGENT", "NO_SUBAGENT: 子 Agent 没有返回结论"));
     }
 
+    recordUsage(context, results);
+
     return completed(ToolExecutionResult.success(
         List.of(new TextBlock(render(results)))));
+  }
+
+  /**
+   * 把每个子会话的用量写回父会话。
+   *
+   * 只写带用量的结果：未派发、未成功启动的子 Agent 没有消耗，不补零事件。
+   * 写入失败只影响统计，不影响本次复核结论。
+   */
+  private void recordUsage(ToolExecutionContext context, List<SubagentResult> results) {
+    if (parentSession == null || context == null) {
+      return;
+    }
+
+    for (SubagentResult result : results) {
+      if (result.sessionId() == null || !result.usage().tracked()) {
+        continue;
+      }
+
+      try {
+        parentSession.append(new SessionEventData.SubagentUsage(
+            context.turn(),
+            context.step(),
+            result.profileId(),
+            result.sessionId(),
+            result.status(),
+            result.usage()
+        ));
+      } catch (RuntimeException failure) {
+        LOG.log(System.Logger.Level.WARNING,
+            "subagent usage not recorded: " + failure.getMessage());
+      }
+    }
   }
 
   private String render(List<SubagentResult> results) {
@@ -155,7 +201,26 @@ public final class DelegateReviewTool implements RuntimeTool {
       }
       statuses.append(result.profileId()).append('=').append(result.status());
     }
-    builder.append("状态概览：").append(statuses).append("\n\n");
+    String status = statuses.toString();
+    builder.append("状态概览：").append(status).append('\n');
+
+    TokenUsageTotals usage = TokenUsageTotals.EMPTY;
+
+    for (SubagentResult result : results) {
+      usage = usage.merge(result.usage());
+    }
+
+    if (usage.tracked()) {
+      builder.append("子 Agent 合计 token：输入 ")
+          .append(usage.inputTokens())
+          .append(" / 输出 ")
+          .append(usage.outputTokens())
+          .append(" / 合计 ")
+          .append(usage.totalTokens())
+          .append('\n');
+    }
+
+    builder.append('\n');
 
     for (SubagentResult result : results) {
       builder.append(result.render()).append('\n');

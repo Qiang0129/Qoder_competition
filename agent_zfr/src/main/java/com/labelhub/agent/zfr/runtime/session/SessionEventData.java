@@ -2,6 +2,8 @@ package com.labelhub.agent.zfr.runtime.session;
 
 import com.labelhub.agent.zfr.runtime.llm.LlmFailure;
 import com.labelhub.agent.zfr.runtime.llm.Message;
+import com.labelhub.agent.zfr.runtime.llm.TokenUsage;
+import com.labelhub.agent.zfr.runtime.llm.TokenUsageTotals;
 import com.labelhub.agent.zfr.runtime.llm.ToolCallBlock;
 import java.util.Objects;
 
@@ -16,6 +18,8 @@ public sealed interface SessionEventData
             SessionEventData.StepStart,
             SessionEventData.StepEnd,
             SessionEventData.ModelRequestError,
+            SessionEventData.ModelUsage,
+            SessionEventData.SubagentUsage,
             SessionEventData.ContextCompaction,
             SessionEventData.SystemMessage,
             SessionEventData.DeveloperMessage,
@@ -95,6 +99,64 @@ public sealed interface SessionEventData
     @Override
     public String type() {
       return "model/request-error";
+    }
+  }
+
+  /**
+   * 一次模型调用的 token 用量。
+   *
+   * 只记录事实，不进入模型可见消息；重试的每次请求都单独记录，
+   * 因此会话总量与真实计费一致。
+   *
+   * @param purpose 调用用途：chat（主链路）/ compaction（摘要）/ subagent（子 Agent）
+   */
+  record ModelUsage(
+      long turn,
+      long step,
+      String purpose,
+      String model,
+      TokenUsage usage
+  ) implements SessionEventData {
+
+    public ModelUsage {
+      requirePosition(turn, step);
+      requireText(purpose, "purpose");
+      requireText(model, "model");
+      Objects.requireNonNull(usage, "usage");
+    }
+
+    @Override
+    public String type() {
+      return "model/usage";
+    }
+  }
+
+  /**
+   * 子 Agent 一次激活的汇总用量。
+   *
+   * 子会话有自己完整的用量事件，但父会话统计不能只读自己的日志；
+   * 这里把子会话已报告的总量合并进来，避免主链路看起来「很便宜」。
+   */
+  record SubagentUsage(
+      long turn,
+      long step,
+      String profileId,
+      String childSessionId,
+      String status,
+      TokenUsageTotals totals
+  ) implements SessionEventData {
+
+    public SubagentUsage {
+      requirePosition(turn, step);
+      requireText(profileId, "profileId");
+      requireText(childSessionId, "childSessionId");
+      requireText(status, "status");
+      Objects.requireNonNull(totals, "totals");
+    }
+
+    @Override
+    public String type() {
+      return "subagent/usage";
     }
   }
 
@@ -219,6 +281,14 @@ public sealed interface SessionEventData
   private static void requireNonNegative(long value, String name) {
     if (value < 0) {
       throw new IllegalArgumentException(name + " must not be negative");
+    }
+  }
+
+  private static void requireText(String value, String name) {
+    Objects.requireNonNull(value, name);
+
+    if (value.isBlank()) {
+      throw new IllegalArgumentException(name + " must not be blank");
     }
   }
 }

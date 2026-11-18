@@ -17282,6 +17282,13 @@ html.lh-public-page body {
   gap: 8px;
 }
 
+/* 本轮 token 用量：比正文弱一档，只做审计提示，不抢注意力 */
+.labeler-assistant-usage {
+  font-size: 11px;
+  color: #94a3b8;
+  letter-spacing: 0.01em;
+}
+
 .labeler-assistant-msg-bubble {
   padding: 10px 14px;
   border-radius: 12px;

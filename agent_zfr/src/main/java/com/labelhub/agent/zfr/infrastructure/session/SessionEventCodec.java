@@ -11,6 +11,8 @@ import com.labelhub.agent.zfr.runtime.llm.Message;
 import com.labelhub.agent.zfr.runtime.llm.MessageSource;
 import com.labelhub.agent.zfr.runtime.llm.ReasoningBlock;
 import com.labelhub.agent.zfr.runtime.llm.TextBlock;
+import com.labelhub.agent.zfr.runtime.llm.TokenUsage;
+import com.labelhub.agent.zfr.runtime.llm.TokenUsageTotals;
 import com.labelhub.agent.zfr.runtime.llm.ToolCallBlock;
 import com.labelhub.agent.zfr.runtime.session.SessionEvent;
 import com.labelhub.agent.zfr.runtime.session.SessionEventData;
@@ -55,6 +57,19 @@ public final class SessionEventCodec {
       node.put("step", event.step());
       node.put("attempt", event.attempt());
       node.set("failure", writeFailure(event.failure()));
+    } else if (data instanceof SessionEventData.ModelUsage event) {
+      node.put("turn", event.turn());
+      node.put("step", event.step());
+      node.put("purpose", event.purpose());
+      node.put("model", event.model());
+      node.set("usage", writeUsage(event.usage()));
+    } else if (data instanceof SessionEventData.SubagentUsage event) {
+      node.put("turn", event.turn());
+      node.put("step", event.step());
+      node.put("profileId", event.profileId());
+      node.put("childSessionId", event.childSessionId());
+      node.put("status", event.status());
+      node.set("totals", writeTotals(event.totals()));
     } else if (data instanceof SessionEventData.ContextCompaction event) {
       node.put("turn", event.turn());
       node.put("step", event.step());
@@ -113,6 +128,25 @@ public final class SessionEventCodec {
           longValue(node, "step"),
           intValue(node, "attempt"),
           readFailure(requireObject(node, "failure"))
+      );
+    }
+    if ("model/usage".equals(type)) {
+      return new SessionEventData.ModelUsage(
+          longValue(node, "turn"),
+          longValue(node, "step"),
+          text(node, "purpose"),
+          text(node, "model"),
+          readUsage(requireObject(node, "usage"))
+      );
+    }
+    if ("subagent/usage".equals(type)) {
+      return new SessionEventData.SubagentUsage(
+          longValue(node, "turn"),
+          longValue(node, "step"),
+          text(node, "profileId"),
+          text(node, "childSessionId"),
+          text(node, "status"),
+          readTotals(requireObject(node, "totals"))
       );
     }
     if ("context/compaction".equals(type)) {
@@ -285,6 +319,77 @@ public final class SessionEventCodec {
     }
 
     return node;
+  }
+
+  /** 用量信息不存一份额外的重复字段：未知量保持缺省，不写成 0。 */
+  private ObjectNode writeUsage(TokenUsage usage) {
+    ObjectNode node = objectMapper.createObjectNode();
+    node.put("inputTokens", usage.inputTokens());
+    node.put("outputTokens", usage.outputTokens());
+
+    if (usage.totalTokens() != null) {
+      node.put("totalTokens", usage.totalTokens());
+    }
+    if (usage.cacheReadTokens() != null) {
+      node.put("cacheReadTokens", usage.cacheReadTokens());
+    }
+    if (usage.cacheWriteTokens() != null) {
+      node.put("cacheWriteTokens", usage.cacheWriteTokens());
+    }
+    if (usage.reasoningTokens() != null) {
+      node.put("reasoningTokens", usage.reasoningTokens());
+    }
+
+    return node;
+  }
+
+  private TokenUsage readUsage(JsonNode node) {
+    return new TokenUsage(
+        longValue(node, "inputTokens"),
+        longValue(node, "outputTokens"),
+        optionalLong(node, "totalTokens"),
+        optionalLong(node, "cacheReadTokens"),
+        optionalLong(node, "cacheWriteTokens"),
+        optionalLong(node, "reasoningTokens")
+    );
+  }
+
+  private ObjectNode writeTotals(TokenUsageTotals totals) {
+    ObjectNode node = objectMapper.createObjectNode();
+    node.put("calls", totals.calls());
+    node.put("reportedCalls", totals.reportedCalls());
+    node.put("inputTokens", totals.inputTokens());
+    node.put("outputTokens", totals.outputTokens());
+    node.put("totalTokens", totals.totalTokens());
+    node.put("cacheReportedCalls", totals.cacheReportedCalls());
+    node.put("legacyUntracked", totals.legacyUntracked());
+
+    if (totals.cacheReadTokens() != null) {
+      node.put("cacheReadTokens", totals.cacheReadTokens());
+    }
+    if (totals.cacheWriteTokens() != null) {
+      node.put("cacheWriteTokens", totals.cacheWriteTokens());
+    }
+    if (totals.reasoningTokens() != null) {
+      node.put("reasoningTokens", totals.reasoningTokens());
+    }
+
+    return node;
+  }
+
+  private TokenUsageTotals readTotals(JsonNode node) {
+    return new TokenUsageTotals(
+        intValue(node, "calls"),
+        intValue(node, "reportedCalls"),
+        longValue(node, "inputTokens"),
+        longValue(node, "outputTokens"),
+        longValue(node, "totalTokens"),
+        optionalLong(node, "cacheReadTokens"),
+        optionalLong(node, "cacheWriteTokens"),
+        optionalLong(node, "reasoningTokens"),
+        intValue(node, "cacheReportedCalls"),
+        booleanValue(node, "legacyUntracked")
+    );
   }
 
   private ObjectNode writeFailure(LlmFailure failure) {

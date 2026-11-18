@@ -11,6 +11,7 @@ import com.labelhub.agent.zfr.runtime.llm.LlmStreamSubscriber;
 import com.labelhub.agent.zfr.runtime.llm.Message;
 import com.labelhub.agent.zfr.runtime.llm.MessageSource;
 import com.labelhub.agent.zfr.runtime.llm.StreamChunk;
+import com.labelhub.agent.zfr.runtime.llm.TokenUsage;
 import com.labelhub.agent.zfr.runtime.llm.ToolCallBlock;
 import com.labelhub.agent.zfr.runtime.llm.ToolSchema;
 import com.labelhub.agent.zfr.runtime.session.SessionEvent;
@@ -295,6 +296,9 @@ public final class ReactLoopAgent {
       LlmCallResult result = requestModel(buildRequest(schemas), cancellation,
           chunk -> listener.onChunk(turn, step, chunk));
 
+      // 每次请求都单独记录用量：重试也是一次真实计费，不能被后一次覆盖。
+      recordUsage(turn, step, result.usage());
+
       // 交给 runSteps 记录取消前的部分输出，不能在这里直接丢掉。
       if (result.finish() instanceof FinishReason.Aborted) {
         return result;
@@ -366,6 +370,16 @@ public final class ReactLoopAgent {
     }
 
     return subscriber.result().toCompletableFuture().join();
+  }
+
+  /** 用量只是审计事实：没带回 usage（网关不支持或未开启）就不写，不补零。 */
+  private void recordUsage(long turn, long step, TokenUsage usage) {
+    if (usage == null) {
+      return;
+    }
+
+    session.append(new SessionEventData.ModelUsage(
+        turn, step, "chat", options.model(), usage));
   }
 
   /**

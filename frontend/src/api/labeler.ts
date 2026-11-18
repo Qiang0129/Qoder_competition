@@ -25,6 +25,7 @@ import type {
   AssistantSkillSaveRequest,
   AssistantSkillSummary,
   AssistantToolEvent,
+  AssistantUsageEvent,
   AssignmentItem,
   BatchSubmitResponse,
   Draft,
@@ -52,6 +53,8 @@ export interface AssistantStreamHandlers {
   onSkillProposal?: (event: AssistantSkillProposalEvent) => void;
   /** 待确认的字段建议；应用前必须调 decideAssistantPatch 写审计 */
   onPatch?: (event: AssistantPatchEvent) => void;
+  /** 本轮 token 用量；done 之前下发，仅用于展示与提示 */
+  onUsage?: (event: AssistantUsageEvent) => void;
   onDone?: () => void;
   onError?: (error: Error) => void;
   signal?: AbortSignal;
@@ -371,6 +374,8 @@ export const labelerApi = {
           handlers.onSkillProposal?.(JSON.parse(parsed.data) as AssistantSkillProposalEvent);
         } else if (parsed.event === 'patch') {
           handlers.onPatch?.(JSON.parse(parsed.data) as AssistantPatchEvent);
+        } else if (parsed.event === 'usage') {
+          handlers.onUsage?.(JSON.parse(parsed.data) as AssistantUsageEvent);
         } else if (parsed.event === 'done') {
           doneEventReceived = true;
           handlers.onDone?.();
@@ -402,6 +407,9 @@ export const labelerApi = {
       }
       if (parsed?.event === 'skill_proposal') {
         handlers.onSkillProposal?.(JSON.parse(parsed.data) as AssistantSkillProposalEvent);
+      }
+      if (parsed?.event === 'usage') {
+        handlers.onUsage?.(JSON.parse(parsed.data) as AssistantUsageEvent);
       }
       if (parsed?.event === 'done') {
         doneEventReceived = true;

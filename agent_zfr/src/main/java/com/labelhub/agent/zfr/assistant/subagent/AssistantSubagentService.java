@@ -22,10 +22,13 @@ import com.labelhub.agent.zfr.runtime.llm.ContentBlock;
 import com.labelhub.agent.zfr.runtime.llm.Message;
 import com.labelhub.agent.zfr.runtime.llm.MessageSource;
 import com.labelhub.agent.zfr.runtime.llm.TextBlock;
+import com.labelhub.agent.zfr.runtime.llm.TokenUsageTotals;
+import com.labelhub.agent.zfr.runtime.session.ISessionLogStore;
 import com.labelhub.agent.zfr.runtime.session.SessionEvent;
 import com.labelhub.agent.zfr.runtime.session.SessionEventData;
 import com.labelhub.agent.zfr.runtime.session.SessionLog;
 import com.labelhub.agent.zfr.runtime.session.SessionMetadata;
+import com.labelhub.agent.zfr.runtime.session.SessionTokenUsage;
 import com.labelhub.agent.zfr.runtime.session.TurnEndReason;
 import com.labelhub.agent.zfr.runtime.tool.BoundedToolRuntime;
 import jakarta.annotation.PreDestroy;
@@ -42,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 /**
@@ -53,7 +57,9 @@ import org.springframework.stereotype.Service;
  *   - 步骤、工具调用、并发与总耗时都由 {@link SubagentBudget} 限制；
  *   - 子 Agent 只回传结构化结论，主助手负责汇总与面向标注员表达。
  *
- * 子会话不落盘：它只是一次检查的临时工作区，结论已经写进父会话的工具结果。
+ * 子会话照常写入会话库（agent_code 为 labeler-assistant-subagent，不会混进主对话列表），
+ * 并在轮次结束后提交状态；用量同时写进父会话的 subagent/usage 事件，
+ * 这样父会话统计不会因为「大头开销在子 Agent」而看起来偏低。
  */
 @Service
 public class AssistantSubagentService {
@@ -62,6 +68,10 @@ public class AssistantSubagentService {
       System.getLogger(AssistantSubagentService.class.getName());
 
   private static final String PROVIDER = "chat-completions";
+
+  /** 子会话的 agent_code：与主助手会话分开，避免污染标注员的对话列表。 */
+  private static final String CHILD_AGENT_CODE = "labeler-assistant-subagent";
+
   private static final int MAX_RESULT_SUMMARY_LENGTH = 600;
 
   private final ObjectMapper objectMapper;
@@ -71,6 +81,9 @@ public class AssistantSubagentService {
   private final AssistantAnswerValidator answerValidator;
   private final AssistantSkillCatalog skillCatalog;
 
+  /** 未配置存储时为 null：子会话退化为纯内存，与主会话降级口径一致。 */
+  private final ISessionLogStore sessionLogStore;
+
   private final ExecutorService executor;
 
   public AssistantSubagentService(
@@ -79,7 +92,8 @@ public class AssistantSubagentService {
       ChatCompletionsRuntimeFactory runtimeFactory,
       BackendModelConfigClient modelConfigClient,
       AssistantAnswerValidator answerValidator,
-      AssistantSkillCatalog skillCatalog
+      AssistantSkillCatalog skillCatalog,
+      ObjectProvider<ISessionLogStore> sessionLogStores
   ) {
     this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
     this.properties = Objects.requireNonNull(properties, "properties");
@@ -87,6 +101,7 @@ public class AssistantSubagentService {
     this.modelConfigClient = Objects.requireNonNull(modelConfigClient, "modelConfigClient");
     this.answerValidator = Objects.requireNonNull(answerValidator, "answerValidator");
     this.skillCatalog = Objects.requireNonNull(skillCatalog, "skillCatalog");
+    this.sessionLogStore = sessionLogStores == null ? null : sessionLogStores.getIfAvailable();
     this.executor = Executors.newCachedThreadPool(daemonThreads("zfr-subagent-"));
   }
 
@@ -247,10 +262,21 @@ public class AssistantSubagentService {
     long startedAt = System.nanoTime();
     String owner = labelerId == null || labelerId.isBlank() ? "labeler" : labelerId;
     String role = "subagent:" + profile.id();
+    String childSessionId = "subagent-" + profile.id() + "-" + UUID.randomUUID();
 
     try {
       ModelRuntimeConfig config = modelConfigClient.resolve();
       ILlmRuntimePort llm = createLlm(config);
+
+      SessionMetadata childMetadata = new SessionMetadata(
+          CHILD_AGENT_CODE,
+          parseId(snapshot.assignmentId()),
+          parseId(snapshot.taskId()),
+          parseId(snapshot.itemId()),
+          parseId(owner),
+          config.modelName(),
+          truncate(profile.displayName() + " · " + snapshot.taskTitle(), 255)
+      );
 
       // 子作用域只保留只读权限，再按角色工具名单收窄。
       List<String> tools = new ArrayList<>(profile.tools());
@@ -276,12 +302,7 @@ public class AssistantSubagentService {
       );
       IToolRuntimePort toolsWithBudget = new BoundedToolRuntime(base, permit::tryCall);
 
-      SessionLog session = new SessionLog(
-          "subagent-" + profile.id() + "-" + UUID.randomUUID(),
-          new SessionMetadata("labeler-assistant-subagent", null, null, null,
-              parseId(owner), config.modelName(), snapshot.taskTitle()),
-          null
-      );
+      SessionLog session = openChildSession(childSessionId, childMetadata);
       session.append(new SessionEventData.SystemMessage(new Message.System(
           "subagent-system",
           List.of(new TextBlock(systemPrompt(profile, owner))),
@@ -310,40 +331,41 @@ public class AssistantSubagentService {
       SubagentFindings findings = sink.get();
 
       if (findings != null) {
-        return SubagentResult.findings(profile, findings, steps, calls, elapsed);
+        return finish(session, childSessionId,
+            SubagentResult.findings(profile, findings, steps, calls, elapsed));
       }
 
       if (reason instanceof TurnEndReason.Completed) {
         String text = lastAssistantText(session);
-        return SubagentResult.incomplete(
+        return finish(session, childSessionId, SubagentResult.incomplete(
             profile,
             text.isBlank() ? "子 Agent 没有提交结构化结论" : truncate(text, MAX_RESULT_SUMMARY_LENGTH),
             steps,
             calls,
-            elapsed);
+            elapsed));
       }
 
       if (reason instanceof TurnEndReason.Aborted) {
-        return SubagentResult.failed(
+        return finish(session, childSessionId, SubagentResult.failed(
             profile, "error", "SUBAGENT_ABORTED",
-            "子 Agent 已被取消", elapsed);
+            "子 Agent 已被取消", elapsed));
       }
 
       if (reason instanceof TurnEndReason.MaxTokens) {
-        return SubagentResult.failed(
+        return finish(session, childSessionId, SubagentResult.failed(
             profile, "error", "SUBAGENT_MAX_TOKENS",
-            "子 Agent 达到输出上限，结论不完整", elapsed);
+            "子 Agent 达到输出上限，结论不完整", elapsed));
       }
 
       if (reason instanceof TurnEndReason.Error error) {
-        return SubagentResult.failed(
+        return finish(session, childSessionId, SubagentResult.failed(
             profile, "error", error.code(),
-            "子 Agent 未完成：" + error.message(), elapsed);
+            "子 Agent 未完成：" + error.message(), elapsed));
       }
 
-      return SubagentResult.failed(
+      return finish(session, childSessionId, SubagentResult.failed(
           profile, "error", "SUBAGENT_INCOMPLETE",
-          "子 Agent 没有正常结束本轮检查", elapsed);
+          "子 Agent 没有正常结束本轮检查", elapsed));
 
     } catch (RuntimeException failure) {
       LOG.log(System.Logger.Level.WARNING,
@@ -355,6 +377,54 @@ public class AssistantSubagentService {
           "子 Agent 无法启动：" + messageOf(failure),
           elapsedMillis(startedAt));
     }
+  }
+
+  /**
+   * 打开子会话：能落盘就落盘，存储不可用时退化为纯内存会话。
+   *
+   * 子会话只是复核过程的证据，拿不到存储不能影响复核结论。
+   */
+  private SessionLog openChildSession(String sessionId, SessionMetadata metadata) {
+    if (sessionLogStore == null) {
+      return new SessionLog(sessionId, metadata, null);
+    }
+
+    try {
+      return SessionLog.open(sessionId, metadata, sessionLogStore);
+    } catch (RuntimeException failure) {
+      LOG.log(System.Logger.Level.WARNING,
+          "subagent session restore failed; this review continues in memory: "
+              + failure.getMessage());
+      return new SessionLog(sessionId, metadata, null);
+    }
+  }
+
+  /**
+   * 收尾：附上子会话标识与用量，并提交会话状态。
+   *
+   * 统计与会话状态都只是证据，任何失败都不应该把已经拿到的复核结论变成失败。
+   */
+  private static SubagentResult finish(
+      SessionLog session,
+      String childSessionId,
+      SubagentResult result
+  ) {
+    TokenUsageTotals usage;
+
+    try {
+      usage = SessionTokenUsage.read(session).total();
+    } catch (RuntimeException failure) {
+      usage = TokenUsageTotals.EMPTY;
+    }
+
+    try {
+      session.commitState(result.status(), result.errorCode(), result.summary());
+    } catch (RuntimeException failure) {
+      LOG.log(System.Logger.Level.WARNING,
+          "subagent session state not saved: " + failure.getMessage());
+    }
+
+    return result.withUsage(childSessionId, usage);
   }
 
   private ILlmRuntimePort createLlm(ModelRuntimeConfig config) {

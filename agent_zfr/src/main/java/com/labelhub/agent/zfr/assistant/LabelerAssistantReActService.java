@@ -44,14 +44,17 @@ import com.labelhub.agent.zfr.runtime.llm.Message;
 import com.labelhub.agent.zfr.runtime.llm.MessageSource;
 import com.labelhub.agent.zfr.runtime.llm.StreamChunk;
 import com.labelhub.agent.zfr.runtime.llm.TextBlock;
+import com.labelhub.agent.zfr.runtime.llm.TokenUsageTotals;
 import com.labelhub.agent.zfr.runtime.llm.ToolCallBlock;
 import com.labelhub.agent.zfr.runtime.session.ISessionLogStore;
 import com.labelhub.agent.zfr.runtime.session.InterruptedSessionRecovery;
+import com.labelhub.agent.zfr.runtime.session.SessionEvent;
 import com.labelhub.agent.zfr.runtime.session.SessionEventData;
 import com.labelhub.agent.zfr.runtime.session.SessionLog;
 import com.labelhub.agent.zfr.runtime.session.SessionMetadata;
 import com.labelhub.agent.zfr.runtime.session.SessionState;
 import com.labelhub.agent.zfr.runtime.session.SessionStoreFailures;
+import com.labelhub.agent.zfr.runtime.session.SessionTokenUsage;
 import com.labelhub.agent.zfr.runtime.session.TurnEndReason;
 import com.labelhub.agent.zfr.runtime.tool.RuntimeTool;
 import com.labelhub.agent.zfr.runtime.tool.ToolExecutionResult;
@@ -270,7 +273,7 @@ public class LabelerAssistantReActService {
         historyClient,
         request.labelerId(),
         session.sessionId(),
-        extraTools(scope, snapshot, request.labelerId())
+        extraTools(scope, snapshot, request.labelerId(), session)
     );
 
     ReactLoopAgent agent = new ReactLoopAgent(
@@ -319,6 +322,8 @@ public class LabelerAssistantReActService {
 
     TurnEndReason reason = agent.runTurn(userMessage, cancellation.token(), listener);
     commitSessionState(session, reason);
+    // 用量在 done 之前下发：前端可以把它挂在「本轮已结束」的气泡下面。
+    sink.usage(usagePayload(session));
     finish(reason, answerLength.get(), sink);
   }
 
@@ -586,6 +591,72 @@ public class LabelerAssistantReActService {
     return node.toString();
   }
 
+  /**
+   * 本轮用量事件。
+   *
+   * 只下发事实，不做估值：网关没开 include_usage 时 calls 为 0，
+   * 前端据此隐藏或用 untrackedSteps 提示「本轮无法统计」。
+   */
+  private String usagePayload(SessionLog session) {
+    long turn = currentTurn(session);
+    SessionTokenUsage turnUsage = turn < 0
+        ? SessionTokenUsage.EMPTY
+        : SessionTokenUsage.readTurn(session, turn);
+    SessionTokenUsage sessionUsage = SessionTokenUsage.read(session);
+
+    ObjectNode node = objectMapper.createObjectNode();
+
+    if (turn >= 0) {
+      node.put("turn", turn);
+    }
+
+    node.set("turnTotals", usageTotals(turnUsage.total()));
+    node.set("sessionTotals", usageTotals(sessionUsage.total()));
+
+    if (turnUsage.untrackedCalls() > 0) {
+      node.put("untrackedSteps", turnUsage.untrackedCalls());
+    }
+
+    return node.toString();
+  }
+
+  private ObjectNode usageTotals(TokenUsageTotals totals) {
+    ObjectNode node = objectMapper.createObjectNode();
+    node.put("calls", totals.calls());
+    node.put("reportedCalls", totals.reportedCalls());
+    node.put("inputTokens", totals.inputTokens());
+    node.put("outputTokens", totals.outputTokens());
+    node.put("totalTokens", totals.totalTokens());
+
+    // 可选字段未知时不写：前端不用区分 0 与「网关没报」。
+    if (totals.cacheReadTokens() != null) {
+      node.put("cacheReadTokens", totals.cacheReadTokens());
+    }
+    if (totals.cacheWriteTokens() != null) {
+      node.put("cacheWriteTokens", totals.cacheWriteTokens());
+    }
+    if (totals.reasoningTokens() != null) {
+      node.put("reasoningTokens", totals.reasoningTokens());
+    }
+
+    return node;
+  }
+
+  /** 最近的轮次编号；还没有结束过任何一轮时返回 -1。 */
+  private static long currentTurn(SessionLog session) {
+    List<SessionEvent> events = session.events();
+
+    for (int index = events.size() - 1; index >= 0; index--) {
+      SessionEventData data = events.get(index).data();
+
+      if (data instanceof SessionEventData.TurnEnd end) {
+        return end.turn();
+      }
+    }
+
+    return -1L;
+  }
+
   private static String textOf(List<ContentBlock> content) {
     StringBuilder builder = new StringBuilder();
 
@@ -706,7 +777,8 @@ public class LabelerAssistantReActService {
   private List<RuntimeTool> extraTools(
       AssistantToolScope scope,
       AssignmentSnapshot snapshot,
-      String labelerId
+      String labelerId,
+      SessionLog session
   ) {
     if (!properties.getZfr().getSubagents().isEnabled()
         || !scope.permissions().grants(AssistantPermissionPolicy.REVIEW)) {
@@ -716,7 +788,7 @@ public class LabelerAssistantReActService {
     SubagentBudget budget = new SubagentBudget(properties.getZfr().getSubagents());
 
     return List.of(new DelegateReviewTool(
-        snapshot, objectMapper, subagentService, scope, budget, labelerId));
+        snapshot, objectMapper, subagentService, scope, budget, labelerId, session));
   }
 
   private void seedHistory(
@@ -875,6 +947,11 @@ public class LabelerAssistantReActService {
     /** 待确认的规范草稿；写盘同样要标注员确认。 */
     private void skillProposal(String payload) {
       event("skill_proposal", payload);
+    }
+
+    /** 本轮 token 用量；在 done 之前下发，前端挂在气泡下方。 */
+    private void usage(String payload) {
+      event("usage", payload);
     }
 
     private void done() {

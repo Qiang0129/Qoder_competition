@@ -28,7 +28,8 @@ labelhub:
     request-timeout-ms: ${LABELHUB_ZFR_REQUEST_TIMEOUT_MS:120000}
     idle-timeout-ms: ${LABELHUB_ZFR_IDLE_TIMEOUT_MS:60000}
     max-tokens-field: ${LABELHUB_ZFR_MAX_TOKENS_FIELD:}
-    include-usage: ${LABELHUB_ZFR_INCLUDE_USAGE:false}
+    # 用量统计依赖 stream_options.include_usage：默认开启，否则每轮都能聊但 token 全是空的
+    include-usage: ${LABELHUB_ZFR_INCLUDE_USAGE:true}
     send-reasoning-effort: ${LABELHUB_ZFR_SEND_REASONING_EFFORT:false}
     send-temperature: ${LABELHUB_ZFR_SEND_TEMPERATURE:true}
     # 请求前压缩：开启后用一次独立模型调用生成检查点摘要（保留关键规则、标注员纠正、

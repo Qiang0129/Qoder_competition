@@ -83,7 +83,7 @@ public final class LlmContextSummarizer implements ContextSummarizer {
   }
 
   @Override
-  public String summarize(SummarizationInput input, CancellationToken cancellation) {
+  public SummaryOutput summarize(SummarizationInput input, CancellationToken cancellation) {
     Objects.requireNonNull(input, "input");
     Objects.requireNonNull(cancellation, "cancellation");
 
@@ -172,7 +172,8 @@ public final class LlmContextSummarizer implements ContextSummarizer {
       throw new IllegalStateException("summary is empty");
     }
 
-    return summary;
+    // 摘要调用也是真实计费：把模型与用量带回调用方，由它写成 model/usage 事件。
+    return new SummaryOutput(summary, model, result.usage());
   }
 
   private static String requireText(String value, String name) {

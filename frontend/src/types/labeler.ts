@@ -510,6 +510,36 @@ export interface AssistantSkillProposalEvent {
   existing?: boolean;
 }
 
+/**
+ * 一段已报告 token 用量的汇总。
+ *
+ * 缺失的可选字段表示网关没有上报，不等于 0；前端不要把 undefined 当成无消耗。
+ */
+export interface AssistantUsageTotals {
+  /** 发生的模型调用次数（含重试、摘要调用） */
+  calls: number;
+  /** 真正带回用量的调用次数 */
+  reportedCalls: number;
+  /** 未缓存的输入 token */
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
+}
+
+/** 本轮 token 用量事件；turnTotals 已合并摘要与子 Agent 消耗 */
+export interface AssistantUsageEvent {
+  /** 本轮编号；没有结束过任何一轮时缺省 */
+  turn?: number;
+  turnTotals: AssistantUsageTotals;
+  /** 会话累计用量（整个会话的全部轮次） */
+  sessionTotals: AssistantUsageTotals;
+  /** 本轮没有带回用量的步骤数，用于提示「无法完整统计」 */
+  untrackedSteps?: number;
+}
+
 /** 任务市场分页查询参数 */
 export interface MarketTasksQuery {
   keyword?: string;
