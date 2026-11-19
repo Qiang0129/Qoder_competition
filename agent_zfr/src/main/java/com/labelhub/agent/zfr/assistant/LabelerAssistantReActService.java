@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.agent.zfr.assistant.api.AssistantAnswerRequest;
+import com.labelhub.agent.zfr.assistant.api.AssistantSteerRequest;
 import com.labelhub.agent.zfr.assistant.history.AssistantHistoryClient;
 import com.labelhub.agent.zfr.assistant.interaction.AssistantInteractionRegistry;
 import com.labelhub.agent.zfr.assistant.interaction.AssistantQuestion;
@@ -19,6 +20,8 @@ import com.labelhub.agent.zfr.assistant.skill.AssistantSkillBridge;
 import com.labelhub.agent.zfr.assistant.skill.AssistantSkillCatalog;
 import com.labelhub.agent.zfr.assistant.skill.AssistantSkillCatalog.LoadedSkill;
 import com.labelhub.agent.zfr.assistant.skill.AssistantSkillProposal;
+import com.labelhub.agent.zfr.assistant.steer.AssistantSteerRegistry;
+import com.labelhub.agent.zfr.assistant.steer.AssistantSteerRegistry.SteerOutcome;
 import com.labelhub.agent.zfr.assistant.subagent.AssistantSubagentService;
 import com.labelhub.agent.zfr.assistant.subagent.SubagentBudget;
 import com.labelhub.agent.zfr.assistant.tool.AssistantTools;
@@ -50,14 +53,19 @@ import com.labelhub.agent.zfr.runtime.session.ISessionLogStore;
 import com.labelhub.agent.zfr.runtime.session.InterruptedSessionRecovery;
 import com.labelhub.agent.zfr.runtime.session.SessionEvent;
 import com.labelhub.agent.zfr.runtime.session.SessionEventData;
+import com.labelhub.agent.zfr.runtime.session.SessionInbox;
 import com.labelhub.agent.zfr.runtime.session.SessionLog;
 import com.labelhub.agent.zfr.runtime.session.SessionMetadata;
 import com.labelhub.agent.zfr.runtime.session.SessionState;
 import com.labelhub.agent.zfr.runtime.session.SessionStoreFailures;
 import com.labelhub.agent.zfr.runtime.session.SessionTokenUsage;
 import com.labelhub.agent.zfr.runtime.session.TurnEndReason;
+import com.labelhub.agent.zfr.runtime.telemetry.IRuntimeTelemetry;
 import com.labelhub.agent.zfr.runtime.tool.RuntimeTool;
 import com.labelhub.agent.zfr.runtime.tool.ToolExecutionResult;
+import com.labelhub.agent.zfr.runtime.tool.output.IToolOutputStore;
+import com.labelhub.agent.zfr.runtime.tool.output.ReadToolResultTool;
+import com.labelhub.agent.zfr.runtime.tool.output.ToolResultSizePolicy;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
@@ -98,6 +106,9 @@ public class LabelerAssistantReActService {
   private static final int TOOL_ARGUMENT_PREVIEW = 400;
   private static final int TOOL_RESULT_PREVIEW = 500;
 
+  /** 补充指令在 SSE 里的正文预览上限；完整正文已在会话事件中。 */
+  private static final int INBOX_PREVIEW = 200;
+
   /** 只用 /规范名 触发时需要补的默认诉求。 */
   private static final String DEFAULT_SKILL_QUESTION =
       "请先按这条规范说明判定标准，再针对我当前的作业给出建议。";
@@ -112,9 +123,14 @@ public class LabelerAssistantReActService {
   private final AssistantInteractionRegistry interactions;
   private final AssistantHistoryClient historyClient;
   private final AssistantSubagentService subagentService;
+  private final AssistantSteerRegistry steers;
+  private final IRuntimeTelemetry telemetry;
 
   /** 未配置会话存储时为 null，此时每轮新建内存日志。 */
   private final ISessionLogStore sessionLogStore;
+
+  /** 工具正文存储；未开启时为空，长结果保持原样且不注册 read_tool_result。 */
+  private final IToolOutputStore toolOutputStore;
 
   public LabelerAssistantReActService(
       ObjectMapper objectMapper,
@@ -127,7 +143,10 @@ public class LabelerAssistantReActService {
       AssistantInteractionRegistry interactions,
       AssistantHistoryClient historyClient,
       AssistantSubagentService subagentService,
-      ObjectProvider<ISessionLogStore> sessionLogStores
+      ObjectProvider<ISessionLogStore> sessionLogStores,
+      AssistantSteerRegistry steers,
+      IRuntimeTelemetry telemetry,
+      ObjectProvider<IToolOutputStore> toolOutputStores
   ) {
     this.objectMapper = objectMapper;
     this.properties = properties;
@@ -140,6 +159,9 @@ public class LabelerAssistantReActService {
     this.historyClient = historyClient;
     this.subagentService = subagentService;
     this.sessionLogStore = sessionLogStores.getIfAvailable();
+    this.steers = steers;
+    this.telemetry = telemetry;
+    this.toolOutputStore = toolOutputStores.getIfAvailable();
   }
 
   /** 返回写 SSE 的响应体；异常统一转换为 error 事件。 */
@@ -259,7 +281,7 @@ public class LabelerAssistantReActService {
       }
     };
 
-    IToolRuntimePort tools = AssistantTools.createRuntime(
+    IToolRuntimePort tools = withResultBudget(AssistantTools.createRuntime(
         snapshot,
         objectMapper,
         answerValidator,
@@ -274,7 +296,10 @@ public class LabelerAssistantReActService {
         request.labelerId(),
         session.sessionId(),
         extraTools(scope, snapshot, request.labelerId(), session)
-    );
+    ));
+
+    // 补充指令信箱：关闭时不创建，/steer 一律按「没有运行中的一轮」处理。
+    SessionInbox inbox = openInbox(session, sink);
 
     ReactLoopAgent agent = new ReactLoopAgent(
         "labeler-assistant",
@@ -283,8 +308,13 @@ public class LabelerAssistantReActService {
         session,
         llm,
         tools,
-        compactor(config, llm)
+        compactor(config, llm),
+        inbox,
+        telemetry
     );
+
+    // 只在本轮执行期间可被 /steer 命中；注销以对象身份为准。
+    steers.register(session.sessionId(), agent);
 
     AtomicInteger answerLength = new AtomicInteger();
     Map<String, Long> toolStartedAt = new ConcurrentHashMap<>();
@@ -320,7 +350,15 @@ public class LabelerAssistantReActService {
         new MessageSource.User()
     );
 
-    TurnEndReason reason = agent.runTurn(userMessage, cancellation.token(), listener);
+    TurnEndReason reason;
+
+    try {
+      reason = agent.runTurn(userMessage, cancellation.token(), listener);
+    } finally {
+      // 先注销入口再收尾：本轮已经不会再领取新的补充指令。
+      steers.unregister(session.sessionId(), agent);
+    }
+
     commitSessionState(session, reason);
     // 用量在 done 之前下发：前端可以把它挂在「本轮已结束」的气泡下面。
     sink.usage(usagePayload(session));
@@ -457,6 +495,102 @@ public class LabelerAssistantReActService {
     }
 
     return interactions.answer(request.sessionKey(), request.requestId().trim(), payload.toString());
+  }
+
+  /**
+   * 接住运行中补充指令。
+   *
+   * 只做入队：真正的领取发生在循环的步骤边界，前端通过 SSE 的 inbox 事件
+   * 观察「已排队 / 已领取 / 未执行」三种状态。
+   */
+  public SteerOutcome steer(AssistantSteerRequest request) {
+    if (request == null) {
+      throw new IllegalArgumentException("steer request is required");
+    }
+    if (!properties.getZfr().getInbox().isEnabled()) {
+      return new SteerOutcome(
+          SteerOutcome.Status.BUSY,
+          null,
+          "运行中补充指令已关闭，请作为新消息发送");
+    }
+
+    String question = normalizeQuestion(request.message());
+    String sessionKey = normalizeSessionKey(request.sessionKey());
+
+    if (sessionKey == null) {
+      throw new IllegalArgumentException("sessionKey is required");
+    }
+
+    return steers.steer(sessionKey, new Message.User(
+        "steer-" + UUID.randomUUID(),
+        List.of(new TextBlock(question)),
+        new MessageSource.User()
+    ));
+  }
+
+  /** 按配置创建信箱，并把排队/领取/未执行推成 SSE inbox 事件。 */
+  private SessionInbox openInbox(SessionLog session, SseSink sink) {
+    if (!properties.getZfr().getInbox().isEnabled()) {
+      return null;
+    }
+
+    SessionInbox inbox = new SessionInbox(
+        session, properties.getZfr().getInbox().getMaxPending());
+
+    inbox.listener(new SessionInbox.Listener() {
+      @Override
+      public void queued(Message.User message) {
+        emitInbox(sink, "queued", message);
+      }
+
+      @Override
+      public void claimed(Message.User message) {
+        emitInbox(sink, "claimed", message);
+      }
+
+      @Override
+      public void unclaimed(String messageId) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("state", "unclaimed");
+        node.put("messageId", messageId);
+        sink.inbox(node.toString());
+      }
+    });
+
+    return inbox;
+  }
+
+  /** 超长结果只在工具运行层缩略，循环与各工具无需感知存储。 */
+  private IToolRuntimePort withResultBudget(IToolRuntimePort tools) {
+    AgentZfrProperties.ToolOutput output = properties.getZfr().getToolOutput();
+
+    if (toolOutputStore == null || !output.isEnabled() || output.getMaxInlineTokens() <= 0) {
+      return tools;
+    }
+
+    return new ToolResultSizePolicy(
+        tools, toolOutputStore, new TokenEstimator(), output.getMaxInlineTokens());
+  }
+
+  private void emitInbox(SseSink sink, String state, Message.User message) {
+    ObjectNode node = objectMapper.createObjectNode();
+    node.put("state", state);
+    node.put("messageId", message.id());
+    node.put("text", truncate(textOf(message), INBOX_PREVIEW));
+    sink.inbox(node.toString());
+  }
+
+  /** 补充指令只推预览：正文已经作为用户消息写入会话，无需重复传输。 */
+  private static String textOf(Message.User message) {
+    StringBuilder text = new StringBuilder();
+
+    for (ContentBlock block : message.content()) {
+      if (block instanceof TextBlock value) {
+        text.append(value.text());
+      }
+    }
+
+    return text.toString();
   }
 
   /** 系统提示词只描述角色与规则：规范目录随每轮上下文刷新，不写死在会话开头。 */
@@ -771,8 +905,10 @@ public class LabelerAssistantReActService {
   /**
    * 本轮额外注册的工具。
    *
-   * 子 Agent 复核需要 backend 下发 review 权限，并且每轮单独一份预算：
-   * 运行次数、并发、步骤与工具调用都由它约束，不会跨轮累积。
+   * read_tool_result 只在结果存储开启时注册：没有缩略就不会出现恢复地址，
+   * 一个永远失败的读取工具只会误导模型。子 Agent 复核需要 backend 下发
+   * review 权限，并且每轮单独一份预算：运行次数、并发、步骤与工具调用都由
+   * 它约束，不会跨轮累积。
    */
   private List<RuntimeTool> extraTools(
       AssistantToolScope scope,
@@ -780,15 +916,24 @@ public class LabelerAssistantReActService {
       String labelerId,
       SessionLog session
   ) {
-    if (!properties.getZfr().getSubagents().isEnabled()
-        || !scope.permissions().grants(AssistantPermissionPolicy.REVIEW)) {
-      return List.of();
+    List<RuntimeTool> tools = new ArrayList<>();
+    AgentZfrProperties.ToolOutput output = properties.getZfr().getToolOutput();
+
+    if (toolOutputStore != null
+        && output.isEnabled()
+        && scope.allows(ReadToolResultTool.NAME)) {
+      tools.add(new ReadToolResultTool(
+          toolOutputStore, objectMapper, output.getMaxReadCharacters()));
     }
 
-    SubagentBudget budget = new SubagentBudget(properties.getZfr().getSubagents());
+    if (properties.getZfr().getSubagents().isEnabled()
+        && scope.permissions().grants(AssistantPermissionPolicy.REVIEW)) {
+      SubagentBudget budget = new SubagentBudget(properties.getZfr().getSubagents());
+      tools.add(new DelegateReviewTool(
+          snapshot, objectMapper, subagentService, scope, budget, labelerId, session));
+    }
 
-    return List.of(new DelegateReviewTool(
-        snapshot, objectMapper, subagentService, scope, budget, labelerId, session));
+    return List.copyOf(tools);
   }
 
   private void seedHistory(
@@ -909,7 +1054,7 @@ public class LabelerAssistantReActService {
 
     private final Writer writer;
     private final CancellationSource cancellation;
-    private boolean broken;
+    private volatile boolean broken;
 
     private SseSink(Writer writer, CancellationSource cancellation) {
       this.writer = writer;
@@ -954,6 +1099,16 @@ public class LabelerAssistantReActService {
       event("usage", payload);
     }
 
+    /**
+     * 补充指令的排队/领取/未执行；payload 是 JSON 字符串。
+     *
+     * 这个事件可能从 /steer 请求线程写入，因此写入口统一加锁，
+     * 避免与模型增量输出交错成半截 SSE 帧。
+     */
+    private void inbox(String payload) {
+      event("inbox", payload);
+    }
+
     private void done() {
       event("done", "DONE");
     }
@@ -963,21 +1118,23 @@ public class LabelerAssistantReActService {
     }
 
     private void event(String event, String data) {
-      if (broken) {
-        return;
-      }
+      synchronized (this) {
+        if (broken) {
+          return;
+        }
 
-      try {
-        writer.write("event: ");
-        writer.write(event);
-        writer.write("\n");
-        writeData(data);
-        writer.write("\n");
-        writer.flush();
-      } catch (IOException failure) {
-        // 写失败说明连接已断开，本轮不再继续。
-        broken = true;
-        cancellation.cancel();
+        try {
+          writer.write("event: ");
+          writer.write(event);
+          writer.write("\n");
+          writeData(data);
+          writer.write("\n");
+          writer.flush();
+        } catch (IOException failure) {
+          // 写失败说明连接已断开，本轮不再继续。
+          broken = true;
+          cancellation.cancel();
+        }
       }
     }
 

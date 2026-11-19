@@ -41,6 +41,7 @@ import type {
   AssistantAnswerItem,
   AssistantConversation,
   AssistantConversationSummary,
+  AssistantInboxEvent,
   AssistantPatchEvent,
   AssistantPatchItem,
   AssistantQuestionEvent,
@@ -100,6 +101,8 @@ interface AssistantMessage {
   skillProposalDecisions?: Record<string, 'saved' | 'dismissed'>;
   /** 本轮 token 用量;done 之前下发,只用于展示 */
   usage?: AssistantUsageEvent;
+  /** 本轮的补充指令状态;同一 messageId 合并成一条 */
+  inbox?: AssistantInboxEvent[];
 }
 
 /** 几条引导问题,标注员卡壳时点击直接发送,降低开口成本 */
@@ -239,6 +242,8 @@ export default function LabelerAssistantPanel({
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
   const [pending, setPending] = useState(false);
+  /** 正在提交补充指令;不影响本轮 SSE 的 pending 状态 */
+  const [steering, setSteering] = useState(false);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   /** 当前会话键;为空时后端会使用该标注员的当前会话 */
   const [sessionKey, setSessionKey] = useState<string | null>(null);
@@ -406,10 +411,57 @@ export default function LabelerAssistantPanel({
     return () => cancelAnimationFrame(frame);
   }, [open, scrollToBottom]);
 
+  /**
+   * 运行中补充指令。
+   *
+   * 本轮 SSE 连接不能复用来发新请求：这里只把一句话排队，
+   * agent 在下一个步骤边界领取，并在当前 SSE 上回传 inbox 状态。
+   */
+  const steer = useCallback(
+    async (text: string) => {
+      if (!sessionKey) {
+        message.error('会话还未就绪，请关闭面板重新打开后再试。');
+        return;
+      }
+
+      setSteering(true);
+
+      try {
+        await labelerApi.steerAssistant({ sessionKey, message: text });
+        // 服务端在领取时才写用户消息，这里先本地挂一条，保证发完立刻可见。
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: idSeed.current++,
+            role: 'user',
+            content: text,
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+        setInput('');
+        scrollToBottom(true);
+      } catch (error) {
+        // 409 表示本轮已结束或已收尾：提示改用普通发送，不重试。
+        message.error(
+          getApiErrorMessage(error, '补充指令没有被接收，请等本轮结束后重新发送。'),
+        );
+      } finally {
+        setSteering(false);
+      }
+    },
+    [message, scrollToBottom, sessionKey],
+  );
+
   const send = useCallback(
     async (raw?: string) => {
       const text = (raw ?? input).trim();
-      if (!text || pending || historyLoading) return;
+      if (!text || historyLoading) return;
+
+      // 本轮还在跑：作为补充指令排队，不新开一轮，也不打断当前 SSE。
+      if (pending) {
+        await steer(text);
+        return;
+      }
       const now = new Date();
       const time = now.toISOString();
       const userMsg: AssistantMessage = {
@@ -517,6 +569,16 @@ export default function LabelerAssistantPanel({
                 ),
               );
             },
+            onInbox: (event) => {
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === assistantId
+                    ? { ...msg, inbox: mergeInboxEvent(msg.inbox, event) }
+                    : msg,
+                ),
+              );
+              scrollToBottom();
+            },
           },
         );
       } catch (error) {
@@ -546,7 +608,7 @@ export default function LabelerAssistantPanel({
         scrollToBottom();
       }
     },
-    [historyLoading, input, item.assignmentId, message, messages, pending, scrollToBottom, sessionKey],
+    [historyLoading, input, item.assignmentId, message, messages, pending, scrollToBottom, sessionKey, steer],
   );
 
   /**
@@ -1302,6 +1364,23 @@ export default function LabelerAssistantPanel({
                       {msg.role === 'assistant' && msg.usage ? (
                         <div className="labeler-assistant-usage">{formatUsage(msg.usage)}</div>
                       ) : null}
+                      {msg.role === 'assistant' && msg.inbox?.length ? (
+                        <div className="labeler-assistant-inbox">
+                          {msg.inbox.map((item) => (
+                            <div
+                              key={item.messageId}
+                              className={`labeler-assistant-inbox-item is-${item.state}`}
+                            >
+                              <span className="labeler-assistant-inbox-state">
+                                {inboxStateLabel(item.state)}
+                              </span>
+                              {item.text ? (
+                                <span className="labeler-assistant-inbox-text">{item.text}</span>
+                              ) : null}
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
                       {msg.role === 'assistant' && msg.patches?.length ? (
                         <div className="labeler-assistant-patches">
                           {msg.patches.map((patch) => (
@@ -1410,16 +1489,16 @@ export default function LabelerAssistantPanel({
                       send();
                     }
                   }}
-                  placeholder="输入你的问题…"
+                  placeholder={pending ? '本轮仍在执行，发送即作为补充指令，下一步生效…' : '输入你的问题…'}
                   autoSize={{ minRows: 1, maxRows: 4 }}
-                  disabled={pending || historyLoading}
+                  disabled={historyLoading}
                   maxLength={500}
                   className="labeler-assistant-textarea"
                 />
                 <button
                   type="button"
                   className="labeler-assistant-send-btn"
-                  disabled={!input.trim() || pending || historyLoading}
+                  disabled={!input.trim() || historyLoading || steering}
                   onClick={() => send()}
                   aria-label="发送"
                 >
@@ -1548,6 +1627,32 @@ function upsertToolActivity(
   else list.push(next);
 
   return list;
+}
+
+/**
+ * 合并补充指令状态。
+ *
+ * 同一条指令会先后出现 queued / claimed（或 unclaimed），
+ * 按 messageId 覆盖而不是追加，避免同一句话在界面上出现三次。
+ */
+function mergeInboxEvent(
+  inbox: AssistantInboxEvent[] | undefined,
+  event: AssistantInboxEvent,
+): AssistantInboxEvent[] {
+  const list = inbox ? [...inbox] : [];
+  const index = list.findIndex((item) => item.messageId === event.messageId);
+
+  if (index >= 0) list[index] = { ...list[index], ...event, text: event.text ?? list[index].text };
+  else list.push(event);
+
+  return list;
+}
+
+/** 补充指令状态的中文说明;未执行必须明确提示,否则标注员会以为已经生效 */
+function inboxStateLabel(state: AssistantInboxEvent['state']): string {
+  if (state === 'queued') return '已插队，下一步生效';
+  if (state === 'claimed') return '已加入本轮上下文';
+  return '本轮未执行，请重新发送';
 }
 
 /** 把已提交的回答压成一行摘要，回答后保留可回看的痕迹 */

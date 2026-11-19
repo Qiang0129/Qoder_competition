@@ -43,6 +43,11 @@ public final class TokenEstimator {
     return (int) Math.min(Integer.MAX_VALUE, tokens);
   }
 
+  /** 只估算一段正文；工具结果大小策略用它判断是否需要缩略。 */
+  public int estimateContent(List<ContentBlock> content) {
+    return (int) Math.min(Integer.MAX_VALUE, contentTokens(content));
+  }
+
   private long contentTokens(List<ContentBlock> content) {
     long tokens = 0;
 

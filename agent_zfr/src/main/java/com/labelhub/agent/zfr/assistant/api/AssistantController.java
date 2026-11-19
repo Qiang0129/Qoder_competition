@@ -2,6 +2,7 @@ package com.labelhub.agent.zfr.assistant.api;
 
 import com.labelhub.agent.zfr.assistant.LabelerAssistantReActService;
 import com.labelhub.agent.zfr.assistant.model.AssistantChatRequest;
+import com.labelhub.agent.zfr.assistant.steer.AssistantSteerRegistry.SteerOutcome;
 import com.labelhub.agent.zfr.assistant.skill.AssistantSkillCatalog;
 import com.labelhub.agent.zfr.assistant.skill.AssistantSkillCatalog.LoadedSkill;
 import com.labelhub.agent.zfr.assistant.skill.AssistantSkillCatalog.SkillSummary;
@@ -68,6 +69,49 @@ public class AssistantController {
     return ResponseEntity.ok()
         .contentType(MediaType.TEXT_EVENT_STREAM)
         .body(service.stream(request));
+  }
+
+  /**
+   * 运行中补充指令。
+   *
+   * 不打断已经发出的模型请求：消息先入队并落盘「已排队」事件，
+   * 由 ReAct 循环在下一个步骤边界领取；结果通过原 SSE 连接回传。
+   * 202 表示已排队，409 表示本轮已结束或已收尾，400 表示入参不合法。
+   */
+  @PostMapping(path = "/steer")
+  public ResponseEntity<Map<String, String>> steer(
+      @RequestHeader(name = INTERNAL_TOKEN_HEADER, required = false) String token,
+      @RequestBody(required = false) AssistantSteerRequest request
+  ) {
+    if (!tokenMatches(token)) {
+      return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+    }
+
+    if (request == null) {
+      return ResponseEntity.badRequest().build();
+    }
+
+    SteerOutcome outcome;
+
+    try {
+      outcome = service.steer(request);
+    } catch (IllegalArgumentException invalid) {
+      return ResponseEntity.badRequest()
+          .body(Map.of("detail", invalid.getMessage() == null ? "invalid request" : invalid.getMessage()));
+    }
+
+    HttpStatus status = switch (outcome.status()) {
+      case QUEUED -> HttpStatus.ACCEPTED;
+      case NOT_RUNNING, BUSY -> HttpStatus.CONFLICT;
+      case INVALID -> HttpStatus.BAD_REQUEST;
+    };
+
+    if (outcome.messageId() == null) {
+      return ResponseEntity.status(status).body(Map.of("detail", outcome.detail()));
+    }
+
+    return ResponseEntity.status(status)
+        .body(Map.of("messageId", outcome.messageId(), "detail", outcome.detail()));
   }
 
   /**

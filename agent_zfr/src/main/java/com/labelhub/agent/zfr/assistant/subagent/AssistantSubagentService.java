@@ -30,6 +30,7 @@ import com.labelhub.agent.zfr.runtime.session.SessionLog;
 import com.labelhub.agent.zfr.runtime.session.SessionMetadata;
 import com.labelhub.agent.zfr.runtime.session.SessionTokenUsage;
 import com.labelhub.agent.zfr.runtime.session.TurnEndReason;
+import com.labelhub.agent.zfr.runtime.telemetry.IRuntimeTelemetry;
 import com.labelhub.agent.zfr.runtime.tool.BoundedToolRuntime;
 import jakarta.annotation.PreDestroy;
 import java.util.ArrayList;
@@ -86,6 +87,9 @@ public class AssistantSubagentService {
 
   private final ExecutorService executor;
 
+  /** 子 Agent 也上报 turn/step/model/tool：否则父会话的耗时无法解释。 */
+  private final IRuntimeTelemetry telemetry;
+
   public AssistantSubagentService(
       ObjectMapper objectMapper,
       AgentZfrProperties properties,
@@ -93,7 +97,8 @@ public class AssistantSubagentService {
       BackendModelConfigClient modelConfigClient,
       AssistantAnswerValidator answerValidator,
       AssistantSkillCatalog skillCatalog,
-      ObjectProvider<ISessionLogStore> sessionLogStores
+      ObjectProvider<ISessionLogStore> sessionLogStores,
+      IRuntimeTelemetry telemetry
   ) {
     this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
     this.properties = Objects.requireNonNull(properties, "properties");
@@ -102,6 +107,7 @@ public class AssistantSubagentService {
     this.answerValidator = Objects.requireNonNull(answerValidator, "answerValidator");
     this.skillCatalog = Objects.requireNonNull(skillCatalog, "skillCatalog");
     this.sessionLogStore = sessionLogStores == null ? null : sessionLogStores.getIfAvailable();
+    this.telemetry = telemetry == null ? IRuntimeTelemetry.NOOP : telemetry;
     this.executor = Executors.newCachedThreadPool(daemonThreads("zfr-subagent-"));
   }
 
@@ -315,7 +321,10 @@ public class AssistantSubagentService {
           loopOptions(config, profile),
           session,
           llm,
-          toolsWithBudget
+          toolsWithBudget,
+          null,
+          null,
+          telemetry
       );
 
       Message.User task = new Message.User(

@@ -128,6 +128,15 @@ public class AgentZfrProperties {
     /** 会话事件日志的落盘存储，关闭后回到每轮一个内存会话。 */
     private Session session = new Session();
 
+    /** 运行中补充指令（Inbox）的排队上限与开关。 */
+    private Inbox inbox = new Inbox();
+
+    /** 超长工具结果的保存与读取。 */
+    private ToolOutput toolOutput = new ToolOutput();
+
+    /** OpenTelemetry 运行观察；默认关闭，关闭时不创建线程与网络传输。 */
+    private Telemetry telemetry = new Telemetry();
+
     public String getPromptsDir() {
       return promptsDir;
     }
@@ -270,6 +279,191 @@ public class AgentZfrProperties {
 
     public void setSession(Session session) {
       this.session = session;
+    }
+
+    public Inbox getInbox() {
+      return inbox;
+    }
+
+    public void setInbox(Inbox inbox) {
+      this.inbox = inbox;
+    }
+
+    public ToolOutput getToolOutput() {
+      return toolOutput;
+    }
+
+    public void setToolOutput(ToolOutput toolOutput) {
+      this.toolOutput = toolOutput;
+    }
+
+    public Telemetry getTelemetry() {
+      return telemetry;
+    }
+
+    public void setTelemetry(Telemetry telemetry) {
+      this.telemetry = telemetry;
+    }
+  }
+
+  /**
+   * 运行中补充指令。
+   *
+   * 回复过程中再次发送的文字先入队，在下一个 ReAct 步骤边界领取；
+   * 已经发出的模型请求保持原样，不会被中途改写。
+   */
+  public static class Inbox {
+
+    /** 关闭后 "/steer" 直接拒绝，前端只能等本轮结束后再提问。 */
+    private boolean enabled = true;
+
+    /** 单轮最多排队多少条；与参考实现一致，避免无限堆积。 */
+    private int maxPending = 16;
+
+    public boolean isEnabled() {
+      return enabled;
+    }
+
+    public void setEnabled(boolean enabled) {
+      this.enabled = enabled;
+    }
+
+    public int getMaxPending() {
+      return maxPending;
+    }
+
+    public void setMaxPending(int maxPending) {
+      this.maxPending = maxPending;
+    }
+  }
+
+  /**
+   * 超长工具结果的大小管理。
+   *
+   * 超过预算时只把「头尾预览 + 恢复地址」交给模型，全文另存文件；
+   * 模型需要细节时调用 read_tool_result 分页读取。
+   */
+  public static class ToolOutput {
+
+    /** 关闭后新结果不再缩略，但 read_tool_result 仍可读取历史会话的已保存结果。 */
+    private boolean enabled = true;
+
+    /** 全文保存目录；与会话日志同机，容器重建后需要保留该目录。 */
+    private String dir = "agent_zfr/tool-results";
+
+    /** 单条工具结果允许内联的估算 token；0 表示关闭缩略。 */
+    private int maxInlineTokens = 4096;
+
+    /** read_tool_result 单页最多返回的 Unicode 码点数。 */
+    private int maxReadCharacters = 4096;
+
+    public boolean isEnabled() {
+      return enabled;
+    }
+
+    public void setEnabled(boolean enabled) {
+      this.enabled = enabled;
+    }
+
+    public String getDir() {
+      return dir;
+    }
+
+    public void setDir(String dir) {
+      this.dir = dir;
+    }
+
+    public int getMaxInlineTokens() {
+      return maxInlineTokens;
+    }
+
+    public void setMaxInlineTokens(int maxInlineTokens) {
+      this.maxInlineTokens = maxInlineTokens;
+    }
+
+    public int getMaxReadCharacters() {
+      return maxReadCharacters;
+    }
+
+    public void setMaxReadCharacters(int maxReadCharacters) {
+      this.maxReadCharacters = maxReadCharacters;
+    }
+  }
+
+  /** OTLP 导出参数；纯环境变量驱动，不注册全局 OTel Provider。 */
+  public static class Telemetry {
+
+    private boolean enabled = false;
+
+    private String serviceName = "labelhub-agent-zfr";
+
+    /** Collector 基础地址；每 30s 导出一次指标，Trace 异步批量导出。 */
+    private String endpoint = "http://127.0.0.1:4318";
+
+    /** 显式覆盖时必须是完整的 /v1/traces 或 /v1/metrics 地址。 */
+    private String tracesEndpoint = "";
+
+    private String metricsEndpoint = "";
+
+    /** 只影响 Trace；指标始终采集。 */
+    private double sampleRatio = 1.0d;
+
+    private long metricIntervalMs = 30000L;
+
+    public boolean isEnabled() {
+      return enabled;
+    }
+
+    public void setEnabled(boolean enabled) {
+      this.enabled = enabled;
+    }
+
+    public String getServiceName() {
+      return serviceName;
+    }
+
+    public void setServiceName(String serviceName) {
+      this.serviceName = serviceName;
+    }
+
+    public String getEndpoint() {
+      return endpoint;
+    }
+
+    public void setEndpoint(String endpoint) {
+      this.endpoint = endpoint;
+    }
+
+    public String getTracesEndpoint() {
+      return tracesEndpoint;
+    }
+
+    public void setTracesEndpoint(String tracesEndpoint) {
+      this.tracesEndpoint = tracesEndpoint;
+    }
+
+    public String getMetricsEndpoint() {
+      return metricsEndpoint;
+    }
+
+    public void setMetricsEndpoint(String metricsEndpoint) {
+      this.metricsEndpoint = metricsEndpoint;
+    }
+
+    public double getSampleRatio() {
+      return sampleRatio;
+    }
+
+    public void setSampleRatio(double sampleRatio) {
+      this.sampleRatio = sampleRatio;
+    }
+
+    public long getMetricIntervalMs() {
+      return metricIntervalMs;
+    }
+
+    public void setMetricIntervalMs(long metricIntervalMs) {
+      this.metricIntervalMs = metricIntervalMs;
     }
   }
 

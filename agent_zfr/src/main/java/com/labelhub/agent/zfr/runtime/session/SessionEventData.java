@@ -26,7 +26,9 @@ public sealed interface SessionEventData
             SessionEventData.UserMessage,
             SessionEventData.AssistantMessage,
             SessionEventData.ToolCall,
-            SessionEventData.ToolResult {
+            SessionEventData.ToolResult,
+            SessionEventData.InboxQueued,
+            SessionEventData.InboxSettled {
 
   String type();
 
@@ -256,6 +258,43 @@ public sealed interface SessionEventData
     @Override
     public String type() {
       return "tool/call";
+    }
+  }
+
+  /**
+   * 运行中补充的指令已排队。
+   *
+   * 排队只是事实，不进入模型可见消息：真正的用户消息由领取时的
+   * {@link UserMessage} 写入，这样「排队过但没执行」的消息不会污染历史。
+   */
+  record InboxQueued(Message.User message) implements SessionEventData {
+
+    public InboxQueued {
+      Objects.requireNonNull(message, "message");
+    }
+
+    @Override
+    public String type() {
+      return "inbox/queued";
+    }
+  }
+
+  /**
+   * 排队指令已结算。
+   *
+   * claimed=true 表示已在步骤边界领取并写入了用户消息；
+   * claimed=false 表示本轮结束（停止、超限、失败或重启恢复）时仍未领取，
+   * 这部分消息不会在重启后自动执行。
+   */
+  record InboxSettled(String messageId, boolean claimed) implements SessionEventData {
+
+    public InboxSettled {
+      requireText(messageId, "messageId");
+    }
+
+    @Override
+    public String type() {
+      return "inbox/settled";
     }
   }
 

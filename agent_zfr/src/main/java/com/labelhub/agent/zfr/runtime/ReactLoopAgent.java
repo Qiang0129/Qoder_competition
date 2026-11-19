@@ -7,29 +7,34 @@ import com.labelhub.agent.zfr.runtime.llm.FinishReason;
 import com.labelhub.agent.zfr.runtime.llm.GenerateOptions;
 import com.labelhub.agent.zfr.runtime.llm.LlmCallResult;
 import com.labelhub.agent.zfr.runtime.llm.LlmFailure;
-import com.labelhub.agent.zfr.runtime.llm.LlmStreamSubscriber;
 import com.labelhub.agent.zfr.runtime.llm.Message;
 import com.labelhub.agent.zfr.runtime.llm.MessageSource;
 import com.labelhub.agent.zfr.runtime.llm.StreamChunk;
+import com.labelhub.agent.zfr.runtime.llm.TextBlock;
 import com.labelhub.agent.zfr.runtime.llm.TokenUsage;
 import com.labelhub.agent.zfr.runtime.llm.ToolCallBlock;
 import com.labelhub.agent.zfr.runtime.llm.ToolSchema;
 import com.labelhub.agent.zfr.runtime.session.SessionEvent;
 import com.labelhub.agent.zfr.runtime.session.SessionEventData;
+import com.labelhub.agent.zfr.runtime.session.SessionInbox;
 import com.labelhub.agent.zfr.runtime.session.SessionLog;
 import com.labelhub.agent.zfr.runtime.session.TurnEndReason;
+import com.labelhub.agent.zfr.runtime.telemetry.IRuntimeTelemetry;
+import com.labelhub.agent.zfr.runtime.telemetry.SafeRuntimeTelemetry;
+import com.labelhub.agent.zfr.runtime.telemetry.TelemetryLlmCall;
 import com.labelhub.agent.zfr.runtime.tool.ToolExecutionContext;
 import com.labelhub.agent.zfr.runtime.tool.ToolExecutionResult;
+import com.labelhub.agent.zfr.runtime.tool.output.ToolResultSizePolicy;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.function.Consumer;
 
 /**
  * 驱动一个会话中的模型调用和工具执行。
@@ -66,8 +71,17 @@ public final class ReactLoopAgent {
   /** 为 null 表示关闭自动压缩。 */
   private final ContextCompactor compaction;
 
+  /** 为 null 表示不接受运行中补充指令。 */
+  private final SessionInbox inbox;
+
+  /** 观察端口；关闭采集时是无操作实现。 */
+  private final IRuntimeTelemetry telemetry;
+
   /** 当前是否有一轮任务正在执行。 */
   private boolean running;
+
+  /** 本轮是否还能接收补充指令；收尾后置 false。 */
+  private boolean acceptingInput;
 
   /** 已分配的最大轮次编号，第一轮从 1 开始。 */
   private long turnCount;
@@ -93,6 +107,26 @@ public final class ReactLoopAgent {
       IToolRuntimePort tools,
       ContextCompactor compaction
   ) {
+    this(agentId, userId, options, session, llm, tools, compaction, null, null);
+  }
+
+  /**
+   * 完整构造：可接入补充指令信箱与运行观察。
+   *
+   * @param inbox     为 null 时本轮不接受补充指令
+   * @param telemetry 为 null 或 NOOP 时不做任何采集
+   */
+  public ReactLoopAgent(
+      String agentId,
+      String userId,
+      ReactLoopOptions options,
+      SessionLog session,
+      ILlmRuntimePort llm,
+      IToolRuntimePort tools,
+      ContextCompactor compaction,
+      SessionInbox inbox,
+      IRuntimeTelemetry telemetry
+  ) {
     requireText(agentId, "agentId");
     requireText(userId, "userId");
 
@@ -103,6 +137,9 @@ public final class ReactLoopAgent {
     this.llm = Objects.requireNonNull(llm, "llm");
     this.tools = Objects.requireNonNull(tools, "tools");
     this.compaction = compaction;
+    this.inbox = inbox;
+    this.telemetry = SafeRuntimeTelemetry.wrap(
+        telemetry == null ? IRuntimeTelemetry.NOOP : telemetry);
 
     // 仅恢复编号，不代表已经实现未结束轮次的中断恢复。
     for (SessionEvent event : session.events()) {
@@ -137,6 +174,14 @@ public final class ReactLoopAgent {
 
     // 如果本次启动被拒绝，不能关闭已有轮次，因此放在 try 外面。
     long turn = beginTurn(input);
+    IRuntimeTelemetry.Operation turnTrace = telemetry.start(
+        IRuntimeTelemetry.Kind.TURN,
+        IRuntimeTelemetry.NONE,
+        Map.of(
+            "session.id", session.sessionId(),
+            "agent.id", agentId,
+            "labelhub.turn", turn
+        ));
 
     TurnEndReason reason = new TurnEndReason.Error(
         "TURN_INCOMPLETE",
@@ -144,7 +189,7 @@ public final class ReactLoopAgent {
     );
     try {
       listener.onUser(turn, input);
-      reason = runSteps(turn, cancellation, listener);
+      reason = runSteps(turn, cancellation, listener, turnTrace);
 
     } catch (RuntimeException failure) {
       Throwable cause = failure;
@@ -169,7 +214,20 @@ public final class ReactLoopAgent {
       }
 
     } finally {
-      endTurn(turn, reason);
+      try {
+        endTurn(turn, reason);
+      } catch (RuntimeException | Error failure) {
+        turnTrace.finish("error", TelemetryLlmCall.failureType(failure));
+        throw failure;
+      } finally {
+        if (reason instanceof TurnEndReason.Aborted) {
+          turnTrace.finish("cancelled", null);
+        } else if (reason instanceof TurnEndReason.Error error) {
+          turnTrace.finish("error", error.code());
+        } else {
+          turnTrace.finish("success", null);
+        }
+      }
     }
 
     return reason;
@@ -179,16 +237,26 @@ public final class ReactLoopAgent {
   private TurnEndReason runSteps(
       long turn,
       CancellationToken cancellation,
-      ReactLoopListener listener
+      ReactLoopListener listener,
+      IRuntimeTelemetry.Operation turnTrace
   ) {
     for (long step = 1; step <= options.maxSteps(); step++) {
       cancellation.throwIfCancelled();
 
+      // 只在完整工具组结束后的下一步入口领取，不插入尚未配对的调用与结果之间。
+      for (Message.User message : claimInput(cancellation)) {
+        listener.onUser(turn, message);
+      }
+
       session.append(new SessionEventData.StepStart(turn, step));
+      IRuntimeTelemetry.Operation stepTrace = telemetry.start(
+          IRuntimeTelemetry.Kind.STEP,
+          turnTrace,
+          Map.of("labelhub.turn", turn, "labelhub.step", step));
 
       try {
         // 1. 根据当前日志请求模型。
-        LlmCallResult result = callModel(turn, step, cancellation, listener);
+        LlmCallResult result = callModel(turn, step, cancellation, listener, stepTrace);
 
         // 2. 提取本次模型提出的工具调用。
         List<ToolCallBlock> calls = new ArrayList<>();
@@ -230,12 +298,17 @@ public final class ReactLoopAgent {
 
         // 5. 没有工具调用时结束；虚报工具调用的情况转换为错误。
         if (calls.isEmpty()) {
+          // 模型已经给出最终回答，但本轮期间又收到了补充指令：
+          // 不丢掉这些输入，继续下一步让模型看到新消息。
+          if (result.finish() instanceof FinishReason.Stop && continueForInput()) {
+            continue;
+          }
           return resolveTurnEndReason(result.finish());
         }
 
         // 6. 执行本步骤的工具，将每次调用的结果写入日志。
         boolean concludesTurn = executeToolCalls(
-            calls, turn, step, cancellation, listener
+            calls, turn, step, cancellation, listener, stepTrace
         );
 
         // 已提交的结果保留；取消后不再请求下一步模型。
@@ -243,12 +316,19 @@ public final class ReactLoopAgent {
 
         // 7. 工具明确要求结束本轮，不再调用模型。
         if (concludesTurn) {
+          if (continueForInput()) {
+            continue;
+          }
           return new TurnEndReason.Completed();
         }
 
         // 下一步构造请求时，会从日志中读到本步工具结果。
       } finally {
-        session.append(new SessionEventData.StepEnd(turn, step));
+        try {
+          session.append(new SessionEventData.StepEnd(turn, step));
+        } finally {
+          stepTrace.finish("success", null);
+        }
       }
     }
 
@@ -256,6 +336,27 @@ public final class ReactLoopAgent {
         "MAX_STEPS_REACHED",
         "Maximum step count reached: " + options.maxSteps()
     );
+  }
+
+  /** 领取补充指令；取消时不再写入新消息。 */
+  private synchronized List<Message.User> claimInput(CancellationToken cancellation) {
+    cancellation.throwIfCancelled();
+
+    return inbox == null ? List.of() : inbox.claim();
+  }
+
+  /**
+   * 与追加入口共用锁：避免「刚判定收尾、又收下一条没人处理的消息」。
+   *
+   * 有新消息时继续下一步；否则关闭接收门，之后到达的消息会被入口拒绝。
+   */
+  private synchronized boolean continueForInput() {
+    if (inbox != null && inbox.hasPending()) {
+      return true;
+    }
+
+    acceptingInput = false;
+    return false;
   }
 
   /** 根据当前日志、Loop 配置和可用工具，构造一次模型请求。 */
@@ -278,7 +379,8 @@ public final class ReactLoopAgent {
       long turn,
       long step,
       CancellationToken cancellation,
-      ReactLoopListener listener
+      ReactLoopListener listener,
+      IRuntimeTelemetry.Operation stepTrace
   ) {
     cancellation.throwIfCancelled();
 
@@ -287,14 +389,22 @@ public final class ReactLoopAgent {
     );
     List<ToolSchema> schemas = List.copyOf(tools.schemas(context));
 
-    compactBeforeRequest(schemas, cancellation);
+    compactBeforeRequest(schemas, cancellation, stepTrace);
 
     for (int attempt = 1; attempt <= 2; attempt++) {
       cancellation.throwIfCancelled();
       session.assertWritable();
       // 恢复后重新派生可见历史；只重发模型请求，不重启步骤或重执行工具。
-      LlmCallResult result = requestModel(buildRequest(schemas), cancellation,
-          chunk -> listener.onChunk(turn, step, chunk));
+      LlmCallResult result = TelemetryLlmCall.collect(
+          llm,
+          buildRequest(schemas),
+          cancellation,
+          chunk -> listener.onChunk(turn, step, chunk),
+          telemetry,
+          stepTrace,
+          "chat",
+          attempt
+      ).toCompletableFuture().join();
 
       // 每次请求都单独记录用量：重试也是一次真实计费，不能被后一次覆盖。
       recordUsage(turn, step, result.usage());
@@ -317,7 +427,14 @@ public final class ReactLoopAgent {
         return result;
       }
 
+      IRuntimeTelemetry.Operation compactionOperation = null;
+
       try {
+        compactionOperation = telemetry.start(
+            IRuntimeTelemetry.Kind.COMPACTION,
+            stepTrace,
+            Map.of("labelhub.compaction.mode", "overflow-recovery"));
+
         CompactionOutcome recovery = compaction.recoverOverflow(session, schemas, cancellation);
         cancellation.throwIfCancelled();
         session.append(new SessionEventData.ContextCompaction(
@@ -329,10 +446,22 @@ public final class ReactLoopAgent {
             recovery.canRetry()
         ));
 
+        compactionOperation.attribute("labelhub.context.tokens_before", recovery.beforeTokens());
+        compactionOperation.attribute("labelhub.context.tokens_after", recovery.afterTokens());
+        compactionOperation.finish(recovery.canRetry() ? "compacted" : "skipped", null);
+
         if (!recovery.canRetry()) {
           return result;
         }
       } catch (RuntimeException failure) {
+        if (compactionOperation != null) {
+          compactionOperation.finish(
+              cancellation.isCancelled() || TelemetryLlmCall.isCancellation(failure)
+                  ? "cancelled"
+                  : "error",
+              TelemetryLlmCall.failureType(failure));
+        }
+
         cancellation.throwIfCancelled();
         session.assertWritable();
         Throwable cause = failure;
@@ -354,24 +483,6 @@ public final class ReactLoopAgent {
     throw new IllegalStateException("Model request attempt limit exceeded");
   }
 
-  /** 单次传输，不在这里实现重试。 */
-  private LlmCallResult requestModel(
-      GenerateOptions request,
-      CancellationToken cancellation,
-      Consumer<StreamChunk> observer
-  ) {
-    LlmStreamSubscriber subscriber = new LlmStreamSubscriber(cancellation, observer);
-
-    try {
-      subscriber.subscribeTo(llm.stream(request, cancellation));
-    } catch (RuntimeException failure) {
-      // stream() 可能在返回 Publisher 前抛异常，也需要清理取消回调。
-      subscriber.onError(failure);
-    }
-
-    return subscriber.result().toCompletableFuture().join();
-  }
-
   /** 用量只是审计事实：没带回 usage（网关不支持或未开启）就不写，不补零。 */
   private void recordUsage(long turn, long step, TokenUsage usage) {
     if (usage == null) {
@@ -385,14 +496,37 @@ public final class ReactLoopAgent {
   /**
    * 与原版自动 pre-step 策略一致：普通压缩失败警告后继续，取消则中止。
    */
-  private void compactBeforeRequest(List<ToolSchema> schemas, CancellationToken cancellation) {
+  private void compactBeforeRequest(
+      List<ToolSchema> schemas,
+      CancellationToken cancellation,
+      IRuntimeTelemetry.Operation parent
+  ) {
     if (compaction == null) {
       return;
     }
 
+    IRuntimeTelemetry.Operation operation = telemetry.start(
+        IRuntimeTelemetry.Kind.COMPACTION,
+        parent,
+        Map.of("labelhub.compaction.mode", "automatic"));
+
     try {
-      compaction.compactIfNeeded(session, schemas, cancellation);
+      CompactionOutcome outcome = compaction.compactIfNeeded(session, schemas, cancellation);
+
+      if (outcome == null) {
+        operation.finish("skipped", null);
+      } else {
+        operation.attribute("labelhub.context.tokens_before", outcome.beforeTokens());
+        operation.attribute("labelhub.context.tokens_after", outcome.afterTokens());
+        operation.finish(outcome.canRetry() ? "compacted" : "skipped", null);
+      }
     } catch (RuntimeException failure) {
+      operation.finish(
+          cancellation.isCancelled() || TelemetryLlmCall.isCancellation(failure)
+              ? "cancelled"
+              : "error",
+          TelemetryLlmCall.failureType(failure));
+
       cancellation.throwIfCancelled();
       session.assertWritable();
       Throwable cause = failure;
@@ -424,7 +558,8 @@ public final class ReactLoopAgent {
       long turn,
       long step,
       CancellationToken cancellation,
-      ReactLoopListener listener
+      ReactLoopListener listener,
+      IRuntimeTelemetry.Operation parent
   ) {
     calls = List.copyOf(Objects.requireNonNull(calls, "calls"));
     Objects.requireNonNull(cancellation, "cancellation");
@@ -439,6 +574,10 @@ public final class ReactLoopAgent {
 
     for (ToolCallBlock call : calls) {
       session.append(new SessionEventData.ToolCall(turn, step, call));
+      IRuntimeTelemetry.Operation operation = telemetry.start(
+          IRuntimeTelemetry.Kind.TOOL,
+          parent,
+          Map.of("tool.name", call.name(), "tool.call.id", call.id()));
 
       ToolExecutionResult result;
 
@@ -471,10 +610,16 @@ public final class ReactLoopAgent {
         }
       }
 
-      Message.ToolResult message = toToolResultMessage(call, result);
+      try {
+        Message.ToolResult message = toToolResultMessage(call, result);
 
-      session.append(new SessionEventData.ToolResult(turn, step, message));
-      listener.onToolResult(turn, step, call, result);
+        session.append(new SessionEventData.ToolResult(turn, step, message));
+        listener.onToolResult(turn, step, call, result);
+        finishToolTrace(operation, result);
+      } catch (RuntimeException | Error failure) {
+        operation.finish("error", TelemetryLlmCall.failureType(failure));
+        throw failure;
+      }
 
       additionalContexts.addAll(result.additionalContexts());
       concludesTurn = concludesTurn || result.concludesTurn();
@@ -493,6 +638,32 @@ public final class ReactLoopAgent {
     }
 
     return concludesTurn;
+  }
+
+  /** 工具结果只记录篇幅与是否缩略，不记录正文。 */
+  private static void finishToolTrace(
+      IRuntimeTelemetry.Operation operation,
+      ToolExecutionResult result
+  ) {
+    long characters = 0;
+    boolean truncated = false;
+
+    for (ContentBlock block : result.content()) {
+      if (block instanceof TextBlock text) {
+        characters += text.text().length();
+        truncated = truncated || text.text().contains(ToolResultSizePolicy.TRUNCATION_MARKER);
+      }
+    }
+
+    operation.attribute("labelhub.tool.result.chars", characters);
+    operation.attribute("labelhub.tool.result.truncated", truncated);
+
+    String code = result.errorCode();
+    String outcome = !result.isError() ? "success"
+        : code != null && (code.contains("ABORT") || code.contains("CANCEL")) ? "cancelled"
+        : "TOOL_NOT_DISPATCHED".equals(code) ? "skipped" : "error";
+
+    operation.finish(outcome, code);
   }
 
   /** 执行模型提出的一次工具调用。 */
@@ -586,8 +757,33 @@ public final class ReactLoopAgent {
 
     turnCount = turn;
     running = true;
+    acceptingInput = inbox != null;
 
     return turn;
+  }
+
+  /**
+   * 运行中追加一条补充指令。
+   *
+   * 入口层（HTTP）调用：只负责排队，真正的领取发生在下一个步骤边界。
+   * 本轮已进入收尾或未运行时直接拒绝，避免收下一条没人处理的消息。
+   */
+  public synchronized void steer(Message.User input) {
+    Objects.requireNonNull(input, "input");
+
+    if (inbox == null) {
+      throw new IllegalStateException("当前会话不支持运行中补充指令");
+    }
+    if (!running || !acceptingInput) {
+      throw new IllegalStateException("本轮已进入收尾，请作为新消息发送");
+    }
+
+    inbox.append(input);
+  }
+
+  /** 当前是否还能接收补充指令；供入口层区分 409 与 404。 */
+  public synchronized boolean acceptsSteering() {
+    return running && acceptingInput && inbox != null;
   }
 
   /** 记录一轮任务的结束，并释放运行状态。 */
@@ -596,6 +792,14 @@ public final class ReactLoopAgent {
 
     if (!running || turn != turnCount) {
       throw new IllegalStateException("Cannot end a turn that is not currently running");
+    }
+
+    // 先关闭接收门并结算未领取消息，再写 turn/end：
+    // 顺序反过来的话，前端可能先看到本轮已结束、再看到一条永远不会执行的补充指令。
+    acceptingInput = false;
+
+    if (inbox != null) {
+      inbox.close();
     }
 
     session.append(new SessionEventData.TurnEnd(turn, reason));

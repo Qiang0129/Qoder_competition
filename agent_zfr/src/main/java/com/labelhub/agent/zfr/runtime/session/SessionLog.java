@@ -128,37 +128,69 @@ public final class SessionLog {
   public synchronized SessionEvent append(SessionEventData data) {
     Objects.requireNonNull(data, "data");
 
+    return appendBatch(List.of(data)).get(0);
+  }
+
+  /**
+   * 一批事件原子追加。
+   *
+   * 「领取一条补充指令」需要同时写入用户消息与结算事件：如果分两次写，
+   * 进程在两条之间退出会变成「已领取但没结算」，恢复时重复领取。
+   * 存储层本身支持批量事务，这里把「序号分配、状态同步、乐观锁版本推进」
+   * 也收到一次调用里，失败时内存与存储保持一致。
+   */
+  public synchronized List<SessionEvent> appendBatch(List<SessionEventData> batch) {
+    Objects.requireNonNull(batch, "batch");
+
+    if (batch.isEmpty()) {
+      return List.of();
+    }
+
     if (writeConflict) {
       throw new SessionRevisionConflictException(sessionId, revision, -1);
     }
 
-    SessionEvent event = new SessionEvent(events.size(), Instant.now(), data);
+    List<SessionEvent> events = new ArrayList<>(batch.size());
+    Instant now = Instant.now();
 
-    // 新一轮开始时状态回到 active，避免压缩时把上一轮的 completed 再写回会话表。
-    if (data instanceof SessionEventData.TurnStart) {
-      status = SessionState.STATUS_ACTIVE;
-    }
+    for (SessionEventData data : batch) {
+      Objects.requireNonNull(data, "data");
 
-    if (store != null && !storeFailed) {
-      try {
-        store.append(sessionId, metadata, revision, List.of(event));
-        revision++;
-      } catch (SessionRevisionConflictException conflict) {
-        writeConflict = true;
-        storeFailure = conflict.getMessage();
-        throw conflict;
-      } catch (RuntimeException failure) {
-        // 存储不可用不阻断本轮：事件仍留在内存，下一次请求会以已提交事件为准。
-        storeFailed = true;
-        storeFailure = failure.getMessage();
-        LOG.log(System.Logger.Level.WARNING,
-            "Session store append failed; this turn continues in memory and history will not be saved: "
-                + SessionStoreFailures.describe(failure));
+      // 新一轮开始时状态回到 active，避免压缩时把上一轮的 completed 再写回会话表。
+      if (data instanceof SessionEventData.TurnStart) {
+        status = SessionState.STATUS_ACTIVE;
       }
+
+      events.add(new SessionEvent(this.events.size() + events.size(), now, data));
     }
 
-    events.add(event);
-    return event;
+    persist(events);
+    this.events.addAll(events);
+
+    return List.copyOf(events);
+  }
+
+  /** 先写存储再留在内存：失败时不追加内存事件，避免内存与已提交事件分叉。 */
+  private void persist(List<SessionEvent> events) {
+    if (store == null || storeFailed) {
+      return;
+    }
+
+    try {
+      store.append(sessionId, metadata, revision, events);
+      revision += events.size();
+    } catch (SessionRevisionConflictException conflict) {
+      writeConflict = true;
+      storeFailure = conflict.getMessage();
+      throw conflict;
+    } catch (RuntimeException failure) {
+      // 存储不可用不阻断本轮：事件仍留在内存，下一次请求会以已提交事件为准。
+      storeFailed = true;
+      storeFailure = failure.getMessage();
+      LOG.log(System.Logger.Level.WARNING,
+          "Session store append failed; this turn continues in memory and history will not be saved: "
+              + SessionStoreFailures.describe(failure));
+    }
   }
 
   /** 返回调用时刻的只读事件快照。 */

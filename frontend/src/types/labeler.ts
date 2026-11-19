@@ -436,6 +436,23 @@ export interface AssistantSkillEvent {
   description?: string;
 }
 
+/** 补充指令的三种状态：已排队 / 已领取 / 本轮未执行 */
+export type AssistantInboxState = 'queued' | 'claimed' | 'unclaimed';
+
+/** 运行中补充指令的状态事件；正文只给预览，完整内容在会话历史里 */
+export interface AssistantInboxEvent {
+  state: AssistantInboxState;
+  messageId: string;
+  /** 已排队/已领取时的正文预览；未执行时可能缺省 */
+  text?: string;
+}
+
+/** 运行中补充指令请求；会话键由 backend 校验归属 */
+export interface AssistantSteerRequest {
+  sessionKey: string;
+  message: string;
+}
+
 /** 单条字段建议：value 的形态由字段类型决定（字符串 / 字符串数组 / JSON） */
 export interface AssistantPatchItem {
   /** 目标字段的 fieldName，与 answer 的键一致 */

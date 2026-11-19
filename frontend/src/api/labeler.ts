@@ -16,6 +16,7 @@ import type {
   AssistantAskRequest,
   AssistantConversation,
   AssistantConversationSummary,
+  AssistantInboxEvent,
   AssistantPatchDecisionRequest,
   AssistantPatchEvent,
   AssistantQuestionEvent,
@@ -24,6 +25,7 @@ import type {
   AssistantSkillProposalEvent,
   AssistantSkillSaveRequest,
   AssistantSkillSummary,
+  AssistantSteerRequest,
   AssistantToolEvent,
   AssistantUsageEvent,
   AssignmentItem,
@@ -55,6 +57,8 @@ export interface AssistantStreamHandlers {
   onPatch?: (event: AssistantPatchEvent) => void;
   /** 本轮 token 用量；done 之前下发，仅用于展示与提示 */
   onUsage?: (event: AssistantUsageEvent) => void;
+  /** 运行中补充指令的排队/领取/未执行状态 */
+  onInbox?: (event: AssistantInboxEvent) => void;
   onDone?: () => void;
   onError?: (error: Error) => void;
   signal?: AbortSignal;
@@ -312,6 +316,19 @@ export const labelerApi = {
   },
 
   /**
+   * 运行中补充指令。
+   *
+   * 本轮 SSE 连接还在运行，不能在同一连接上再发请求；这条消息先排队，
+   * agent 在下一个步骤边界领取，再从原 SSE 连接上回传 inbox 事件。
+   */
+  steerAssistant(payload: AssistantSteerRequest): Promise<void> {
+    return apiRequest<void>('/labeler/assistant/steer', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /**
    * 提交对一组字段建议的决策。
    *
    * 应用与拒绝都要先写审计；调用方只在成功后把建议合入草稿，
@@ -376,6 +393,8 @@ export const labelerApi = {
           handlers.onPatch?.(JSON.parse(parsed.data) as AssistantPatchEvent);
         } else if (parsed.event === 'usage') {
           handlers.onUsage?.(JSON.parse(parsed.data) as AssistantUsageEvent);
+        } else if (parsed.event === 'inbox') {
+          handlers.onInbox?.(JSON.parse(parsed.data) as AssistantInboxEvent);
         } else if (parsed.event === 'done') {
           doneEventReceived = true;
           handlers.onDone?.();
@@ -410,6 +429,9 @@ export const labelerApi = {
       }
       if (parsed?.event === 'usage') {
         handlers.onUsage?.(JSON.parse(parsed.data) as AssistantUsageEvent);
+      }
+      if (parsed?.event === 'inbox') {
+        handlers.onInbox?.(JSON.parse(parsed.data) as AssistantInboxEvent);
       }
       if (parsed?.event === 'done') {
         doneEventReceived = true;

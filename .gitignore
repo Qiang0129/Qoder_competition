@@ -13,9 +13,11 @@ extract-docx.ps1
 LabelHub 数据标注平台 · AI全栈课题实现要求.docx
 image/
 backend/data
+# 长工具结果全文（会话级临时产物，随会话过期，不入库）
+agent_zfr/tool-results/
 .tmp-chrome-cdp
 .playwright-cli
-output/
+/output/
 backend/target/
 agent/target/
 agent_zfr/target/

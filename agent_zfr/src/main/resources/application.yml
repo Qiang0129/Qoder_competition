@@ -45,6 +45,25 @@ labelhub:
       max-tool-calls-per-run: ${LABELHUB_ZFR_SUBAGENTS_MAX_TOOL_CALLS_PER_RUN:6}
       timeout-ms: ${LABELHUB_ZFR_SUBAGENTS_TIMEOUT_MS:90000}
       max-output-tokens: ${LABELHUB_ZFR_SUBAGENTS_MAX_OUTPUT_TOKENS:600}
+    # 运行中补充指令：只在步骤边界领取，排队/领取/未执行都写成会话事件
+    inbox:
+      enabled: ${LABELHUB_ZFR_INBOX_ENABLED:true}
+      max-pending: ${LABELHUB_ZFR_INBOX_MAX_PENDING:16}
+    # 超长工具结果：超过 token 预算时只给头尾预览，全文另存并由 read_tool_result 分页读取
+    tool-output:
+      enabled: ${LABELHUB_ZFR_TOOL_OUTPUT_ENABLED:true}
+      dir: ${LABELHUB_ZFR_TOOL_OUTPUT_DIR:agent_zfr/tool-results}
+      max-inline-tokens: ${LABELHUB_ZFR_TOOL_OUTPUT_MAX_INLINE_TOKENS:4096}
+      max-read-characters: ${LABELHUB_ZFR_TOOL_OUTPUT_MAX_READ_CHARACTERS:4096}
+    # OpenTelemetry：默认关闭；打开后通过 OTLP/HTTP 导出 Trace 与 Metric
+    telemetry:
+      enabled: ${LABELHUB_ZFR_TELEMETRY_ENABLED:false}
+      service-name: ${LABELHUB_ZFR_TELEMETRY_SERVICE_NAME:labelhub-agent-zfr}
+      endpoint: ${LABELHUB_ZFR_TELEMETRY_ENDPOINT:http://127.0.0.1:4318}
+      traces-endpoint: ${LABELHUB_ZFR_TELEMETRY_TRACES_ENDPOINT:}
+      metrics-endpoint: ${LABELHUB_ZFR_TELEMETRY_METRICS_ENDPOINT:}
+      sample-ratio: ${LABELHUB_ZFR_TELEMETRY_SAMPLE_RATIO:1.0}
+      metric-interval-ms: ${LABELHUB_ZFR_TELEMETRY_METRIC_INTERVAL_MS:30000}
     # 会话库和 backend 是同一个库：凭据优先取 ZFR 专属变量，未设置时回落到 backend 的
     # LABELHUB_DB_*。否则只给 backend 配了密码、agent 仍用 root 空密码连接，
     # 表现为「能聊但换个对话/切个作业历史就没了」。

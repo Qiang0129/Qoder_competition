@@ -79,19 +79,24 @@ public final class ContextCompactor {
 
   /**
    * 请求前压缩：超过阈值才动作，失败由调用方决定是否继续（对齐参考实现）。
+   *
+   * @return 实际执行了压缩时返回前后估算与丢弃事件数，未触发时返回 null
    */
-  public void compactIfNeeded(
+  public CompactionOutcome compactIfNeeded(
       SessionLog session,
       List<ToolSchema> tools,
       CancellationToken cancellation
   ) {
-    int tokens = estimateTokens(session, tools);
+    int before = estimateTokens(session, tools);
 
-    if (tokens <= budget.triggerTokens()) {
-      return;
+    if (before <= budget.triggerTokens()) {
+      return null;
     }
 
-    reduce(session, tools, budget.targetTokens(), cancellation);
+    int dropped = reduce(session, tools, budget.targetTokens(), cancellation);
+    int after = estimateTokens(session, tools);
+
+    return new CompactionOutcome(after < before, before, after, dropped);
   }
 
   /**

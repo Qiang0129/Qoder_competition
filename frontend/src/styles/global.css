@@ -17289,6 +17289,46 @@ html.lh-public-page body {
   letter-spacing: 0.01em;
 }
 
+/* 运行中补充指令的状态条：排队 / 已领取 / 未执行 */
+.labeler-assistant-inbox {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.labeler-assistant-inbox-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(99, 102, 241, 0.08);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.labeler-assistant-inbox-state {
+  flex: none;
+  font-weight: 600;
+  color: var(--lh-primary, #4f46e5);
+}
+
+.labeler-assistant-inbox-text {
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.labeler-assistant-inbox-item.is-unclaimed {
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.labeler-assistant-inbox-item.is-unclaimed .labeler-assistant-inbox-state {
+  color: #b45309;
+}
+
 .labeler-assistant-msg-bubble {
   padding: 10px 14px;
   border-radius: 12px;

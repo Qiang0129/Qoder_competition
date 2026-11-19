@@ -47,9 +47,13 @@ public class LabelerAssistantAgentService {
 
   private static final String CHAT_PATH = "/api/labeler-assistant/chat";
   private static final String ANSWER_PATH = "/api/labeler-assistant/answer";
+  private static final String STEER_PATH = "/api/labeler-assistant/steer";
   private static final String SKILLS_PATH = "/api/labeler-assistant/skills";
   private static final String INTERNAL_TOKEN_HEADER = "X-LabelHub-Agent-Token";
   private static final int MAX_ERROR_BODY_LENGTH = 4096;
+
+  /** 补充指令的长度上限；与首轮的提问保持同一口径。 */
+  private static final int MAX_STEER_LENGTH = 500;
 
   /**
    * 下发给 agent 的能力边界。
@@ -187,6 +191,95 @@ public class LabelerAssistantAgentService {
           HttpStatus.BAD_GATEWAY,
           "ASSISTANT_ANSWER_FAILED",
           "agent returned " + response.statusCode());
+    }
+  }
+
+  /**
+   * 把运行中的补充指令转给 agent_zfr 排队。
+   *
+   * 不透传作业快照：本轮已经在跑，补充指令只插进当前上下文，
+   * 不应把这一轮换成另一个作业。
+   * 202 表示已排队，409 表示本轮已结束或已收尾，400 表示入参不合法。
+   */
+  public void forwardSteer(String sessionKey, String message) {
+    if (sessionKey == null || sessionKey.isBlank()) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST, "INVALID_STEER", "assistant sessionKey is required");
+    }
+
+    String text = message == null ? "" : message.trim();
+
+    if (text.isBlank() || text.length() > MAX_STEER_LENGTH) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST, "INVALID_STEER", "assistant steer must be 1-500 characters");
+    }
+
+    if (properties.getBaseUrl() == null || properties.getBaseUrl().isBlank()) {
+      throw new ApiException(
+          HttpStatus.SERVICE_UNAVAILABLE, "ASSISTANT_UNAVAILABLE", "agent base url is not configured");
+    }
+
+    ObjectNode body = objectMapper.createObjectNode();
+    body.put("sessionKey", sessionKey);
+    body.put("message", text);
+
+    HttpRequest.Builder builder = HttpRequest.newBuilder()
+        .uri(URI.create(trimTrailingSlash(properties.getBaseUrl()) + STEER_PATH))
+        .timeout(Duration.ofMillis(Math.max(1000, properties.getConnectTimeoutMs())))
+        .header(HttpHeaders.CONTENT_TYPE, "application/json");
+
+    if (properties.getInternalToken() != null && !properties.getInternalToken().isBlank()) {
+      builder.header(INTERNAL_TOKEN_HEADER, properties.getInternalToken());
+    }
+
+    HttpResponse<String> response;
+
+    try {
+      response = httpClient.send(
+          builder.POST(HttpRequest.BodyPublishers.ofString(
+              objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
+              .build(),
+          HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new ApiException(
+          HttpStatus.SERVICE_UNAVAILABLE, "ASSISTANT_UNAVAILABLE", "agent call interrupted");
+    } catch (IOException failure) {
+      throw new ApiException(
+          HttpStatus.SERVICE_UNAVAILABLE,
+          "ASSISTANT_UNAVAILABLE",
+          "agent call failed: " + failure.getMessage());
+    }
+
+    if (response.statusCode() == 409) {
+      // 本轮已结束或已进入收尾：前端只能新开一轮，重试不会成功。
+      throw new ApiException(
+          HttpStatus.CONFLICT, "ASSISTANT_NOT_RUNNING", steerDetail(response.body()));
+    }
+
+    if (response.statusCode() == 400) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_STEER", steerDetail(response.body()));
+    }
+
+    if (response.statusCode() < 200 || response.statusCode() >= 300) {
+      throw new ApiException(
+          HttpStatus.BAD_GATEWAY,
+          "ASSISTANT_STEER_FAILED",
+          "agent returned " + response.statusCode());
+    }
+  }
+
+  /** agent 的错误详情放在 detail 字段；拿不到时回退到通用提示。 */
+  private String steerDetail(String body) {
+    if (body == null || body.isBlank()) {
+      return "assistant is not accepting steering right now";
+    }
+
+    try {
+      String detail = objectMapper.readTree(body).path("detail").asText("");
+      return detail.isBlank() ? "assistant is not accepting steering right now" : detail;
+    } catch (IOException ignored) {
+      return "assistant is not accepting steering right now";
     }
   }
 

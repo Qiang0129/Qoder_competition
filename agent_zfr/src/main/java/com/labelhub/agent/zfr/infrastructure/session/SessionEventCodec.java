@@ -96,6 +96,11 @@ public final class SessionEventCodec {
       node.put("turn", event.turn());
       node.put("step", event.step());
       node.set("message", writeMessage(event.message()));
+    } else if (data instanceof SessionEventData.InboxQueued event) {
+      node.set("message", writeMessage(event.message()));
+    } else if (data instanceof SessionEventData.InboxSettled event) {
+      node.put("messageId", event.messageId());
+      node.put("claimed", event.claimed());
     } else {
       throw new IllegalStateException("Unsupported session event: " + data.getClass().getName());
     }
@@ -194,6 +199,17 @@ public final class SessionEventCodec {
           longValue(node, "turn"),
           longValue(node, "step"),
           requireMessage(readMessage(requireObject(node, "message")), Message.ToolResult.class)
+      );
+    }
+    if ("inbox/queued".equals(type)) {
+      return new SessionEventData.InboxQueued(
+          requireMessage(readMessage(requireObject(node, "message")), Message.User.class)
+      );
+    }
+    if ("inbox/settled".equals(type)) {
+      return new SessionEventData.InboxSettled(
+          text(node, "messageId"),
+          booleanValue(node, "claimed")
       );
     }
 

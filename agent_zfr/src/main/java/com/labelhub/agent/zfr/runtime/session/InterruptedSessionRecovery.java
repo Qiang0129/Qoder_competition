@@ -101,6 +101,10 @@ public final class InterruptedSessionRecovery {
         ? "Recovered after the process exited before the turn was closed"
         : "Recovered after the process exited; unconfirmed tools: " + String.join(", ", unknownCalls);
 
+    // 上一次进程遗留的排队消息结算为「未执行」：前端能看到它们没有生效，
+    // 重启后也不会自动执行。必须在写入 turn/end 之前完成。
+    new SessionInbox(session).settleUnclaimed();
+
     session.append(new SessionEventData.TurnEnd(
         openTurn,
         new TurnEndReason.Interrupted(detail)
