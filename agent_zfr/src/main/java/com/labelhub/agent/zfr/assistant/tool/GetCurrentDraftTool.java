@@ -27,6 +27,9 @@ public final class GetCurrentDraftTool extends AbstractSnapshotTool {
   }
 
   @Override
+  public boolean isConcurrencySafe(JsonNode arguments) { return true; }
+
+  @Override
   protected String render(JsonNode arguments) {
     ObjectNode result = objectMapper.createObjectNode();
     result.put("hasDraft", snapshot.hasDraft());

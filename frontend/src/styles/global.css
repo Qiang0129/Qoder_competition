@@ -23593,3 +23593,9 @@ html.lh-public-page body {
   -webkit-text-fill-color: var(--lh-primary-light) !important;
   color: var(--lh-primary-light) !important;
 }
+/* 字段建议差异：窄屏保持单列，长 JSON 不撑开面板。 */
+.labeler-assistant-patch-diff { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.labeler-assistant-patch-diff > div { min-width: 0; padding: 8px; border: 1px solid var(--color-border, #d9d9d9); border-radius: 6px; }
+.labeler-assistant-patch-diff span { font-size: 12px; opacity: .7; }
+.labeler-assistant-patch-diff pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 0; font: inherit; }
+@media (max-width: 480px) { .labeler-assistant-patch-diff { grid-template-columns: 1fr; } }

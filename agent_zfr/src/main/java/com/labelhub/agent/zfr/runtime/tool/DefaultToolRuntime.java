@@ -26,6 +26,7 @@ public final class DefaultToolRuntime implements IToolRuntimePort {
 
   /** 调用者能力约束；未配置时全部允许。 */
   private final ToolAccessPolicy accessPolicy;
+  private final com.labelhub.agent.zfr.runtime.tool.intercept.ToolExecutionPipeline pipeline;
 
   public DefaultToolRuntime(InMemoryToolRegistry registry, ObjectMapper objectMapper) {
     this(registry, objectMapper, ToolAccessPolicy.ALLOW_ALL);
@@ -37,6 +38,12 @@ public final class DefaultToolRuntime implements IToolRuntimePort {
       ObjectMapper objectMapper,
       ToolAccessPolicy accessPolicy
   ) {
+    this(registry, objectMapper, accessPolicy, List.of());
+  }
+
+  public DefaultToolRuntime(InMemoryToolRegistry registry, ObjectMapper objectMapper, ToolAccessPolicy accessPolicy,
+      List<com.labelhub.agent.zfr.runtime.tool.intercept.ToolExecutionInterceptor> policies) {
+    this.pipeline = new com.labelhub.agent.zfr.runtime.tool.intercept.ToolExecutionPipeline(policies);
     this.registry = Objects.requireNonNull(registry, "registry");
     this.accessPolicy = Objects.requireNonNull(accessPolicy, "accessPolicy");
     Objects.requireNonNull(objectMapper, "objectMapper");
@@ -69,87 +76,38 @@ public final class DefaultToolRuntime implements IToolRuntimePort {
       ToolExecutionContext context,
       CancellationToken cancellation
   ) {
-    Objects.requireNonNull(call, "call");
-    Objects.requireNonNull(context, "context");
-    Objects.requireNonNull(cancellation, "cancellation");
+    return plan(call, context, cancellation).execute();
+  }
 
-    try {
-      // 1. 已取消时，不启动工具。
-      if (cancellation.isCancelled()) {
-        return failure("TOOL_ABORTED_BEFORE_DISPATCH", "Cancelled before tool dispatch");
-      }
+  @Override
+  public ToolCallPlan plan(ToolCallBlock call, ToolExecutionContext context, CancellationToken cancellation) {
+    try { return validatedPlan(call, context, cancellation); }
+    catch (RuntimeException failure) { return rejected("TOOL_PRE_INTERCEPTOR_FAILED", "工具校验失败，未启动工具"); }
+  }
 
-      // 2. 根据名称查找具体工具。
-      RuntimeTool tool = registry.lookup(call.name()).orElse(null);
+  private ToolCallPlan validatedPlan(ToolCallBlock call, ToolExecutionContext context, CancellationToken cancellation) {
+    Objects.requireNonNull(call); Objects.requireNonNull(context); Objects.requireNonNull(cancellation);
+    if (cancellation.isCancelled()) return rejected("TOOL_ABORTED_BEFORE_DISPATCH", "已取消，工具未启动");
+    RuntimeTool tool = registry.lookup(call.name()).orElse(null);
+    if (tool == null) return rejected("UNKNOWN_TOOL", "未知工具");
+    if (!accessPolicy.allows(call.name()) || !tool.isAvailable(context)) return rejected("TOOL_NOT_ALLOWED", "工具未授权");
+    JsonNode arguments;
+    try { arguments = argumentReader.readTree(call.arguments()); }
+    catch (JsonProcessingException invalid) { return rejected("INVALID_TOOL_ARGUMENTS", "参数必须是单个 JSON 对象"); }
+    if (arguments == null || !arguments.isObject()) return rejected("INVALID_TOOL_ARGUMENTS", "参数必须是 JSON 对象");
+    try { tool.validateArguments(arguments); }
+    catch (IllegalArgumentException invalid) { return rejected("INVALID_TOOL_ARGUMENTS", invalid.getMessage()); }
+    boolean parallel;
+    try { parallel = tool.isConcurrencySafe(arguments.deepCopy()); }
+    catch (RuntimeException invalid) { parallel = false; }
+    var invocation = new com.labelhub.agent.zfr.runtime.tool.intercept.ToolInvocation(call, arguments, context, cancellation);
+    return new ToolCallPlan(parallel, () -> pipeline.prepare(invocation, tool,
+        () -> registry.lookup(call.name()).orElse(null) == tool
+            && accessPolicy.allows(call.name()) && tool.isAvailable(context)));
+  }
 
-      if (tool == null) {
-        return failure("UNKNOWN_TOOL", "No registered tool named: " + call.name());
-      }
-
-      // 3. 执行时独立检查权限，不能只依赖展示过的工具列表。
-      if (!accessPolicy.allows(call.name())) {
-        return failure("TOOL_NOT_ALLOWED", "This tool is not granted to the caller");
-      }
-
-      if (!tool.isAvailable(context)) {
-        return failure("TOOL_NOT_ALLOWED", "This tool is not available in the current context");
-      }
-
-      // 4. 将模型提供的参数字符串解析为 JSON。
-      JsonNode arguments;
-
-      try {
-        arguments = argumentReader.readTree(call.arguments());
-      } catch (JsonProcessingException invalidJson) {
-        return failure(
-            "INVALID_TOOL_ARGUMENTS",
-            "Arguments must contain exactly one valid JSON object"
-        );
-      }
-
-      // 当前运行层约定：工具参数必须是 JSON 对象。
-      if (arguments == null || !arguments.isObject()) {
-        return failure("INVALID_TOOL_ARGUMENTS", "Tool arguments must be a JSON object");
-      }
-
-      // 5. 检查具体字段、类型和业务约束。
-      try {
-        tool.validateArguments(arguments);
-      } catch (IllegalArgumentException invalidArguments) {
-        String message = invalidArguments.getMessage();
-
-        return failure(
-            "INVALID_TOOL_ARGUMENTS",
-            message != null ? message : "Tool argument validation failed"
-        );
-      }
-
-      // 6. 参数检查期间可能发生取消；再确认一次权限，避免使用过期的判断。
-      if (cancellation.isCancelled()) {
-        return failure("TOOL_ABORTED_BEFORE_DISPATCH", "Cancelled before tool dispatch");
-      }
-
-      if (!tool.isAvailable(context)) {
-        return failure("TOOL_NOT_ALLOWED", "Tool access is no longer allowed");
-      }
-
-      if (!accessPolicy.allows(call.name())) {
-        return failure("TOOL_NOT_ALLOWED", "Tool access is no longer allowed");
-      }
-
-      // 7. 真正派发工具执行。
-      return Objects.requireNonNull(
-          tool.execute(call.id(), arguments, context, cancellation),
-          "tool.execute returned null"
-      ).thenApply(result -> Objects.requireNonNull(
-          result,
-          "Tool execution result must not be null"
-      ));
-
-    } catch (RuntimeException failure) {
-      // 已派发的调用可能产生副作用，不能假定没有执行。
-      return CompletableFuture.failedFuture(failure);
-    }
+  private static ToolCallPlan rejected(String code, String message) {
+    return ToolCallPlan.exclusive(() -> failure(code, message));
   }
 
   /** 将可明确判断的失败包装为已经完成的异步结果。 */

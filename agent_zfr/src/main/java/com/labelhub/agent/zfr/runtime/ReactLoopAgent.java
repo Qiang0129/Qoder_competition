@@ -34,12 +34,11 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.CompletionStage;
 
 /**
  * 驱动一个会话中的模型调用和工具执行。
  *
- * 从会话日志构造模型请求，串行执行工具，并驱动多步骤循环。
+ * 从会话日志构造模型请求，有界调度工具并按序结算，驱动多步骤循环。
  * 一个会话日志应只由一个 Loop 实例驱动。
  *
  * 结构对齐参考实现：
@@ -72,7 +71,7 @@ public final class ReactLoopAgent {
   private final ContextCompactor compaction;
 
   /** 为 null 表示不接受运行中补充指令。 */
-  private final SessionInbox inbox;
+  private SessionInbox inbox;
 
   /** 观察端口；关闭采集时是无操作实现。 */
   private final IRuntimeTelemetry telemetry;
@@ -85,6 +84,18 @@ public final class ReactLoopAgent {
 
   /** 已分配的最大轮次编号，第一轮从 1 开始。 */
   private long turnCount;
+  private int maxParallelTools = 4;
+
+  /** 只能在轮次启动前装配，供受管理的子 Agent 开启补充资料信箱。 */
+  public synchronized ReactLoopAgent inbox(SessionInbox value) {
+    if (running) throw new IllegalStateException("turn already running");
+    inbox = value; return this;
+  }
+
+  public ReactLoopAgent maxParallelTools(int value) {
+    if (value < 1 || value > 16) throw new IllegalArgumentException("parallelism must be 1..16");
+    maxParallelTools = value; return this;
+  }
 
   public ReactLoopAgent(
       String agentId,
@@ -548,7 +559,7 @@ public final class ReactLoopAgent {
   }
 
   /**
-   * 按模型给出的顺序，串行执行本步骤的工具调用。
+   * 安全只读工具可并行，准备、结算与日志仍按模型顺序执行。
    * 调用前，助手消息应已写入日志。
    *
    * @return 是否有工具要求结束本轮任务
@@ -564,80 +575,26 @@ public final class ReactLoopAgent {
     calls = List.copyOf(Objects.requireNonNull(calls, "calls"));
     Objects.requireNonNull(cancellation, "cancellation");
 
-    boolean concludesTurn = false;
-
-    // 工具提供的附加上下文，在全部工具结果之后追加。
-    List<Message.User> additionalContexts = new ArrayList<>();
-
-    // 一旦出现无法正常取得结果的异常，不再启动后续工具。
-    RuntimeException dispatchFailure = null;
-
+    var traces = new java.util.HashMap<String, IRuntimeTelemetry.Operation>();
     for (ToolCallBlock call : calls) {
       session.append(new SessionEventData.ToolCall(turn, step, call));
-      IRuntimeTelemetry.Operation operation = telemetry.start(
-          IRuntimeTelemetry.Kind.TOOL,
-          parent,
-          Map.of("tool.name", call.name(), "tool.call.id", call.id()));
-
-      ToolExecutionResult result;
-
-      if (dispatchFailure != null) {
-        result = ToolExecutionResult.failure(
-            "TOOL_NOT_DISPATCHED",
-            "TOOL_NOT_DISPATCHED: Skipped because an earlier "
-                + "tool execution could not be settled normally"
-        );
-
-      } else if (cancellation.isCancelled()) {
-        result = ToolExecutionResult.failure(
-            "TOOL_ABORTED_BEFORE_DISPATCH",
-            "TOOL_ABORTED_BEFORE_DISPATCH: Cancelled before this tool was dispatched"
-        );
-
-      } else {
-        try {
-          listener.onToolStarted(turn, step, call);
-          result = executeTool(call, turn, step, cancellation);
-        } catch (RuntimeException failure) {
-          dispatchFailure = failure;
-
-          // 异常不一定意味着工具没有执行，保守记录结果未知，不自动重试。
-          result = ToolExecutionResult.failure(
-              "TOOL_OUTCOME_UNKNOWN",
-              "TOOL_OUTCOME_UNKNOWN: Execution could not be confirmed. "
-                  + "The tool may have produced side effects. Do not automatically retry"
-          );
-        }
-      }
-
-      try {
-        Message.ToolResult message = toToolResultMessage(call, result);
-
-        session.append(new SessionEventData.ToolResult(turn, step, message));
-        listener.onToolResult(turn, step, call, result);
-        finishToolTrace(operation, result);
-      } catch (RuntimeException | Error failure) {
-        operation.finish("error", TelemetryLlmCall.failureType(failure));
-        throw failure;
-      }
-
-      additionalContexts.addAll(result.additionalContexts());
-      concludesTurn = concludesTurn || result.concludesTurn();
+      traces.put(call.id(), telemetry.start(IRuntimeTelemetry.Kind.TOOL, parent,
+          Map.of("tool.name", call.name(), "tool.call.id", call.id())));
     }
-
-    // 不把用户角色的上下文插在一组工具结果中间。
-    for (Message.User context : additionalContexts) {
-      session.append(new SessionEventData.UserMessage(context));
-    }
-
-    if (dispatchFailure != null) {
-      throw new IllegalStateException(
-          "Tool dispatch failed; an outcome may be unknown. Do not automatically retry",
-          dispatchFailure
-      );
-    }
-
-    return concludesTurn;
+    ToolExecutionContext context = new ToolExecutionContext(agentId, userId, session.sessionId(), turn, step);
+    List<ToolExecutionResult> results = new com.labelhub.agent.zfr.runtime.tool.ToolCallScheduler(maxParallelTools).execute(
+        calls, call -> tools.plan(call, context, cancellation), cancellation,
+        call -> listener.onToolStarted(turn, step, call),
+        (call, result) -> {
+          session.append(new SessionEventData.ToolResult(turn, step, toToolResultMessage(call, result)));
+          listener.onToolResult(turn, step, call, result);
+          finishToolTrace(traces.get(call.id()), result);
+        });
+    for (var result : results) for (Message.User extra : result.additionalContexts())
+      session.append(new SessionEventData.UserMessage(extra));
+    if (results.stream().anyMatch(com.labelhub.agent.zfr.runtime.tool.ToolCallScheduler::uncertain))
+      throw new IllegalStateException("Tool outcome is unknown. Verify before retrying writes.");
+    return results.stream().anyMatch(ToolExecutionResult::concludesTurn);
   }
 
   /** 工具结果只记录篇幅与是否缩略，不记录正文。 */
@@ -664,35 +621,6 @@ public final class ReactLoopAgent {
         : "TOOL_NOT_DISPATCHED".equals(code) ? "skipped" : "error";
 
     operation.finish(outcome, code);
-  }
-
-  /** 执行模型提出的一次工具调用。 */
-  private ToolExecutionResult executeTool(
-      ToolCallBlock call,
-      long turn,
-      long step,
-      CancellationToken cancellation
-  ) {
-    Objects.requireNonNull(call, "call");
-    Objects.requireNonNull(cancellation, "cancellation");
-
-    // 已取消时，不再启动新的工具调用。
-    cancellation.throwIfCancelled();
-
-    // 身份和会话信息来自后端，而不是模型生成的参数。
-    ToolExecutionContext context = new ToolExecutionContext(
-        agentId, userId, session.sessionId(), turn, step
-    );
-
-    CompletionStage<ToolExecutionResult> execution = Objects.requireNonNull(
-        tools.execute(call, context, cancellation),
-        "tools.execute returned null"
-    );
-
-    return Objects.requireNonNull(
-        execution.toCompletableFuture().join(),
-        "Tool execution result must not be null"
-    );
   }
 
   /** 将工具运行结果转换为可以加入模型历史的工具消息。 */

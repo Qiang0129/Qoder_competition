@@ -19,7 +19,7 @@ import org.springframework.stereotype.Service;
  * 字段建议的决策审计。
  *
  * agent 只产出建议、没有写权限；标注员点「应用到草稿」或「忽略」时先写审计再放行，
- * 与 gode harness 的「先写盘、后执行」一致：界面上的建议与最终选择都可追溯。
+ * 审计仅记录决策意图，前端随后再次检查版本；实际保存仍走原有草稿接口。
  */
 @Service
 public class LabelerAssistantPatchService {
@@ -74,9 +74,7 @@ public class LabelerAssistantPatchService {
         request.assignmentId(),
         labeler.id(),
         "labeler",
-        DECISION_APPLY.equals(decision)
-            ? "labeler_assistant.patch_apply"
-            : "labeler_assistant.patch_reject",
+        "labeler_assistant.patch_" + decision,
         null,
         null,
         summarize(decision, fieldPaths),
@@ -88,11 +86,11 @@ public class LabelerAssistantPatchService {
   private String normalizeDecision(String decision) {
     String normalized = decision == null ? "" : decision.trim().toLowerCase(Locale.ROOT);
 
-    if (!List.of(DECISION_APPLY, DECISION_REJECT).contains(normalized)) {
+    if (!List.of(DECISION_APPLY, DECISION_REJECT, "undo", "conflict").contains(normalized)) {
       throw new ApiException(
           HttpStatus.BAD_REQUEST,
           "INVALID_PATCH_DECISION",
-          "decision must be apply or reject");
+          "decision must be apply, reject, undo or conflict");
     }
 
     return normalized;

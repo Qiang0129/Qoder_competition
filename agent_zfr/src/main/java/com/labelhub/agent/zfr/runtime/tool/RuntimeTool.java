@@ -22,6 +22,12 @@ public interface RuntimeTool {
    */
   void validateArguments(JsonNode arguments);
 
+  /** 合作式执行预算；0 表示不限时，只有实际传递取消信号的工具才应声明。 */
+  default long timeoutMs(JsonNode arguments) { return 0L; }
+
+  /** 未明确审核共享依赖的工具一律独占，不能根据名称猜测。 */
+  default boolean isConcurrencySafe(JsonNode arguments) { return false; }
+
   /**
    * 执行经过检查的工具调用。
    * 普通业务失败返回错误结果。

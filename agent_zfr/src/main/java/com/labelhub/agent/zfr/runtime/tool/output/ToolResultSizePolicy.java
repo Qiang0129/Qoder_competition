@@ -28,7 +28,7 @@ import java.util.stream.Collectors;
  * 2. 保存失败不回滚工具执行：记录告警后返回原结果，宁可超预算也不丢数据。
  * 3. 预览不是原始 JSON，提示里必须说清楚，防止模型把预览当成完整数据。
  */
-public final class ToolResultSizePolicy implements IToolRuntimePort {
+public final class ToolResultSizePolicy implements IToolRuntimePort, AutoCloseable {
 
   /** 本预算策略不缩小读取结果，否则模型永远读不到超过一页的正文。 */
   public static final String READ_TOOL = "read_tool_result";
@@ -69,6 +69,9 @@ public final class ToolResultSizePolicy implements IToolRuntimePort {
   }
 
   @Override
+  public void close() throws Exception { if (delegate instanceof AutoCloseable resource) resource.close(); }
+
+  @Override
   public List<ToolSchema> schemas(ToolExecutionContext context) {
     return delegate.schemas(context);
   }
@@ -81,6 +84,18 @@ public final class ToolResultSizePolicy implements IToolRuntimePort {
   ) {
     return delegate.execute(call, context, cancellation)
         .thenApply(result -> retain(call, context, result));
+  }
+
+  @Override
+  public com.labelhub.agent.zfr.runtime.tool.ToolCallPlan plan(ToolCallBlock call, ToolExecutionContext context, CancellationToken cancellation) {
+    var original = delegate.plan(call, context, cancellation);
+    return new com.labelhub.agent.zfr.runtime.tool.ToolCallPlan(original.concurrent(), () -> original.prepare().get().thenApply(prepared ->
+        new com.labelhub.agent.zfr.runtime.tool.ToolCallPlan.Prepared() {
+          public CompletionStage<ToolExecutionResult> dispatch() { return prepared.dispatch(); }
+          public CompletionStage<ToolExecutionResult> complete(ToolExecutionResult result) {
+            return prepared.complete(result).thenApply(settled -> retain(call, context, settled));
+          }
+        }));
   }
 
   /** 超预算时改写结果；任何判断都不成立时原样返回。 */

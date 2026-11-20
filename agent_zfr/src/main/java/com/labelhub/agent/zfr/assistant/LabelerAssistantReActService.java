@@ -37,10 +37,7 @@ import com.labelhub.agent.zfr.runtime.IToolRuntimePort;
 import com.labelhub.agent.zfr.runtime.ReactLoopAgent;
 import com.labelhub.agent.zfr.runtime.ReactLoopListener;
 import com.labelhub.agent.zfr.runtime.ReactLoopOptions;
-import com.labelhub.agent.zfr.runtime.context.ContextBudget;
 import com.labelhub.agent.zfr.runtime.context.ContextCompactor;
-import com.labelhub.agent.zfr.runtime.context.ContextSummarizer;
-import com.labelhub.agent.zfr.runtime.context.LlmContextSummarizer;
 import com.labelhub.agent.zfr.runtime.context.TokenEstimator;
 import com.labelhub.agent.zfr.runtime.llm.ContentBlock;
 import com.labelhub.agent.zfr.runtime.llm.Message;
@@ -100,7 +97,6 @@ public class LabelerAssistantReActService {
   private static final int MAX_HISTORY_CONTENT_LENGTH = 1000;
   private static final String PROMPT_FILE = "labeler-assistant-system.md";
   private static final String PROVIDER = "chat-completions";
-  private static final double COMPACTION_TRIGGER_RATIO = 0.8;
 
   /** 工具参数与结果的预览上限：前端只展示摘要，完整内容仍在事件日志里。 */
   private static final int TOOL_ARGUMENT_PREVIEW = 400;
@@ -116,6 +112,7 @@ public class LabelerAssistantReActService {
   private final ObjectMapper objectMapper;
   private final AgentZfrProperties properties;
   private final ChatCompletionsRuntimeFactory runtimeFactory;
+  private final com.labelhub.agent.zfr.config.RuntimeServicePlugins runtimeServices;
   private final BackendModelConfigClient modelConfigClient;
   private final PromptTemplateLoader promptTemplateLoader;
   private final AssistantAnswerValidator answerValidator;
@@ -123,6 +120,7 @@ public class LabelerAssistantReActService {
   private final AssistantInteractionRegistry interactions;
   private final AssistantHistoryClient historyClient;
   private final AssistantSubagentService subagentService;
+  private final com.labelhub.agent.zfr.assistant.subagent.ManagedSubagentTasks managedTasks;
   private final AssistantSteerRegistry steers;
   private final IRuntimeTelemetry telemetry;
 
@@ -135,7 +133,7 @@ public class LabelerAssistantReActService {
   public LabelerAssistantReActService(
       ObjectMapper objectMapper,
       AgentZfrProperties properties,
-      ChatCompletionsRuntimeFactory runtimeFactory,
+      com.labelhub.agent.zfr.config.RuntimeServicePlugins runtimeServices,
       BackendModelConfigClient modelConfigClient,
       PromptTemplateLoader promptTemplateLoader,
       AssistantAnswerValidator answerValidator,
@@ -143,14 +141,15 @@ public class LabelerAssistantReActService {
       AssistantInteractionRegistry interactions,
       AssistantHistoryClient historyClient,
       AssistantSubagentService subagentService,
+      com.labelhub.agent.zfr.assistant.subagent.ManagedSubagentTasks managedTasks,
       ObjectProvider<ISessionLogStore> sessionLogStores,
       AssistantSteerRegistry steers,
-      IRuntimeTelemetry telemetry,
       ObjectProvider<IToolOutputStore> toolOutputStores
   ) {
     this.objectMapper = objectMapper;
     this.properties = properties;
-    this.runtimeFactory = runtimeFactory;
+    this.runtimeServices = runtimeServices;
+    this.runtimeFactory = runtimeServices.models();
     this.modelConfigClient = modelConfigClient;
     this.promptTemplateLoader = promptTemplateLoader;
     this.answerValidator = answerValidator;
@@ -158,9 +157,10 @@ public class LabelerAssistantReActService {
     this.interactions = interactions;
     this.historyClient = historyClient;
     this.subagentService = subagentService;
+    this.managedTasks = managedTasks;
     this.sessionLogStore = sessionLogStores.getIfAvailable();
     this.steers = steers;
-    this.telemetry = telemetry;
+    this.telemetry = runtimeServices.telemetry();
     this.toolOutputStore = toolOutputStores.getIfAvailable();
   }
 
@@ -295,7 +295,8 @@ public class LabelerAssistantReActService {
         historyClient,
         request.labelerId(),
         session.sessionId(),
-        extraTools(scope, snapshot, request.labelerId(), session)
+        extraTools(scope, snapshot, request.labelerId(), session, cancellation.token()),
+        properties.getZfr().getEnabledPlugins()
     ));
 
     // 补充指令信箱：关闭时不创建，/steer 一律按「没有运行中的一轮」处理。
@@ -314,6 +315,7 @@ public class LabelerAssistantReActService {
     );
 
     // 只在本轮执行期间可被 /steer 命中；注销以对象身份为准。
+    agent.maxParallelTools(properties.getZfr().getMaxParallelTools());
     steers.register(session.sessionId(), agent);
 
     AtomicInteger answerLength = new AtomicInteger();
@@ -357,6 +359,9 @@ public class LabelerAssistantReActService {
     } finally {
       // 先注销入口再收尾：本轮已经不会再领取新的补充指令。
       steers.unregister(session.sessionId(), agent);
+      if (tools instanceof AutoCloseable resource) {
+        try { resource.close(); } catch (Exception failure) { LOG.log(System.Logger.Level.WARNING, "Tool plugins cleanup failed", failure); }
+      }
     }
 
     commitSessionState(session, reason);
@@ -564,7 +569,7 @@ public class LabelerAssistantReActService {
   private IToolRuntimePort withResultBudget(IToolRuntimePort tools) {
     AgentZfrProperties.ToolOutput output = properties.getZfr().getToolOutput();
 
-    if (toolOutputStore == null || !output.isEnabled() || output.getMaxInlineTokens() <= 0) {
+    if (toolOutputStore == null || !output.isEnabled() || !properties.getZfr().getEnabledPlugins().contains("tool-output") || output.getMaxInlineTokens() <= 0) {
       return tools;
     }
 
@@ -885,21 +890,7 @@ public class LabelerAssistantReActService {
   }
 
   private ContextCompactor compactor(ModelRuntimeConfig config, ILlmRuntimePort llm) {
-    AgentZfrProperties.Zfr zfr = properties.getZfr();
-
-    ContextBudget budget = new ContextBudget(
-        zfr.getContextWindowTokens(),
-        zfr.getMaxOutputTokens(),
-        COMPACTION_TRIGGER_RATIO
-    );
-
-    // 摘要调用不传工具、不写会话日志；关闭开关或调用失败时只用确定性摘要。
-    ContextSummarizer summarizer = zfr.isLlmCompaction()
-        ? new LlmContextSummarizer(
-            llm, PROVIDER, config.modelName(), zfr.getCompactionMaxTokens(), null)
-        : null;
-
-    return new ContextCompactor(budget, new TokenEstimator(), summarizer);
+    return runtimeServices.compaction(config, llm);
   }
 
   /**
@@ -914,7 +905,8 @@ public class LabelerAssistantReActService {
       AssistantToolScope scope,
       AssignmentSnapshot snapshot,
       String labelerId,
-      SessionLog session
+      SessionLog session,
+      com.labelhub.agent.zfr.runtime.CancellationToken parentCancellation
   ) {
     List<RuntimeTool> tools = new ArrayList<>();
     AgentZfrProperties.ToolOutput output = properties.getZfr().getToolOutput();
@@ -931,6 +923,8 @@ public class LabelerAssistantReActService {
       SubagentBudget budget = new SubagentBudget(properties.getZfr().getSubagents());
       tools.add(new DelegateReviewTool(
           snapshot, objectMapper, subagentService, scope, budget, labelerId, session));
+      tools.add(new com.labelhub.agent.zfr.assistant.tool.ManagedSubagentTool(managedTasks, session, snapshot, labelerId, scope, budget, objectMapper, false, parentCancellation));
+      tools.add(new com.labelhub.agent.zfr.assistant.tool.ManagedSubagentTool(managedTasks, session, snapshot, labelerId, scope, budget, objectMapper, true, parentCancellation));
     }
 
     return List.copyOf(tools);

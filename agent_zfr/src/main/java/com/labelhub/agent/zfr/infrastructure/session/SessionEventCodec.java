@@ -41,7 +41,9 @@ public final class SessionEventCodec {
   public String encode(SessionEventData data) {
     ObjectNode node = objectMapper.createObjectNode();
 
-    if (data instanceof SessionEventData.TurnStart event) {
+    if (data instanceof SessionEventData.SubagentTask event) {
+      node = objectMapper.valueToTree(event);
+    } else if (data instanceof SessionEventData.TurnStart event) {
       node.put("turn", event.turn());
     } else if (data instanceof SessionEventData.TurnEnd event) {
       node.put("turn", event.turn());
@@ -112,6 +114,9 @@ public final class SessionEventCodec {
   public SessionEventData decode(String type, String payload) {
     JsonNode node = readTree(payload);
 
+    if ("subagent/task".equals(type)) {
+      return objectMapper.convertValue(node, SessionEventData.SubagentTask.class);
+    }
     if ("turn/start".equals(type)) {
       return new SessionEventData.TurnStart(longValue(node, "turn"));
     }

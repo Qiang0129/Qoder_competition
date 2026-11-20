@@ -22,6 +22,10 @@ labelhub:
     internal-token: ${LABELHUB_ZFR_INTERNAL_TOKEN:labelhub-local-agent-token}
     # 工具调用和主动提问各占一步，取值过小时模型还没轮到输出正文就用完步骤
     max-steps: ${LABELHUB_ZFR_MAX_STEPS:10}
+    # 工具默认独占，只有显式声明安全的读取工具允许同一步骤并行
+    runtime-plugins: ${LABELHUB_ZFR_RUNTIME_PLUGINS:chat-completions,compaction,telemetry}
+    max-parallel-tools: ${LABELHUB_ZFR_MAX_PARALLEL_TOOLS:4}
+    enabled-plugins: ${LABELHUB_ZFR_ENABLED_PLUGINS:core,interaction,skills,proposals,history,review,tool-output}
     temperature: ${LABELHUB_ZFR_TEMPERATURE:0.2}
     max-output-tokens: ${LABELHUB_ZFR_MAX_OUTPUT_TOKENS:1200}
     context-window-tokens: ${LABELHUB_ZFR_CONTEXT_WINDOW_TOKENS:32000}

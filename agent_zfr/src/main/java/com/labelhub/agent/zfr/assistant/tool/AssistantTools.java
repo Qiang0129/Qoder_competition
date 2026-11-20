@@ -78,6 +78,17 @@ public final class AssistantTools {
       String excludeSessionKey,
       List<RuntimeTool> extraTools
   ) {
+    return createRuntime(snapshot, objectMapper, validator, skillCatalog, interactions, uiBridge,
+        askUserTimeoutMs, scope, patchBridge, skillBridge, historyClient, labelerId, excludeSessionKey,
+        extraTools, AssistantRuntimePlugins.DEFAULTS);
+  }
+
+  public static IToolRuntimePort createRuntime(
+      AssignmentSnapshot snapshot, ObjectMapper objectMapper, AssistantAnswerValidator validator,
+      AssistantSkillCatalog skillCatalog, AssistantInteractionRegistry interactions, AssistantUiBridge uiBridge,
+      long askUserTimeoutMs, AssistantToolScope scope, AssistantPatchBridge patchBridge,
+      AssistantSkillBridge skillBridge, AssistantHistoryClient historyClient, String labelerId,
+      String excludeSessionKey, List<RuntimeTool> extraTools, List<String> enabledPlugins) {
     Objects.requireNonNull(snapshot, "snapshot");
     Objects.requireNonNull(objectMapper, "objectMapper");
     Objects.requireNonNull(validator, "validator");
@@ -130,8 +141,14 @@ public final class AssistantTools {
       }
     }
 
-    return new DefaultToolRuntime(
-        new InMemoryToolRegistry(tools), objectMapper, scope);
+    var identityPolicy = new com.labelhub.agent.zfr.runtime.tool.intercept.ToolExecutionInterceptor() {
+      public java.util.concurrent.CompletionStage<Before> before(com.labelhub.agent.zfr.runtime.tool.intercept.ToolInvocation invocation) {
+        boolean allowed = scope.allows(invocation.call().name())
+            && (labelerId == null || labelerId.equals(invocation.context().userId()));
+        return java.util.concurrent.CompletableFuture.completedFuture(allowed ? Before.allow() : Before.deny("工具身份或作用域不匹配"));
+      }
+    };
+    return new AssistantRuntimePlugins(tools, enabledPlugins, objectMapper, scope, List.of(identityPolicy));
   }
 
   /** 注册前先过作用域：权限不足或不在名单内的工具不会出现在 schema 里。 */

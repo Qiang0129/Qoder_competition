@@ -20,6 +20,7 @@ public sealed interface SessionEventData
             SessionEventData.ModelRequestError,
             SessionEventData.ModelUsage,
             SessionEventData.SubagentUsage,
+            SessionEventData.SubagentTask,
             SessionEventData.ContextCompaction,
             SessionEventData.SystemMessage,
             SessionEventData.DeveloperMessage,
@@ -31,6 +32,13 @@ public sealed interface SessionEventData
             SessionEventData.InboxSettled {
 
   String type();
+
+  /** 父会话内的子任务清单，恢复只还原句柄，不自动启动任务。 */
+  record SubagentTask(String taskId, String childSessionId, String profileId, String status,
+      int activation, String assignmentId, String itemId, boolean reported, int seedThroughSeq, int usageFrom) implements SessionEventData {
+    public String type() { return "subagent/task"; }
+  }
+
 
   /** 一轮任务开始。 */
   record TurnStart(long turn) implements SessionEventData {

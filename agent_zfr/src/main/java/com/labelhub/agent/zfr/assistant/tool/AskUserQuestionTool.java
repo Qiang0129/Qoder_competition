@@ -63,6 +63,9 @@ public final class AskUserQuestionTool implements RuntimeTool {
   }
 
   @Override
+  public long timeoutMs(JsonNode arguments) { return Math.max(1, timeoutMs); }
+
+  @Override
   public ToolSchema schema() {
     return schema;
   }

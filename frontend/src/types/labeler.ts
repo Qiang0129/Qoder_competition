@@ -466,6 +466,8 @@ export interface AssistantPatchItem {
 
 /** 一组待确认的字段建议；应用前必须先由后端写审计 */
 export interface AssistantPatchEvent {
+  /** 由前端发送提问时捕获，不接受模型生成的版本。历史卡片不会恢复可写凭证。 */
+  draftBaseline?: import('../pages/labeler/assistantDraftGuard').AssistantDraftSnapshot;
   proposalId: string;
   callId: string;
   summary: string;
@@ -478,7 +480,7 @@ export interface AssistantPatchDecisionRequest {
   sessionKey: string;
   proposalId: string;
   callId?: string;
-  decision: 'apply' | 'reject';
+  decision: 'apply' | 'reject' | 'undo' | 'conflict';
   fieldPaths: string[];
 }
 

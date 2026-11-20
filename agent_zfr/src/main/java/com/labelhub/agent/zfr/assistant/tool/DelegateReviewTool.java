@@ -90,6 +90,9 @@ public final class DelegateReviewTool implements RuntimeTool {
   }
 
   @Override
+  public long timeoutMs(JsonNode arguments) { return budget.timeoutMs(); }
+
+  @Override
   public ToolSchema schema() {
     return schema;
   }

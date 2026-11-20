@@ -35,6 +35,8 @@ import remarkGfm from 'remark-gfm';
 import { getStoredAuthUser } from '../../api/auth';
 import { getApiErrorMessage } from '../../api/client';
 import { labelerApi } from '../../api/labeler';
+import { matchesDraft, reverseChanges, snapshotDraft } from './assistantDraftGuard';
+import type { AssistantDraftChange, AssistantDraftSnapshot } from './assistantDraftGuard';
 import { AiAssistantIcon } from '../../components/icons';
 import type {
   AssignmentItem,
@@ -43,7 +45,6 @@ import type {
   AssistantConversationSummary,
   AssistantInboxEvent,
   AssistantPatchEvent,
-  AssistantPatchItem,
   AssistantQuestionEvent,
   AssistantQuestionItem,
   AssistantSkillDetail,
@@ -94,7 +95,7 @@ interface AssistantMessage {
   /** 本轮提交的字段建议卡片 */
   patches?: AssistantPatchEvent[];
   /** 每条建议的决策结果,用于把卡片置为已应用/已忽略 */
-  patchDecisions?: Record<string, 'applied' | 'rejected'>;
+  patchDecisions?: Record<string, 'applied' | 'rejected' | 'undone'>;
   /** 本轮助手提交的规范草稿 */
   skillProposals?: AssistantSkillProposalEvent[];
   /** 规范草稿的决策结果,用于把卡片置为已保存/已忽略 */
@@ -233,10 +234,12 @@ function saveTriggerPosition(position: TriggerPosition) {
 export default function LabelerAssistantPanel({
   item,
   onApplyPatches,
+  getDraftSnapshot,
 }: {
   item: AssignmentItem;
   /** 把已确认的字段建议写入草稿;未提供时只能拒绝,不能应用 */
-  onApplyPatches?: (items: AssistantPatchItem[]) => void;
+  onApplyPatches?: (items: AssistantDraftChange[], expected: AssistantDraftSnapshot) => AssistantDraftSnapshot | null;
+  getDraftSnapshot?: () => AssistantDraftSnapshot;
 }) {
   const { message } = AntdApp.useApp();
   const [open, setOpen] = useState(false);
@@ -257,6 +260,8 @@ export default function LabelerAssistantPanel({
   /** 正在提交主动提问的答案,期间禁用卡片按钮避免重复提交 */
   const [submittingQuestion, setSubmittingQuestion] = useState(false);
   /** 正在提交字段建议决策的 proposalId,期间禁用该卡片按钮 */
+  const undoPatches = useRef(new Map<string, { before: AssistantDraftSnapshot; after: AssistantDraftSnapshot }>());
+  const applyingPatch = useRef(false);
   const [decidingPatch, setDecidingPatch] = useState<string | null>(null);
   /** 服务端提供的规范目录;拉取失败时保持为空,界面自动隐藏规范库 */
   const [skillLibrary, setSkillLibrary] = useState<AssistantSkillSummary[]>([]);
@@ -462,6 +467,7 @@ export default function LabelerAssistantPanel({
         await steer(text);
         return;
       }
+      const draftBaseline = getDraftSnapshot?.();
       const now = new Date();
       const time = now.toISOString();
       const userMsg: AssistantMessage = {
@@ -556,7 +562,7 @@ export default function LabelerAssistantPanel({
               setMessages((prev) =>
                 prev.map((msg) =>
                   msg.id === assistantId
-                    ? { ...msg, patches: [...(msg.patches ?? []), event] }
+                    ? { ...msg, patches: [...(msg.patches ?? []), { ...event, draftBaseline: draftBaseline ? snapshotDraft(draftBaseline) : undefined }] }
                     : msg,
                 ),
               );
@@ -608,7 +614,7 @@ export default function LabelerAssistantPanel({
         scrollToBottom();
       }
     },
-    [historyLoading, input, item.assignmentId, message, messages, pending, scrollToBottom, sessionKey, steer],
+    [getDraftSnapshot, historyLoading, input, item.assignmentId, message, messages, pending, scrollToBottom, sessionKey, steer],
   );
 
   /**
@@ -666,50 +672,44 @@ export default function LabelerAssistantPanel({
    * 真正的写入发生在这里，并由 annotation 页的重保存链路处理校验。
    */
   const decidePatch = useCallback(
-    async (messageId: number, patch: AssistantPatchEvent, decision: 'apply' | 'reject') => {
-      if (!sessionKey) {
-        message.error('会话还未就绪，请关闭面板重新打开后再试。');
+    async (messageId: number, patch: AssistantPatchEvent, decision: 'apply' | 'reject' | 'undo') => {
+      if (!sessionKey || applyingPatch.current) return;
+      const transaction = undoPatches.current.get(patch.proposalId);
+      const expected = decision === 'undo' ? transaction?.after : patch.draftBaseline;
+      if (decision !== 'reject' && (!onApplyPatches || !expected || !matchesDraft(getDraftSnapshot?.(), expected))) {
+        message.warning('草稿、题目或模板已变化，无法安全应用或撤销，请重新让助手检查当前草稿。');
         return;
       }
-      if (decision === 'apply' && !onApplyPatches) {
-        message.error('当前页面不支持写入草稿，请手动参考这些建议。');
-        return;
-      }
+      applyingPatch.current = true;
       setDecidingPatch(patch.proposalId);
       try {
-        await labelerApi.decideAssistantPatch({
-          assignmentId: item.assignmentId,
-          sessionKey,
-          proposalId: patch.proposalId,
-          callId: patch.callId,
-          decision,
-          fieldPaths: patch.items.map((entry) => entry.fieldPath),
-        });
-        if (decision === 'apply') {
-          onApplyPatches?.(patch.items);
-          message.success(`已把 ${patch.items.length} 条建议填入草稿，请复核后保存。`);
+        await labelerApi.decideAssistantPatch({ assignmentId: item.assignmentId, sessionKey,
+          proposalId: patch.proposalId, callId: patch.callId, decision,
+          fieldPaths: patch.items.map((entry) => entry.fieldPath) });
+        if (decision !== 'reject' && expected && onApplyPatches) {
+          const changes = decision === 'undo' && transaction
+            ? reverseChanges(transaction.before, patch.items.map((entry) => entry.fieldPath)) : patch.items;
+          // 网络等待期间仍允许人工编辑，因此审计返回后必须在答题页再次原子校验。
+          const applied = onApplyPatches(changes, expected);
+          if (!applied) {
+            await labelerApi.decideAssistantPatch({ assignmentId: item.assignmentId, sessionKey,
+              proposalId: patch.proposalId, callId: patch.callId, decision: 'conflict',
+              fieldPaths: patch.items.map((entry) => entry.fieldPath) });
+            message.warning('等待确认时草稿发生变化，本次未覆盖任何字段，请重新检查。');
+            return;
+          }
+          if (decision === 'apply') undoPatches.current.set(patch.proposalId, { before: snapshotDraft(expected), after: applied });
+          else undoPatches.current.delete(patch.proposalId);
+          message.success(decision === 'undo' ? '已撤销本组建议，草稿沿用原有保存流程。' : '已应用本组建议，可撤销；草稿沿用原有保存流程。');
         }
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === messageId
-              ? {
-                ...msg,
-                patchDecisions: {
-                  ...(msg.patchDecisions ?? {}),
-                  [patch.proposalId]: decision === 'apply' ? 'applied' : 'rejected',
-                },
-              }
-              : msg,
-          ),
-        );
+        setMessages((prev) => prev.map((msg) => msg.id === messageId ? {
+          ...msg, patchDecisions: { ...(msg.patchDecisions ?? {}), [patch.proposalId]: decision === 'apply' ? 'applied' : decision === 'undo' ? 'undone' : 'rejected' },
+        } : msg));
       } catch (error) {
-        message.error(getApiErrorMessage(error, '提交字段建议的决策失败，请重试。'));
-      } finally {
-        setDecidingPatch(null);
-        scrollToBottom();
-      }
+        message.error(getApiErrorMessage(error, '字段建议决策失败，请核实后重试。'));
+      } finally { applyingPatch.current = false; setDecidingPatch(null); scrollToBottom(); }
     },
-    [item.assignmentId, message, onApplyPatches, scrollToBottom, sessionKey],
+    [getDraftSnapshot, item.assignmentId, message, onApplyPatches, scrollToBottom, sessionKey],
   );
 
   /**
@@ -1392,6 +1392,8 @@ export default function LabelerAssistantPanel({
                               disabled={pending}
                               onApply={() => void decidePatch(msg.id, patch, 'apply')}
                               onReject={() => void decidePatch(msg.id, patch, 'reject')}
+                              onUndo={() => void decidePatch(msg.id, patch, 'undo')}
+                              canUndo={undoPatches.current.has(patch.proposalId)}
                             />
                           ))}
                         </div>
@@ -1684,6 +1686,9 @@ const TOOL_LABELS: Record<string, string> = {
   propose_patches: '提交字段建议',
   propose_skill: '提交规范草稿',
   delegate_review: '分身复核（规范/字段/证据）',
+  subagent: '管理子 Agent 任务',
+  fork_agent: '继承历史创建子 Agent',
+  read_tool_result: '分页读取工具结果',
   search_history: '检索历史对话',
   read_history_event: '读取历史事件',
 };
@@ -1724,7 +1729,7 @@ function AssistantToolList({ tools }: { tools: AssistantToolActivity[] }) {
                   {tool.status === 'running'
                     ? '执行中'
                     : tool.status === 'error'
-                      ? '失败'
+                      ? tool.errorCode === 'TOOL_TIMEOUT' ? '已超时' : ['TOOL_OUTCOME_UNKNOWN', 'TOOL_POST_INTERCEPTOR_FAILED'].includes(tool.errorCode ?? '') ? '结果待核实' : tool.errorCode?.includes('ABORT') ? '已取消' : '失败'
                       : '完成'}
                   {typeof tool.elapsedMs === 'number' && tool.elapsedMs > 0
                     ? ` · ${tool.elapsedMs}ms`
@@ -1873,13 +1878,17 @@ function AssistantPatchCard({
   disabled,
   onApply,
   onReject,
+  onUndo,
+  canUndo,
 }: {
   patch: AssistantPatchEvent;
-  decision?: 'applied' | 'rejected';
+  decision?: 'applied' | 'rejected' | 'undone';
   deciding: boolean;
   disabled: boolean;
   onApply: () => void;
   onReject: () => void;
+  onUndo: () => void;
+  canUndo: boolean;
 }) {
   const settled = Boolean(decision);
 
@@ -1891,6 +1900,8 @@ function AssistantPatchCard({
         </span>
         {decision === 'applied' ? (
           <span className="labeler-assistant-patch-status is-applied">已应用</span>
+        ) : decision === 'undone' ? (
+          <span className="labeler-assistant-patch-status">已撤销</span>
         ) : decision === 'rejected' ? (
           <span className="labeler-assistant-patch-status">已忽略</span>
         ) : null}
@@ -1911,11 +1922,15 @@ function AssistantPatchCard({
                 </span>
               ) : null}
             </div>
-            <div className="labeler-assistant-patch-value">{formatPatchValue(item.value)}</div>
+            <div className="labeler-assistant-patch-diff">
+              <div><span>修改前</span><pre>{patch.draftBaseline ? formatPatchValue(patch.draftBaseline.values[item.fieldPath]) : '无可用版本，请重新提问'}</pre></div>
+              <div><span>建议值</span><pre>{formatPatchValue(item.value)}</pre></div>
+            </div>
             <div className="labeler-assistant-patch-reason">{item.reason}</div>
           </li>
         ))}
       </ul>
+      {decision === 'applied' && canUndo ? <Button size="small" loading={deciding} disabled={disabled} onClick={onUndo}>撤销本组修改</Button> : null}
       {settled ? null : (
         <div className="labeler-assistant-patch-actions">
           <Button
@@ -1923,7 +1938,7 @@ function AssistantPatchCard({
             size="small"
             icon={<CheckOutlined />}
             loading={deciding}
-            disabled={disabled}
+            disabled={disabled || !patch.draftBaseline}
             onClick={onApply}
           >
             应用到草稿

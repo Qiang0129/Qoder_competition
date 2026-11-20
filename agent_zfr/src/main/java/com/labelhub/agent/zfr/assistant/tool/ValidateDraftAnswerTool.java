@@ -51,6 +51,9 @@ public final class ValidateDraftAnswerTool extends AbstractSnapshotTool {
   }
 
   @Override
+  public boolean isConcurrencySafe(JsonNode arguments) { return true; }
+
+  @Override
   protected String render(JsonNode arguments) {
     JsonNode candidate = arguments.path("answer");
     boolean fromArgument = candidate.isObject();

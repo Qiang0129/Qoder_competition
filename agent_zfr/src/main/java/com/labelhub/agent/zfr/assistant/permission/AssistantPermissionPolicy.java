@@ -38,6 +38,8 @@ public final class AssistantPermissionPolicy implements ToolAccessPolicy {
       SearchHistoryTool.NAME, HISTORY,
       ReadHistoryEventTool.NAME, HISTORY,
       ProposeSkillTool.NAME, SKILL,
+      "subagent", REVIEW,
+      "fork_agent", REVIEW,
       DelegateReviewTool.NAME, REVIEW
   );
 

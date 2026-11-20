@@ -49,6 +49,9 @@ public final class ReadToolResultTool implements RuntimeTool {
   }
 
   @Override
+  public boolean isConcurrencySafe(JsonNode arguments) { return true; }
+
+  @Override
   public ToolSchema schema() {
     return schema;
   }

@@ -27,6 +27,9 @@ public final class GetItemContentTool extends AbstractSnapshotTool {
   }
 
   @Override
+  public boolean isConcurrencySafe(JsonNode arguments) { return true; }
+
+  @Override
   protected String render(JsonNode arguments) {
     ObjectNode result = objectMapper.createObjectNode();
     result.put("mediaType", snapshot.mediaType());

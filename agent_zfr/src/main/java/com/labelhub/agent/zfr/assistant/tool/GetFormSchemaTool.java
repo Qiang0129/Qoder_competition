@@ -43,6 +43,9 @@ public final class GetFormSchemaTool extends AbstractSnapshotTool {
   }
 
   @Override
+  public boolean isConcurrencySafe(JsonNode arguments) { return true; }
+
+  @Override
   protected String render(JsonNode arguments) {
     String keyword = arguments.path("fieldName").asText("").trim().toLowerCase();
     ObjectNode result = objectMapper.createObjectNode();

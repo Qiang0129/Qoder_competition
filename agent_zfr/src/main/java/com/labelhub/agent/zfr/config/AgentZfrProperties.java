@@ -65,6 +65,19 @@ public class AgentZfrProperties {
 
     /** 单轮请求允许的最大步骤数，包含最后一次直接回答；工具调用和主动提问都会消耗步骤。 */
     private int maxSteps = 10;
+    private int maxParallelTools = 4;
+    private java.util.List<String> enabledPlugins = new java.util.ArrayList<>(com.labelhub.agent.zfr.assistant.tool.AssistantRuntimePlugins.DEFAULTS);
+    private java.util.List<String> runtimePlugins = new java.util.ArrayList<>(java.util.List.of("chat-completions", "compaction", "telemetry"));
+    public java.util.List<String> getRuntimePlugins() { return java.util.List.copyOf(runtimePlugins); }
+    public void setRuntimePlugins(java.util.List<String> value) { runtimePlugins = new java.util.ArrayList<>(value); }
+    public int getMaxParallelTools() { return maxParallelTools; }
+    public void setMaxParallelTools(int value) {
+      if (value < 1 || value > 16) throw new IllegalArgumentException("maxParallelTools must be 1..16");
+      maxParallelTools = value;
+    }
+    public java.util.List<String> getEnabledPlugins() { return java.util.List.copyOf(enabledPlugins); }
+    public void setEnabledPlugins(java.util.List<String> value) { enabledPlugins = new java.util.ArrayList<>(value); }
+
 
     private double temperature = 0.2;
 

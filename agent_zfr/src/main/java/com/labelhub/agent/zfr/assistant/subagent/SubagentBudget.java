@@ -35,6 +35,17 @@ public final class SubagentBudget {
     this.concurrency = new Semaphore(Math.max(1, config.getMaxConcurrent()));
   }
 
+  /** 异步 spawn 不阻塞父 Loop 等槽；先占并发，失败不消耗运行额度。 */
+  public Permit tryAcquire(CancellationToken cancellation) {
+    cancellation.throwIfCancelled();
+    if (!concurrency.tryAcquire()) return null;
+    while (true) {
+      int left = remainingRuns.get();
+      if (left <= 0) { concurrency.release(); return null; }
+      if (remainingRuns.compareAndSet(left, left - 1)) return new Permit(new AtomicInteger(maxToolCallsPerRun), maxToolCallsPerRun);
+    }
+  }
+
   /**
    * 占用一个运行名额与并发槽位。
    *

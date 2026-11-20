@@ -19,8 +19,14 @@ public final class BoundedToolRuntime implements IToolRuntimePort {
 
   private final IToolRuntimePort delegate;
   private final ToolCallBudget budget;
+  private final java.util.function.Predicate<ToolCallBlock> exempt;
 
   public BoundedToolRuntime(IToolRuntimePort delegate, ToolCallBudget budget) {
+    this(delegate, budget, call -> false);
+  }
+
+  public BoundedToolRuntime(IToolRuntimePort delegate, ToolCallBudget budget, java.util.function.Predicate<ToolCallBlock> exempt) {
+    this.exempt = Objects.requireNonNull(exempt, "exempt");
     this.delegate = Objects.requireNonNull(delegate, "delegate");
     this.budget = Objects.requireNonNull(budget, "budget");
   }
@@ -36,14 +42,21 @@ public final class BoundedToolRuntime implements IToolRuntimePort {
       ToolExecutionContext context,
       CancellationToken cancellation
   ) {
-    if (!budget.tryAcquire()) {
-      return CompletableFuture.completedFuture(ToolExecutionResult.failure(
-          "TOOL_BUDGET_EXCEEDED",
-          "TOOL_BUDGET_EXCEEDED: 本次子任务的工具调用预算已用完，"
-              + "请基于已有信息立即提交结论"
-      ));
-    }
+    return plan(call, context, cancellation).execute();
+  }
 
-    return delegate.execute(call, context, cancellation);
+  @Override
+  public ToolCallPlan plan(ToolCallBlock call, ToolExecutionContext context, CancellationToken cancellation) {
+    ToolCallPlan plan = delegate.plan(call, context, cancellation);
+    return new ToolCallPlan(plan.concurrent(), () -> plan.prepare().get().thenApply(prepared -> new ToolCallPlan.Prepared() {
+      public CompletionStage<ToolExecutionResult> dispatch() {
+        if (cancellation.isCancelled()) return CompletableFuture.completedFuture(
+            ToolExecutionResult.failure("TOOL_ABORTED_BEFORE_DISPATCH", "工具尚未启动，已取消"));
+        if (!exempt.test(call) && !budget.tryAcquire()) return CompletableFuture.completedFuture(
+            ToolExecutionResult.failure("TOOL_BUDGET_EXCEEDED", "工具预算耗尽，请根据已有信息提交结论"));
+        return prepared.dispatch();
+      }
+      public CompletionStage<ToolExecutionResult> complete(ToolExecutionResult result) { return prepared.complete(result); }
+    }));
   }
 }

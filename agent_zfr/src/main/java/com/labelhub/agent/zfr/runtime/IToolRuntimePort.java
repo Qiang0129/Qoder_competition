@@ -12,6 +12,11 @@ import java.util.concurrent.CompletionStage;
  */
 public interface IToolRuntimePort {
 
+  /** 旧实现默认独占；扩展运行层捕获原工具身份并分离执行、结算。 */
+  default com.labelhub.agent.zfr.runtime.tool.ToolCallPlan plan(ToolCallBlock call, ToolExecutionContext context, CancellationToken cancellation) {
+    return com.labelhub.agent.zfr.runtime.tool.ToolCallPlan.exclusive(() -> execute(call, context, cancellation));
+  }
+
   /** 获取当前上下文可提供给模型的工具定义。 */
   List<ToolSchema> schemas(ToolExecutionContext context);
 

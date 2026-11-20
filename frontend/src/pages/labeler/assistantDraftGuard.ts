@@ -1,0 +1,52 @@
+/** 当前表单的本地版本；不作为后端数据库版本或跨设备锁。 */
+export interface AssistantDraftSnapshot {
+  assignmentId: string;
+  itemId: string;
+  schemaDigest?: string;
+  version: number;
+  values: Record<string, unknown>;
+}
+
+export interface AssistantDraftChange {
+  fieldPath: string;
+  value: unknown;
+  remove?: boolean;
+}
+
+export function snapshotDraft(value: AssistantDraftSnapshot): AssistantDraftSnapshot {
+  return structuredClone(value);
+}
+
+function canonical(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** 整份表单版本校验：等待审计时的编辑、切题、Schema 变化及编辑后再改回都会使建议失效。 */
+export function matchesDraft(current: AssistantDraftSnapshot | undefined, expected: AssistantDraftSnapshot | undefined): boolean {
+  return Boolean(current && expected && current.assignmentId === expected.assignmentId
+    && current.itemId === expected.itemId && current.schemaDigest === expected.schemaDigest
+    && current.version === expected.version && canonical(current.values) === canonical(expected.values));
+}
+
+/** 一次性合入所有字段；先校验再变更，不产生半组应用。 */
+export function mergeDraft(current: AssistantDraftSnapshot, expected: AssistantDraftSnapshot,
+  changes: AssistantDraftChange[]): AssistantDraftSnapshot | null {
+  if (!matchesDraft(current, expected)) return null;
+  const next = snapshotDraft(current);
+  for (const change of changes) {
+    if (['__proto__', 'constructor', 'prototype'].includes(change.fieldPath)) return null;
+    if (change.remove) delete next.values[change.fieldPath];
+    else next.values[change.fieldPath] = structuredClone(change.value);
+  }
+  next.version++;
+  return next;
+}
+
+export function reverseChanges(before: AssistantDraftSnapshot, paths: string[]): AssistantDraftChange[] {
+  return paths.map((fieldPath) => ({ fieldPath, value: before.values[fieldPath], remove: !Object.prototype.hasOwnProperty.call(before.values, fieldPath) }));
+}

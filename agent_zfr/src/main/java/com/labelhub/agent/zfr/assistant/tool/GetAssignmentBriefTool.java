@@ -25,6 +25,9 @@ public final class GetAssignmentBriefTool extends AbstractSnapshotTool {
   }
 
   @Override
+  public boolean isConcurrencySafe(JsonNode arguments) { return true; }
+
+  @Override
   protected String render(JsonNode arguments) {
     ObjectNode result = objectMapper.createObjectNode();
     result.put("assignmentId", snapshot.assignmentId());

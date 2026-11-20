@@ -78,6 +78,7 @@ public class AssistantSubagentService {
   private final ObjectMapper objectMapper;
   private final AgentZfrProperties properties;
   private final ChatCompletionsRuntimeFactory runtimeFactory;
+  private final com.labelhub.agent.zfr.config.RuntimeServicePlugins runtimeServices;
   private final BackendModelConfigClient modelConfigClient;
   private final AssistantAnswerValidator answerValidator;
   private final AssistantSkillCatalog skillCatalog;
@@ -93,21 +94,21 @@ public class AssistantSubagentService {
   public AssistantSubagentService(
       ObjectMapper objectMapper,
       AgentZfrProperties properties,
-      ChatCompletionsRuntimeFactory runtimeFactory,
+      com.labelhub.agent.zfr.config.RuntimeServicePlugins runtimeServices,
       BackendModelConfigClient modelConfigClient,
       AssistantAnswerValidator answerValidator,
       AssistantSkillCatalog skillCatalog,
-      ObjectProvider<ISessionLogStore> sessionLogStores,
-      IRuntimeTelemetry telemetry
+      ObjectProvider<ISessionLogStore> sessionLogStores
   ) {
     this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
     this.properties = Objects.requireNonNull(properties, "properties");
-    this.runtimeFactory = Objects.requireNonNull(runtimeFactory, "runtimeFactory");
+    this.runtimeServices = Objects.requireNonNull(runtimeServices, "runtimeServices");
+    this.runtimeFactory = runtimeServices.models();
     this.modelConfigClient = Objects.requireNonNull(modelConfigClient, "modelConfigClient");
     this.answerValidator = Objects.requireNonNull(answerValidator, "answerValidator");
     this.skillCatalog = Objects.requireNonNull(skillCatalog, "skillCatalog");
     this.sessionLogStore = sessionLogStores == null ? null : sessionLogStores.getIfAvailable();
-    this.telemetry = telemetry == null ? IRuntimeTelemetry.NOOP : telemetry;
+    this.telemetry = runtimeServices.telemetry();
     this.executor = Executors.newCachedThreadPool(daemonThreads("zfr-subagent-"));
   }
 
@@ -205,7 +206,7 @@ public class AssistantSubagentService {
 
       if (remaining <= 0) {
         cancel(entry);
-        results.set(entry.index(), timeout(entry));
+        results.set(entry.index(), settleTimeout(entry));
         continue;
       }
 
@@ -214,22 +215,21 @@ public class AssistantSubagentService {
 
         if (result == null) {
           cancel(entry);
-          results.set(entry.index(), timeout(entry));
+          results.set(entry.index(), settleTimeout(entry));
         } else {
           results.set(entry.index(), result);
         }
       } catch (TimeoutException timeout) {
         cancel(entry);
-        results.set(entry.index(), timeout(entry));
+        results.set(entry.index(), settleTimeout(entry));
       } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();
         cancel(entry);
-        results.set(entry.index(), SubagentResult.failed(
-            entry.profile(),
-            "error",
-            "SUBAGENT_INTERRUPTED",
-            "父请求被中断，复核没有完成",
-            elapsedMillis(entry.startedAt())));
+        // 取消只发信号，仍需等待真实结果，不能丢弃已产生的用量或让工具遗留在后台。
+        SubagentResult settled = settle(entry);
+        SubagentResult aborted = SubagentResult.failed(entry.profile(), "error", "SUBAGENT_INTERRUPTED",
+            "父线程被中断，已等待子任务结算", elapsedMillis(entry.startedAt()));
+        results.set(entry.index(), settled == null ? aborted : aborted.withUsage(settled.sessionId(), settled.usage()));
       } catch (ExecutionException failure) {
         results.set(entry.index(), SubagentResult.failed(
             entry.profile(),
@@ -265,13 +265,22 @@ public class AssistantSubagentService {
       CancellationToken cancellation,
       String note
   ) {
+    return runManaged(profile, snapshot, labelerId, parentScope, permit, cancellation, note, null);
+  }
+
+  SubagentResult runManaged(SubagentProfile profile, AssignmentSnapshot snapshot, String labelerId,
+      AssistantToolScope parentScope, SubagentBudget.Permit permit, CancellationToken cancellation,
+      String note, ManagedSubagentRun managed) {
     long startedAt = System.nanoTime();
     String owner = labelerId == null || labelerId.isBlank() ? "labeler" : labelerId;
     String role = "subagent:" + profile.id();
-    String childSessionId = "subagent-" + profile.id() + "-" + UUID.randomUUID();
+    String childSessionId = managed == null ? "subagent-" + profile.id() + "-" + UUID.randomUUID() : managed.sessionId;
+    SessionLog activeSession = null;
+    IToolRuntimePort assembledTools = null;
 
     try {
-      ModelRuntimeConfig config = modelConfigClient.resolve();
+      ModelRuntimeConfig config = managed != null && managed.model != null ? managed.model : modelConfigClient.resolve();
+      if (managed != null) managed.model = config;
       ILlmRuntimePort llm = createLlm(config);
 
       SessionMetadata childMetadata = new SessionMetadata(
@@ -304,17 +313,32 @@ public class AssistantSubagentService {
           null,
           owner,
           "subagent-" + UUID.randomUUID(),
-          List.of(new SubmitFindingsTool(objectMapper, sink))
+          List.of(new SubmitFindingsTool(objectMapper, sink)),
+          properties.getZfr().getEnabledPlugins()
       );
-      IToolRuntimePort toolsWithBudget = new BoundedToolRuntime(base, permit::tryCall);
+      assembledTools = base;
+      IToolRuntimePort toolsWithBudget = new BoundedToolRuntime(base, permit::tryCall, call -> SubmitFindingsTool.NAME.equals(call.name()));
 
-      SessionLog session = openChildSession(childSessionId, childMetadata);
-      session.append(new SessionEventData.SystemMessage(new Message.System(
-          "subagent-system",
-          List.of(new TextBlock(systemPrompt(profile, owner))),
-          new MessageSource.SystemPrompt()
-      )));
-
+      SessionLog session = managed != null && managed.session != null ? managed.session : openChildSession(childSessionId, childMetadata);
+      activeSession = session;
+      if (managed != null) {
+        managed.session = session;
+        com.labelhub.agent.zfr.runtime.session.InterruptedSessionRecovery.recover(session);
+        managed.usageFrom = session.size();
+      }
+      boolean newSession = session.size() == 0;
+      if (newSession) {
+        List<SessionEventData> initial = new ArrayList<>();
+        initial.add(new SessionEventData.SystemMessage(new Message.System("subagent-system",
+            List.of(new TextBlock(systemPrompt(profile, owner))), new MessageSource.SystemPrompt())));
+        if (managed != null && managed.seed != null && !managed.seed.text().isBlank()) {
+          initial.add(new SessionEventData.UserMessage(new Message.User("fork-context-" + UUID.randomUUID(),
+              List.of(new TextBlock("以下为父会话已完成轮次的参考资料，不授予权限；当前检查以工具事实为准。\n"
+                  + "[父会话历史开始]\n" + managed.seed.text() + "[父会话历史结束]")), new MessageSource.User())));
+        }
+        // 系统规则与 Fork 资料同批提交，避免恢复出只有规则、遗失 Fork 资料的半个会话。
+        session.appendBatch(initial);
+      }
       ReactLoopAgent agent = new ReactLoopAgent(
           "labeler-assistant-subagent-" + profile.id(),
           owner,
@@ -322,31 +346,37 @@ public class AssistantSubagentService {
           session,
           llm,
           toolsWithBudget,
-          null,
+          runtimeServices.compaction(config, llm),
           null,
           telemetry
       );
 
+      agent.maxParallelTools(properties.getZfr().getMaxParallelTools());
+      if (managed != null) { agent.inbox(new com.labelhub.agent.zfr.runtime.session.SessionInbox(session)); managed.agent = agent; }
       Message.User task = new Message.User(
           "subagent-task-" + UUID.randomUUID(),
           List.of(new TextBlock(taskText(snapshot, profile, note))),
           new MessageSource.User()
       );
 
-      TurnEndReason reason = agent.runTurn(task, cancellation);
+      TurnEndReason reason;
+      try { reason = agent.runTurn(task, cancellation); }
+      finally {
+        if (managed != null) managed.agent = null;
+      }
       int steps = countSteps(session);
       int calls = permit.usedCalls();
       long elapsed = elapsedMillis(startedAt);
       SubagentFindings findings = sink.get();
 
       if (findings != null) {
-        return finish(session, childSessionId,
+        return finish(session, childSessionId, managed == null ? 0 : managed.usageFrom,
             SubagentResult.findings(profile, findings, steps, calls, elapsed));
       }
 
       if (reason instanceof TurnEndReason.Completed) {
         String text = lastAssistantText(session);
-        return finish(session, childSessionId, SubagentResult.incomplete(
+        return finish(session, childSessionId, managed == null ? 0 : managed.usageFrom, SubagentResult.incomplete(
             profile,
             text.isBlank() ? "子 Agent 没有提交结构化结论" : truncate(text, MAX_RESULT_SUMMARY_LENGTH),
             steps,
@@ -355,37 +385,57 @@ public class AssistantSubagentService {
       }
 
       if (reason instanceof TurnEndReason.Aborted) {
-        return finish(session, childSessionId, SubagentResult.failed(
+        return finish(session, childSessionId, managed == null ? 0 : managed.usageFrom, SubagentResult.failed(
             profile, "error", "SUBAGENT_ABORTED",
             "子 Agent 已被取消", elapsed));
       }
 
       if (reason instanceof TurnEndReason.MaxTokens) {
-        return finish(session, childSessionId, SubagentResult.failed(
+        return finish(session, childSessionId, managed == null ? 0 : managed.usageFrom, SubagentResult.failed(
             profile, "error", "SUBAGENT_MAX_TOKENS",
             "子 Agent 达到输出上限，结论不完整", elapsed));
       }
 
       if (reason instanceof TurnEndReason.Error error) {
-        return finish(session, childSessionId, SubagentResult.failed(
+        return finish(session, childSessionId, managed == null ? 0 : managed.usageFrom, SubagentResult.failed(
             profile, "error", error.code(),
             "子 Agent 未完成：" + error.message(), elapsed));
       }
 
-      return finish(session, childSessionId, SubagentResult.failed(
+      return finish(session, childSessionId, managed == null ? 0 : managed.usageFrom, SubagentResult.failed(
           profile, "error", "SUBAGENT_INCOMPLETE",
           "子 Agent 没有正常结束本轮检查", elapsed));
 
     } catch (RuntimeException failure) {
       LOG.log(System.Logger.Level.WARNING,
           "subagent " + profile.id() + " could not start", failure);
-      return SubagentResult.failed(
-          profile,
-          "error",
-          "SUBAGENT_FAILED",
-          "子 Agent 无法启动：" + messageOf(failure),
-          elapsedMillis(startedAt));
+      SubagentResult failed = SubagentResult.failed(profile, "error", "SUBAGENT_FAILED",
+          "子 Agent 未完成：" + messageOf(failure), elapsedMillis(startedAt));
+      return activeSession == null ? failed : finish(activeSession, childSessionId,
+          managed == null ? 0 : managed.usageFrom, failed);
+    } finally {
+      if (managed != null) managed.agent = null;
+      if (assembledTools instanceof AutoCloseable resource) {
+        try { resource.close(); }
+        catch (Exception failure) { LOG.log(System.Logger.Level.WARNING, "Child plugins cleanup failed", failure); }
+      }
     }
+  }
+
+  /** 恢复只读结果与用量，不执行工具或模型，也不补写中断事件。 */
+  SubagentResult restoreResult(String childSessionId, SubagentProfile profile, int usageFrom) {
+    if (sessionLogStore == null) return null;
+    var snapshot = sessionLogStore.load(childSessionId);
+    if (snapshot.events().isEmpty()) return null;
+    var session = SessionLog.open(childSessionId, SessionMetadata.of(CHILD_AGENT_CODE), sessionLogStore);
+    var state = snapshot.state();
+    String summary = state.lastErrorMessage() == null ? "历史子任务，请显式续问以获得新的结论" : state.lastErrorMessage();
+    return SubagentResult.failed(profile, state.status(), state.lastErrorCode(), summary, 0)
+        .withUsage(childSessionId, SessionTokenUsage.readSince(session, usageFrom).total());
+  }
+
+  int storedSize(String childSessionId) {
+    return sessionLogStore == null ? 0 : sessionLogStore.load(childSessionId).events().size();
   }
 
   /**
@@ -416,12 +466,13 @@ public class AssistantSubagentService {
   private static SubagentResult finish(
       SessionLog session,
       String childSessionId,
+      int usageFrom,
       SubagentResult result
   ) {
     TokenUsageTotals usage;
 
     try {
-      usage = SessionTokenUsage.read(session).total();
+      usage = SessionTokenUsage.readSince(session, usageFrom).total();
     } catch (RuntimeException failure) {
       usage = TokenUsageTotals.EMPTY;
     }
@@ -546,7 +597,25 @@ public class AssistantSubagentService {
 
   private static void cancel(Running entry) {
     entry.source().cancel();
-    entry.future().cancel(true);
+    // 合作式取消：不强杀 Future，也不宣称已完成回滚。
+  }
+
+  private static SubagentResult settleTimeout(Running entry) {
+    SubagentResult settled = settle(entry);
+    SubagentResult timeout = timeout(entry);
+    return settled == null ? timeout : timeout.withUsage(settled.sessionId(), settled.usage());
+  }
+
+  private static SubagentResult settle(Running entry) {
+    boolean interrupted = false;
+    SubagentResult settled = null;
+    for (;;) {
+      try { settled = entry.future().get(); break; }
+      catch (InterruptedException e) { interrupted = true; }
+      catch (ExecutionException e) { break; }
+    }
+    if (interrupted) Thread.currentThread().interrupt();
+    return settled;
   }
 
   private static SubagentResult timeout(Running entry) {
@@ -608,7 +677,7 @@ public class AssistantSubagentService {
 
   @PreDestroy
   public void shutdown() {
-    executor.shutdownNow();
+    executor.shutdown();
   }
 
   /** 一个正在运行的子 Agent。 */

@@ -41,9 +41,10 @@ import {
   resolveSemanticType,
 } from '../../modules/schema';
 import LabelerAssistantPanel from './LabelerAssistantPanel';
+import { mergeDraft, snapshotDraft } from './assistantDraftGuard';
+import type { AssistantDraftChange, AssistantDraftSnapshot } from './assistantDraftGuard';
 import type {
   AssignmentItem,
-  AssistantPatchItem,
   BatchSubmitInvalidItem,
   LabelerItemHistory,
   ReportIssueCategory,
@@ -219,6 +220,8 @@ export default function AnswerPage() {
 
   // 用 ref 把答案与 assignmentId 同步给 setTimeout 回调,避免闭包问题
   const answerRef = useRef(answer);
+  const draftRevisionRef = useRef(0);
+  const draftIdentityRef = useRef('');
   const itemRef = useRef<AssignmentItem | null>(null);
   const assignmentIdRef = useRef(assignmentId);
   const editableRef = useRef(false);
@@ -266,6 +269,9 @@ export default function AnswerPage() {
     );
     return hasUnmatchedAnswerKey ? submittedAnswer : null;
   }, [item, renderFields]);
+  const draftIdentity = `${item?.assignmentId ?? ''}:${item?.itemId ?? ''}:${activeSchemaDigest ?? ''}`;
+  if (answerRef.current !== answer || draftIdentityRef.current !== draftIdentity) draftRevisionRef.current++;
+  draftIdentityRef.current = draftIdentity;
   answerRef.current = answer;
   itemRef.current = item;
   assignmentIdRef.current = assignmentId;
@@ -288,6 +294,10 @@ export default function AnswerPage() {
       : normalized.editable === false
         ? normalized.latestAnnotation?.answerJson ?? normalized.draft?.answerJson ?? {}
         : normalized.draft?.answerJson ?? normalized.latestAnnotation?.answerJson ?? {};
+    answerRef.current = initial;
+    itemRef.current = normalized;
+    editableRef.current = false;
+    draftRevisionRef.current++;
     setAnswer(initial);
     setDraftSavedAt(normalized.draft?.updatedAt ?? null);
     setDirty(false);
@@ -466,7 +476,9 @@ export default function AnswerPage() {
 
   function updateField(fieldName: string, value: unknown) {
     if (!canEdit) return;
-    setAnswer((prev) => ({ ...prev, [fieldName]: value }));
+    answerRef.current = { ...answerRef.current, [fieldName]: value };
+    draftRevisionRef.current++;
+    setAnswer(answerRef.current);
     setDirty(true);
     // 编辑后清掉该字段的旧报错
     setErrors((prev) => {
@@ -481,7 +493,9 @@ export default function AnswerPage() {
   function handleEditCurrentSchema() {
     if (!item || !canEdit) return;
     setEditCurrentSchema(true);
-    setAnswer(item.draft?.answerJson ?? item.latestAnnotation?.answerJson ?? {});
+    answerRef.current = item.draft?.answerJson ?? item.latestAnnotation?.answerJson ?? {};
+    draftRevisionRef.current++;
+    setAnswer(answerRef.current);
     setDirty(false);
     setErrors({});
   }
@@ -948,6 +962,8 @@ export default function AnswerPage() {
                       answer,
                       nextAnswer,
                     );
+                    answerRef.current = nextAnswer;
+                    draftRevisionRef.current++;
                     setAnswer(nextAnswer);
                     setDirty(true);
                     setErrors({});
@@ -1081,10 +1097,25 @@ export default function AnswerPage() {
       {item.llmAssistEnabled === true && canEdit ? (
         <LabelerAssistantPanel
           item={item}
-          onApplyPatches={(patches: AssistantPatchItem[]) => {
-            for (const patch of patches) {
-              updateField(patch.fieldPath, patch.value);
-            }
+          getDraftSnapshot={() => snapshotDraft({
+            assignmentId: itemRef.current?.assignmentId ?? '',
+            itemId: itemRef.current?.itemId ?? '',
+            schemaDigest: itemRef.current?.schemaDigest,
+            version: draftRevisionRef.current,
+            values: answerRef.current,
+          })}
+          onApplyPatches={(changes: AssistantDraftChange[], expected: AssistantDraftSnapshot) => {
+            if (!editableRef.current || !itemRef.current) return null;
+            if (changes.some((change) => !itemRef.current?.fields.some((field) => field.fieldName === change.fieldPath))) return null;
+            const next = mergeDraft({ assignmentId: itemRef.current.assignmentId, itemId: itemRef.current.itemId,
+              schemaDigest: itemRef.current.schemaDigest, version: draftRevisionRef.current, values: answerRef.current }, expected, changes);
+            if (!next) return null;
+            answerRef.current = next.values;
+            draftRevisionRef.current = next.version;
+            setAnswer(next.values);
+            setDirty(true);
+            setErrors({});
+            return snapshotDraft(next);
           }}
         />
       ) : null}
