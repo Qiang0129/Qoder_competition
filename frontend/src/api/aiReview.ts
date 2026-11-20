@@ -4,6 +4,8 @@ import type {
   AiModelConfigRequest,
   AiModelModelsRequest,
   AiModelModelsResponse,
+  AiModelRoutingConfig,
+  AiModelRoutingRequest,
   AiReviewBatchDeleteResponse,
   AiReviewBatchEnqueueResult,
   AiReviewCalibrationRequest,
@@ -374,6 +376,21 @@ export const aiReviewApi = {
     return apiRequest<AiReviewFeedbackSampleDetail>(`/ai-review/feedback-samples/${sampleId}/role`, {
       method: 'POST',
       body: JSON.stringify({ role }),
+    });
+  },
+
+  /* ========== 模型路由策略(第 9 项) ========== */
+
+  /** 获取预审路由策略(不返回密钥或运行时端点) */
+  getModelRouting(): Promise<AiModelRoutingConfig> {
+    return apiRequest<AiModelRoutingConfig>('/ai-review/model-routing');
+  },
+
+  /** 更新预审路由策略,expectedRevision 用于并发保护 */
+  updateModelRouting(payload: AiModelRoutingRequest): Promise<AiModelRoutingConfig> {
+    return apiRequest<AiModelRoutingConfig>('/ai-review/model-routing', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
     });
   },
 };

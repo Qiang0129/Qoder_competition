@@ -33,6 +33,9 @@ import { aiReviewApi } from '../../api/aiReview';
 import { getApiErrorMessage } from '../../api/client';
 import type {
   AiDecision,
+  AiReviewExecutionAttempt,
+  AiReviewExecutionRouting,
+  AiReviewExecutionSafeModel,
   AiReviewFewShotExample,
   AiReviewFewShotHumanDecision,
   AiReviewJob,
@@ -104,6 +107,16 @@ const fewShotHumanDecisionMeta: Record<AiReviewFewShotHumanDecision, { label: st
   revise: { label: '修订', color: 'warning' },
 };
 
+/** v3 路由命中原因中文映射;未知值回退原样展示,避免后端新增枚举时前端崩展示 */
+const routingReasonMeta: Partial<Record<AiReviewExecutionRouting['reason'], { label: string; color: string }>> = {
+  primary_succeeded: { label: '主模型初审成功', color: 'success' },
+  fallback_after_failure: { label: '主模型失败后切换备用', color: 'warning' },
+};
+
+const routingRouteMeta: Partial<Record<'primary' | 'fallback', { label: string; color: string }>> = {
+  primary: { label: '主模型', color: 'blue' },
+  fallback: { label: '备用模型', color: 'orange' },
+};
 const defaultPromptSnapshot =
   '你是电商商品标题审核员，请基于以下维度为提交内容打分（0-100）：\n'
   + '[相关性] 标注结果与原始数据是否对齐\n'
@@ -860,6 +873,21 @@ function JobDetailPanel({
                       {' · '}{result.executionSnapshot.scoring.policyVersion}
                       {' · '}推理强度 {result.executionSnapshot.model.reasoningEffort || '供应商默认'}
                     </Paragraph>
+                    {/* v3 起记录模型路由;v1/v2/旧数据明确标注未记录 */}
+                    {result.executionSnapshot.routing ? (
+                      <RoutingPanel
+                        routing={result.executionSnapshot.routing}
+                        finalModel={result.executionSnapshot.model}
+                      />
+                    ) : (
+                      <Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
+                        模型路由：未记录（
+                        {result.executionSnapshot.schemaVersion >= 3
+                          ? '本次执行未返回路由数据'
+                          : 'v1/v2 快照无路由数据'}
+                        ）
+                      </Paragraph>
+                    )}
                     {/* v2 起记录第二阶段独立核验结果;v1/旧数据明确标注未记录 */}
                     {result.executionSnapshot.schemaVersion >= 2 && result.executionSnapshot.verification ? (
                       <VerificationPanel verification={result.executionSnapshot.verification} />
@@ -895,16 +923,17 @@ function JobDetailPanel({
                         },
                         {
                           key: 'prompts',
-                          label: '本次实际 Prompt（含修复轮）',
+                          label: '本次实际调用（Prompt / Response / 用量）',
                           children: (
                             <>
                               <Text strong>System</Text>
                               <pre className="ai-queue-prompt">{result.executionSnapshot.prompt.system}</pre>
                               {result.executionSnapshot.attempts.map((attempt, index) => (
-                                <div key={attempt.phase}>
-                                  <Text strong>第 {index + 1} 次 · {attempt.phase === 'repair' ? '修复' : '初始'}调用</Text>
-                                  <pre className="ai-queue-prompt">{attempt.userPrompt}</pre>
-                                </div>
+                                <AttemptRecord
+                                  key={`${index}-${attempt.phase}`}
+                                  attempt={attempt}
+                                  index={index}
+                                />
                               ))}
                             </>
                           ),
@@ -1020,6 +1049,147 @@ function EvidencePanel({ result }: { result: AiReviewResult | null }) {
 }
 
 /**
+ * v3 模型路由展示:路由原因、策略修订、主/备模型与实际命中模型。
+ * 全部走 React 文本渲染,长 URL/模型名允许换行;v1/v2 快照由调用方显示「未记录」。
+ */
+function RoutingPanel({
+  routing,
+  finalModel,
+}: {
+  routing: AiReviewExecutionRouting;
+  finalModel: AiReviewExecutionSafeModel;
+}) {
+  const reasonMeta = routingReasonMeta[routing.reason] ?? {
+    label: routing.reason,
+    color: 'default',
+  };
+  const routeMeta = routingRouteMeta[routing.selectedRoute] ?? {
+    label: routing.selectedRoute,
+    color: 'default',
+  };
+
+  return (
+    <div style={{ marginBottom: 8 }}>
+      <Space size={4} wrap style={{ marginBottom: 4 }}>
+        <Tag color="geekblue" style={{ borderRadius: 999 }}>模型路由</Tag>
+        <Tag color={reasonMeta.color}>{reasonMeta.label}</Tag>
+        <Tag>策略 {routing.policyVersion}</Tag>
+        <Tag>修订 {routing.revision}</Tag>
+        <Tag color={routeMeta.color}>实际命中：{routeMeta.label}</Tag>
+      </Space>
+      <SafeModelSummary label="主模型" model={routing.primary} />
+      <SafeModelSummary
+        label="备用模型"
+        model={routing.fallback}
+        emptyText="未配置备用模型"
+      />
+      <SafeModelSummary label="实际初审模型" model={finalModel} />
+      <Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 0, overflowWrap: 'anywhere' }}>
+        失败切换 {routing.fallbackOnFailure ? '开启' : '关闭'} · 风险核验 {routing.verifyWithFallback ? '开启' : '关闭'}
+      </Paragraph>
+    </div>
+  );
+}
+
+/** 安全模型摘要:模型名、可选配置 ID、端点与调用参数;长 URL 允许换行。 */
+function SafeModelSummary({
+  label,
+  model,
+  emptyText = '未记录',
+}: {
+  label: string;
+  model: AiReviewExecutionSafeModel | null | undefined;
+  emptyText?: string;
+}) {
+  if (!model) {
+    return (
+      <div style={{ marginBottom: 4 }}>
+        <Text type="secondary" style={{ fontSize: 12 }}>{label}：{emptyText}</Text>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ marginBottom: 4, overflowWrap: 'anywhere', wordBreak: 'break-all' }}>
+      <Text type="secondary" style={{ fontSize: 12 }}>{label}：</Text>
+      <Text strong style={{ fontSize: 12 }}>{model.model}</Text>
+      {model.configId ? (
+        <Text type="secondary" style={{ fontSize: 12 }}>（配置 {model.configId}）</Text>
+      ) : null}
+      <div>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          {model.endpoint} · {model.wireApi} · 推理强度 {model.reasoningEffort || '供应商默认'} · 超时 {model.timeoutMs}ms
+        </Text>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 单次调用折叠记录:在原有 Prompt 基础上补齐 route/model、Response 与用量;
+ * v1/v2 旧字段缺失时明确显示「未记录」,不渲染 HTML。
+ */
+function AttemptRecord({ attempt, index }: { attempt: AiReviewExecutionAttempt; index: number }) {
+  const routeMeta = attempt.route
+    ? routingRouteMeta[attempt.route] ?? { label: attempt.route, color: 'default' }
+    : null;
+  const rawResponseText = renderUnknownValue(attempt.rawResponse);
+  const usage = attempt.usage;
+
+  return (
+    <div style={{ marginBottom: 10 }}>
+      <Space size={4} wrap style={{ marginBottom: 4 }}>
+        <Text strong>第 {index + 1} 次 · {attempt.phase === 'repair' ? '修复' : '初始'}调用</Text>
+        {routeMeta ? (
+          <Tag color={routeMeta.color} style={{ borderRadius: 999 }}>{routeMeta.label}</Tag>
+        ) : (
+          <Tag>路由：未记录</Tag>
+        )}
+        {attempt.success ? (
+          <Tag color="success">成功</Tag>
+        ) : (
+          <>
+            <Tag color="error">失败</Tag>
+            {attempt.errorCode && <Tag color="error">{attempt.errorCode}</Tag>}
+            <Tag color={attempt.retryable === true ? 'warning' : 'default'}>
+              可重试：{attempt.retryable === undefined ? '未记录' : attempt.retryable ? '是' : '否'}
+            </Tag>
+          </>
+        )}
+      </Space>
+
+      {attempt.model ? (
+        <SafeModelSummary label="调用模型" model={attempt.model} />
+      ) : (
+        <div style={{ marginBottom: 4 }}>
+          <Text type="secondary" style={{ fontSize: 12 }}>调用模型：未记录</Text>
+        </div>
+      )}
+
+      <Text type="secondary" style={{ fontSize: 12 }}>Prompt：</Text>
+      <pre className="ai-queue-prompt">{attempt.userPrompt}</pre>
+
+      <Text type="secondary" style={{ fontSize: 12 }}>Response：</Text>
+      {rawResponseText ? (
+        <pre className="ai-queue-prompt">{rawResponseText}</pre>
+      ) : (
+        <Text type="secondary" style={{ fontSize: 12 }}>未记录</Text>
+      )}
+
+      <Text type="secondary" style={{ fontSize: 12 }}>用量：</Text>
+      {usage ? (
+        <Text style={{ fontSize: 12 }}>
+          输入 {usage.inputTokens ?? '未记录'} / 输出 {usage.outputTokens ?? '未记录'} / 总计 {usage.totalTokens ?? '未记录'}
+          {attempt.latencyMs != null ? ` · 耗时 ${attempt.latencyMs}ms` : ' · 耗时未记录'}
+        </Text>
+      ) : (
+        <Text type="secondary" style={{ fontSize: 12 }}>未记录</Text>
+      )}
+    </div>
+  );
+}
+
+/**
  * 第二阶段独立核验展示:状态、理由、原文引用与自报置信度。
  * 样式复用既有 ai-queue-evidence-* 类与 antd 组件,不新增样式;
  * confidence 为模型自报,未经校准,最终裁决由系统守卫决定,此处仅作参考展示。
@@ -1042,12 +1212,19 @@ function VerificationPanel({ verification }: { verification: AiReviewVerificatio
         <Tag color={lowConfidence ? 'warning' : meta.color} style={{ borderRadius: 999 }}>独立核验</Tag>
         <Tag color={lowConfidence ? 'warning' : meta.color}>{meta.label}</Tag>
         <Tag>{verification.policyVersion}</Tag>
+        {verification.route && (
+          <Tag color={routingRouteMeta[verification.route]?.color ?? 'default'}>
+            核验路由：{routingRouteMeta[verification.route]?.label ?? verification.route}
+          </Tag>
+        )}
+        {verification.model && <Tag>{verification.model.model}</Tag>}
         {verification.confidence !== null && confidencePercent !== null && (
           <Tag color={lowConfidence ? 'warning' : undefined}>
             自报置信度 {confidencePercent}%（模型自报，未经校准{lowConfidence ? '，低置信度，转人工' : ''}）
           </Tag>
         )}
       </Space>
+      {verification.model && <SafeModelSummary label="核验模型" model={verification.model} />}
       {verification.status === 'not_required' ? (
         <Paragraph type="secondary" style={{ fontSize: 12 }}>
           本次初审结论未满足核验触发条件，无需第二阶段核验。

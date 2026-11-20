@@ -74,10 +74,18 @@ final class AiReviewExecutionSnapshots {
       return null;
     }
     require(snapshot.isObject() && snapshot.toString().length() <= 2_000_000);
-    onlyKeys(snapshot, ROOT_KEYS);
     JsonNode versionNode = snapshot.path("schemaVersion");
     require(versionNode.isIntegralNumber());
     int version = versionNode.asInt();
+    if (version == 3) {
+      // v3 路由快照：先由路由策略严格校验并归一化为 v2 副本，再复用 v2 validator
+      // 完成基础字段/上下文/核验段校验；成功后必须返回原 v3 快照副本，
+      // 绝不把归一化副本当作历史返回。
+      JsonNode normalized = AiReviewRoutingSnapshotPolicy.normalize(mapper, snapshot);
+      validate(normalized, expectedInput, expectedRule, expectedContext, modelName, source);
+      return snapshot.deepCopy();
+    }
+    onlyKeys(snapshot, ROOT_KEYS);
     // v1 不携带 verification 与 context；v2 必须携带 verification（缺失在下方核验段拒绝）。
     require(version == 1 || version == 2);
     if (version == 1) {

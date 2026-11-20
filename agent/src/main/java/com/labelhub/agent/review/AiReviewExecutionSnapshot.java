@@ -34,9 +34,51 @@ final class AiReviewExecutionSnapshot {
   ObjectNode capture(ModelConfig model, String systemPrompt, String userPrompt,
       JsonNode input, JsonNode rule, JsonNode outputSchema, String schemaName,
       AiReviewJobClaimResponse job, JsonNode contextSnapshot) {
-    ObjectNode root = mapper.createObjectNode();
+    ObjectNode root = baseRoot(systemPrompt, userPrompt, input, rule, outputSchema, schemaName,
+        job, contextSnapshot);
     // v2：在 v1 基础上增加 verification 与 hashes.verification；attempts 仍只记录初审轮次。
     root.put("schemaVersion", 2);
+    root.set("model", modelNode(model, null));
+    ObjectNode hashes = (ObjectNode) root.get("hashes");
+    hashes.put("model", hash(root.get("model")));
+    root.putArray("attempts");
+    return root;
+  }
+
+  /**
+   * v3 路由快照：root.model 与 hashes.model 由编排器在初审结束后按最终成功模型回填，
+   * hashes.routing 也由编排器在 selectedRoute/reason 确定后回填。这里只写入不变的骨架。
+   */
+  ObjectNode captureV3(String systemPrompt, String userPrompt, JsonNode input, JsonNode rule,
+      JsonNode outputSchema, String schemaName, AiReviewJobClaimResponse job,
+      JsonNode contextSnapshot, ObjectNode routing) {
+    ObjectNode root = baseRoot(systemPrompt, userPrompt, input, rule, outputSchema, schemaName,
+        job, contextSnapshot);
+    root.put("schemaVersion", 3);
+    root.set("routing", routing);
+    root.putArray("attempts");
+    return root;
+  }
+
+  /** 安全模型配置节点：固定 6 键 + 可选 configId（v3）。不序列化 apiKey，端点剔除凭据。 */
+  ObjectNode modelNode(ModelConfig model, String configId) {
+    ObjectNode node = mapper.createObjectNode();
+    node.put("endpoint", safeEndpoint(model));
+    node.put("useFullUrl", model.useFullUrl());
+    node.put("model", model.model());
+    node.put("reasoningEffort", model.reasoningEffort());
+    node.put("wireApi", model.wireApi());
+    node.put("timeoutMs", model.timeoutMs());
+    if (configId != null) {
+      node.put("configId", configId);
+    }
+    return node;
+  }
+
+  private ObjectNode baseRoot(String systemPrompt, String userPrompt, JsonNode input, JsonNode rule,
+      JsonNode outputSchema, String schemaName, AiReviewJobClaimResponse job,
+      JsonNode contextSnapshot) {
+    ObjectNode root = mapper.createObjectNode();
     root.put("capturedAt", Instant.now().toString());
     root.put("source", job == null ? "preview" : "job");
     ObjectNode identity = root.putObject("identity");
@@ -51,21 +93,15 @@ final class AiReviewExecutionSnapshot {
     root.set("rule", rule.deepCopy());
     root.set("prompt", promptNode(systemPrompt, userPrompt, outputSchema, schemaName));
 
-    ObjectNode params = root.putObject("model");
-    params.put("endpoint", safeEndpoint(model));
-    params.put("useFullUrl", model.useFullUrl());
-    params.put("model", model.model());
-    params.put("reasoningEffort", model.reasoningEffort());
-    params.put("wireApi", model.wireApi());
-    params.put("timeoutMs", model.timeoutMs());
     ObjectNode scoring = root.putObject("scoring");
     scoring.put("policyVersion", "weighted-score-v1");
     scoring.put("roundingDecimals", 4);
     scoring.put("dimensionMaxScore", AiReviewScoringPolicy.DIMENSION_MAX_SCORE);
     scoring.put("defaultPassThreshold", AiReviewScoringPolicy.DEFAULT_PASS_THRESHOLD);
     scoring.put("defaultNeedHumanThreshold", AiReviewScoringPolicy.DEFAULT_NEED_HUMAN_THRESHOLD);
+
     ObjectNode hashes = root.putObject("hashes");
-    for (String section : new String[]{"input", "rule", "prompt", "model"}) {
+    for (String section : new String[]{"input", "rule", "prompt"}) {
       hashes.put(section, hash(root.get(section)));
     }
     ObjectNode scoringBasis = mapper.createObjectNode();
@@ -76,7 +112,6 @@ final class AiReviewExecutionSnapshot {
       root.set("context", contextSnapshot.deepCopy());
       hashes.put("context", hash(root.get("context")));
     }
-    root.putArray("attempts");
     return root;
   }
 
@@ -117,13 +152,28 @@ final class AiReviewExecutionSnapshot {
 
   void recordAttempt(ObjectNode container, String phase, String userPrompt,
       AgentTurnResult turn, AgentRuntimeException failure) {
+    recordAttempt(container, phase, userPrompt, turn, failure, null, null, null);
+  }
+
+  /** v3 初审轮次：额外记录 route 与安全 model 节点（不含密钥）。 */
+  void recordAttempt(ObjectNode container, String phase, String userPrompt,
+      AgentTurnResult turn, AgentRuntimeException failure, String route,
+      ModelConfig model, String configId) {
     ObjectNode attempt = ((ArrayNode) container.get("attempts")).addObject();
+    if (route != null) {
+      attempt.put("route", route);
+      attempt.set("model", modelNode(model, configId));
+    }
     attempt.put("phase", phase);
     attempt.put("userPrompt", userPrompt);
     attempt.put("userPromptHash", hash(mapper.getNodeFactory().textNode(userPrompt)));
     attempt.put("success", failure == null);
     if (failure != null) {
       attempt.put("errorCode", failure.errorCode());
+      // v3 失败轮必须显式记录是否可重试，供后端路由快照策略严格校验；v2 legacy 不新增此字段。
+      if (route != null) {
+        attempt.put("retryable", failure.retryable());
+      }
     }
     if (turn != null) {
       attempt.set("rawResponse", turn.rawResponse() == null ? mapper.nullNode() : turn.rawResponse().deepCopy());

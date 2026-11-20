@@ -8,6 +8,7 @@ import com.labelhub.agent.model.AiReviewHeartbeatRequest;
 import com.labelhub.agent.model.AiReviewJobClaimRequest;
 import com.labelhub.agent.model.AiReviewJobClaimResponse;
 import com.labelhub.agent.model.AiModelRuntimeConfig;
+import com.labelhub.agent.model.AiReviewModelRoutingRuntimeResponse;
 import java.time.Duration;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -93,6 +94,37 @@ public class BackendClient {
           .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
           .retrieve()
           .body(AiModelRuntimeConfig.class);
+    }
+  }
+
+  /**
+   * 拉取备用模型路由运行态。仅当旧后端未实现该端点（HTTP 404）时返回 null，由调用方走旧
+   * {@code /model-config/runtime} 兼容路径；401 会重登一次再试，重试后仍是非 404 错误必须抛出。
+   * 403/5xx 属于真实错误，绝不静默吞掉并伪装成旧后端。
+   */
+  public AiReviewModelRoutingRuntimeResponse getModelRoutingRuntimeConfig() {
+    ensureToken();
+    try {
+      return getModelRoutingRuntimeConfigOnce();
+    } catch (HttpClientErrorException.Unauthorized exception) {
+      accessToken = null;
+      ensureToken();
+      return getModelRoutingRuntimeConfigOnce();
+    }
+  }
+
+  private AiReviewModelRoutingRuntimeResponse getModelRoutingRuntimeConfigOnce() {
+    try {
+      return restClient.get()
+          .uri("/api/ai-review/model-routing/runtime")
+          .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+          .retrieve()
+          .body(AiReviewModelRoutingRuntimeResponse.class);
+    } catch (HttpClientErrorException exception) {
+      if (exception.getStatusCode() == HttpStatus.NOT_FOUND) {
+        return null;
+      }
+      throw exception;
     }
   }
 

@@ -14,6 +14,7 @@ import com.labelhub.agent.config.AgentProperties;
 import com.labelhub.agent.model.AiReviewJobClaimResponse;
 import com.labelhub.agent.model.AiReviewLlmResult;
 import com.labelhub.agent.model.AiModelRuntimeConfig;
+import com.labelhub.agent.model.AiReviewModelRoutingRuntimeResponse;
 import com.labelhub.agent.parser.AiReviewOutputParser;
 import com.labelhub.agent.preview.AiReviewPreviewRequest;
 import com.labelhub.agent.preview.AiReviewPreviewResponse;
@@ -987,6 +988,327 @@ class AiReviewOrchestratorTest {
     assertThat(requests.get(1).userPrompt())
         .contains("few-shot 参考案例")
         .contains("<<<VALIDATION_ERRORS");
+  }
+
+  // ---------- 备用模型路由 ----------
+
+  @Test
+  void routingDefaultOffSucceedsOnPrimary() throws Exception {
+    when(backendClient.getModelRoutingRuntimeConfig()).thenReturn(routing(false, false));
+    List<AgentTurnRequest> requests = new CopyOnWriteArrayList<>();
+    client = newOrchestrator(request -> {
+      requests.add(request);
+      return new AgentTurnResult("{}", reviewResponse(), new AgentUsage(10, 5, 15), 12L, 1);
+    });
+
+    AiReviewLlmResult result = client.review(job());
+
+    assertThat(requests).hasSize(1);
+    assertThat(requests.get(0).model().model()).isEqualTo("primary-model");
+    assertThat(result.modelName()).isEqualTo("primary-model");
+    JsonNode snapshot = result.executionSnapshot();
+    assertThat(snapshot.path("schemaVersion").asInt()).isEqualTo(3);
+    assertThat(snapshot.path("model").path("model").asText()).isEqualTo("primary-model");
+    assertThat(snapshot.path("model").path("configId").asText()).isEqualTo("cfg-primary");
+    assertThat(snapshot.path("routing").path("selectedRoute").asText()).isEqualTo("primary");
+    assertThat(snapshot.path("routing").path("reason").asText()).isEqualTo("primary_succeeded");
+    assertThat(snapshot.path("routing").path("fallback").isNull()).isTrue();
+    assertThat(snapshot.path("hashes").has("routing")).isTrue();
+    assertThat(snapshot.path("hashes").path("model").asText())
+        .isEqualTo(new AiReviewExecutionSnapshot(MAPPER).hash(snapshot.path("model")));
+    assertThat(snapshot.path("attempts").size()).isEqualTo(1);
+    assertThat(snapshot.path("attempts").get(0).path("route").asText()).isEqualTo("primary");
+    assertThat(snapshot.path("attempts").get(0).path("model").path("model").asText())
+        .isEqualTo("primary-model");
+    assertThat(snapshot.path("verification").path("status").asText()).isEqualTo("not_required");
+    assertThat(snapshot.toString()).doesNotContain("sk-primary", "sk-fallback");
+  }
+
+  @Test
+  void routingSwitchesOnceOnTimeout() throws Exception {
+    when(backendClient.getModelRoutingRuntimeConfig()).thenReturn(routing(true, false));
+    AtomicInteger calls = new AtomicInteger();
+    List<AgentTurnRequest> requests = new CopyOnWriteArrayList<>();
+    client = newOrchestrator(request -> {
+      requests.add(request);
+      if (calls.incrementAndGet() == 1) {
+        throw new AgentRuntimeException(AgentRuntimeException.TIMEOUT, "timed out");
+      }
+      return new AgentTurnResult("{}", reviewResponse(), new AgentUsage(10, 5, 15), 8L, 1);
+    });
+
+    AiReviewLlmResult result = client.review(job());
+
+    assertThat(calls).hasValue(2);
+    assertThat(requests.get(0).model().model()).isEqualTo("primary-model");
+    assertThat(requests.get(1).model().model()).isEqualTo("fallback-model");
+    assertThat(result.modelName()).isEqualTo("fallback-model");
+    JsonNode snapshot = result.executionSnapshot();
+    assertThat(snapshot.path("routing").path("selectedRoute").asText()).isEqualTo("fallback");
+    assertThat(snapshot.path("routing").path("reason").asText()).isEqualTo("fallback_after_failure");
+    assertThat(snapshot.path("model").path("model").asText()).isEqualTo("fallback-model");
+    assertThat(snapshot.path("attempts").size()).isEqualTo(2);
+    assertThat(snapshot.path("attempts").get(0).path("route").asText()).isEqualTo("primary");
+    assertThat(snapshot.path("attempts").get(0).path("success").asBoolean()).isFalse();
+    assertThat(snapshot.path("attempts").get(0).path("retryable").asBoolean()).isTrue();
+    assertThat(snapshot.path("attempts").get(0).path("model").path("model").asText())
+        .isEqualTo("primary-model");
+    assertThat(snapshot.path("attempts").get(0).path("model").path("configId").asText())
+        .isEqualTo("cfg-primary");
+    assertThat(snapshot.path("attempts").get(1).path("route").asText()).isEqualTo("fallback");
+    assertThat(snapshot.path("attempts").get(1).path("success").asBoolean()).isTrue();
+    assertThat(snapshot.path("attempts").get(1).path("model").path("model").asText())
+        .isEqualTo("fallback-model");
+    assertThat(snapshot.path("attempts").get(1).path("model").path("configId").asText())
+        .isEqualTo("cfg-fallback");
+    assertThat(snapshot.path("hashes").path("routing").asText())
+        .isEqualTo(new AiReviewExecutionSnapshot(MAPPER).hash(snapshot.path("routing")));
+    assertThat(snapshot.path("hashes").path("model").asText())
+        .isEqualTo(new AiReviewExecutionSnapshot(MAPPER).hash(snapshot.path("model")));
+  }
+
+  @Test
+  void routingSwitchVerificationUsesSelectedFallbackAndKeepsContext() throws Exception {
+    when(backendClient.getModelRoutingRuntimeConfig()).thenReturn(routing(true, false));
+    AtomicInteger calls = new AtomicInteger();
+    List<AgentTurnRequest> requests = new CopyOnWriteArrayList<>();
+    client = newOrchestrator(request -> {
+      requests.add(request);
+      int call = calls.incrementAndGet();
+      if (call == 1) {
+        throw new AgentRuntimeException(AgentRuntimeException.TIMEOUT, "timed out");
+      }
+      if (call == 2) {
+        return new AgentTurnResult(
+            "{}", reviewResponse(scoreNode("accuracy", 30), 30, "REJECT", "不合格"),
+            AgentUsage.empty(), 10L, 1);
+      }
+      return new AgentTurnResult(
+          "{}", verificationResponse(true, 0.9, "证据一致", List.of("原始题干")),
+          AgentUsage.empty(), 5L, 1);
+    });
+
+    AiReviewLlmResult result = client.review(jobWithContext(fewShotContext()));
+
+    assertThat(calls).hasValue(3);
+    assertThat(requests.get(0).model().model()).isEqualTo("primary-model");
+    assertThat(requests.get(1).model().model()).isEqualTo("fallback-model");
+    assertThat(requests.get(2).model().model()).isEqualTo("fallback-model");
+    JsonNode snapshot = result.executionSnapshot();
+    assertThat(snapshot.path("routing").path("selectedRoute").asText()).isEqualTo("fallback");
+    assertThat(snapshot.path("model").path("model").asText()).isEqualTo("fallback-model");
+    assertThat(snapshot.path("attempts").get(0).path("retryable").asBoolean()).isTrue();
+    JsonNode verification = snapshot.path("verification");
+    assertThat(verification.path("route").asText()).isEqualTo("fallback");
+    assertThat(verification.path("model").path("model").asText()).isEqualTo("fallback-model");
+    assertThat(verification.path("model").path("configId").asText()).isEqualTo("cfg-fallback");
+    assertThat(snapshot.path("context").path("examples").get(0).path("sampleId").asText())
+        .isEqualTo("s1");
+    assertThat(snapshot.path("hashes").has("context")).isTrue();
+    assertThat(result.decision()).isEqualTo("REJECT");
+  }
+
+  @Test
+  void routingRepairsPrimaryThenSwitchesOnInvalid() throws Exception {
+    when(backendClient.getModelRoutingRuntimeConfig()).thenReturn(routing(true, false));
+    AtomicInteger calls = new AtomicInteger();
+    List<AgentTurnRequest> requests = new CopyOnWriteArrayList<>();
+    client = newOrchestrator(request -> {
+      requests.add(request);
+      int call = calls.incrementAndGet();
+      if (call <= 2) {
+        return new AgentTurnResult(
+            "{}", reviewResponse(scoreNode("wrong", 90), 90, "PASS", "ok"),
+            new AgentUsage(50, 10, 60), 5L, 1);
+      }
+      return new AgentTurnResult("{}", reviewResponse(), new AgentUsage(30, 5, 35), 4L, 1);
+    });
+
+    AiReviewLlmResult result = client.review(job());
+
+    assertThat(calls).hasValue(3);
+    assertThat(requests.get(0).model().model()).isEqualTo("primary-model");
+    assertThat(requests.get(1).model().model()).isEqualTo("primary-model");
+    assertThat(requests.get(2).model().model()).isEqualTo("fallback-model");
+    assertThat(result.modelName()).isEqualTo("fallback-model");
+    JsonNode snapshot = result.executionSnapshot();
+    assertThat(snapshot.path("attempts").size()).isEqualTo(3);
+    assertThat(snapshot.path("attempts").get(0).path("phase").asText()).isEqualTo("initial");
+    assertThat(snapshot.path("attempts").get(0).path("errorCode").asText())
+        .isEqualTo(AgentRuntimeException.OUTPUT_INVALID);
+    assertThat(snapshot.path("attempts").get(1).path("phase").asText()).isEqualTo("repair");
+    assertThat(snapshot.path("attempts").get(2).path("phase").asText()).isEqualTo("initial");
+    assertThat(snapshot.path("attempts").get(2).path("route").asText()).isEqualTo("fallback");
+    assertThat(result.usage()).isEqualTo(new AgentUsage(130, 25, 155));
+    assertThat(result.latencyMs()).isEqualTo(14);
+  }
+
+  @Test
+  void routingDoesNotSwitchOnAuthFailure() {
+    when(backendClient.getModelRoutingRuntimeConfig()).thenReturn(routing(true, false));
+    AtomicInteger calls = new AtomicInteger();
+    client = newOrchestrator(request -> {
+      calls.incrementAndGet();
+      throw new AgentRuntimeException(AgentRuntimeException.AUTH_FAILED, "unauthorized");
+    });
+
+    assertThatThrownBy(() -> client.review(job()))
+        .isInstanceOfSatisfying(AgentRuntimeException.class, exception ->
+            assertThat(exception.errorCode()).isEqualTo(AgentRuntimeException.AUTH_FAILED));
+    assertThat(calls).hasValue(1);
+  }
+
+  @Test
+  void routingDoesNotLoopWhenFallbackAlsoFails() {
+    when(backendClient.getModelRoutingRuntimeConfig()).thenReturn(routing(true, false));
+    AtomicInteger calls = new AtomicInteger();
+    client = newOrchestrator(request -> {
+      calls.incrementAndGet();
+      throw new AgentRuntimeException(AgentRuntimeException.TIMEOUT, "timed out");
+    });
+
+    assertThatThrownBy(() -> client.review(job()))
+        .isInstanceOfSatisfying(AgentRuntimeException.class, exception ->
+            assertThat(exception.errorCode()).isEqualTo(AgentRuntimeException.TIMEOUT));
+    assertThat(calls).hasValue(2);
+  }
+
+  @Test
+  void routingVerificationUsesFallbackWhenEnabled() throws Exception {
+    when(backendClient.getModelRoutingRuntimeConfig()).thenReturn(routing(false, true));
+    AtomicInteger calls = new AtomicInteger();
+    List<AgentTurnRequest> requests = new CopyOnWriteArrayList<>();
+    client = newOrchestrator(request -> {
+      requests.add(request);
+      if (calls.incrementAndGet() == 1) {
+        return new AgentTurnResult(
+            "{}", reviewResponse(scoreNode("accuracy", 30), 30, "REJECT", "不合格"),
+            AgentUsage.empty(), 10L, 1);
+      }
+      return new AgentTurnResult(
+          "{}", verificationResponse(true, 0.9, "证据一致", List.of("原始题干")),
+          AgentUsage.empty(), 5L, 1);
+    });
+
+    AiReviewLlmResult result = client.review(job());
+
+    assertThat(calls).hasValue(2);
+    assertThat(requests.get(0).model().model()).isEqualTo("primary-model");
+    assertThat(requests.get(1).model().model()).isEqualTo("fallback-model");
+    JsonNode verification = result.executionSnapshot().path("verification");
+    assertThat(verification.path("route").asText()).isEqualTo("fallback");
+    assertThat(verification.path("model").path("model").asText()).isEqualTo("fallback-model");
+    assertThat(verification.path("model").path("configId").asText()).isEqualTo("cfg-fallback");
+    assertThat(result.decision()).isEqualTo("REJECT");
+  }
+
+  @Test
+  void routingMaxSixCallsAndAccumulatesTokens() throws Exception {
+    when(backendClient.getModelRoutingRuntimeConfig()).thenReturn(routing(true, true));
+    AtomicInteger calls = new AtomicInteger();
+    client = newOrchestrator(request -> {
+      int call = calls.incrementAndGet();
+      return switch (call) {
+        case 1, 2, 3 -> new AgentTurnResult(
+            "{}", reviewResponse(scoreNode("wrong", 90), 90, "PASS", "ok"),
+            new AgentUsage(10, 2, 12), 1L, 1);
+        case 4 -> new AgentTurnResult(
+            "{}", reviewResponse(scoreNode("accuracy", 30), 30, "REJECT", "不合格"),
+            new AgentUsage(10, 2, 12), 1L, 1);
+        case 5 -> new AgentTurnResult(
+            "{}", verificationResponse(true, 0.95, "编造", List.of("原文里没有这段话")),
+            new AgentUsage(5, 1, 6), 1L, 1);
+        default -> new AgentTurnResult(
+            "{}", verificationResponse(true, 0.9, "一致", List.of("原始题干")),
+            new AgentUsage(5, 1, 6), 1L, 1);
+      };
+    });
+
+    AiReviewLlmResult result = client.review(job());
+
+    assertThat(calls).hasValue(6);
+    assertThat(result.decision()).isEqualTo("REJECT");
+    assertThat(result.modelName()).isEqualTo("fallback-model");
+    assertThat(result.usage()).isEqualTo(new AgentUsage(50, 10, 60));
+    assertThat(result.latencyMs()).isEqualTo(6);
+    JsonNode snapshot = result.executionSnapshot();
+    assertThat(snapshot.path("attempts").size()).isEqualTo(4);
+    assertThat(snapshot.path("routing").path("selectedRoute").asText()).isEqualTo("fallback");
+    assertThat(snapshot.path("verification").path("attempts").size()).isEqualTo(2);
+    assertThat(snapshot.path("verification").path("route").asText()).isEqualTo("fallback");
+  }
+
+  @Test
+  void routingSnapshotNeverLeaksKeysOrEndpointSecrets() throws Exception {
+    when(backendClient.getModelRoutingRuntimeConfig()).thenReturn(routingWithSecrets(true, false));
+    client = newOrchestrator(request ->
+        new AgentTurnResult("{}", reviewResponse(), AgentUsage.empty(), 3L, 1));
+
+    AiReviewLlmResult result = client.review(job());
+
+    String snapshot = result.executionSnapshot().toString();
+    assertThat(snapshot)
+        .doesNotContain("sk-secret-primary", "sk-secret-fallback", "api_key", "leak", "key=fb",
+            "#frag", "#x", "user:pass");
+    assertThat(result.executionSnapshot().path("model").path("endpoint").asText())
+        .isEqualTo("https://primary.test/v1/responses");
+    assertThat(result.executionSnapshot().path("attempts").get(0).path("model").path("endpoint").asText())
+        .isEqualTo("https://primary.test/v1/responses");
+  }
+
+  @Test
+  void routingPreservesContextSnapshotAndHash() throws Exception {
+    when(backendClient.getModelRoutingRuntimeConfig()).thenReturn(routing(false, false));
+    client = newOrchestrator(request ->
+        new AgentTurnResult("{}", reviewResponse(), AgentUsage.empty(), 3L, 1));
+
+    AiReviewLlmResult result = client.review(jobWithContext(fewShotContext()));
+
+    JsonNode snapshot = result.executionSnapshot();
+    assertThat(snapshot.path("schemaVersion").asInt()).isEqualTo(3);
+    assertThat(snapshot.path("context").path("examples").get(0).path("sampleId").asText())
+        .isEqualTo("s1");
+    assertThat(snapshot.path("hashes").has("context")).isTrue();
+    assertThat(snapshot.path("hashes").path("context").asText())
+        .isEqualTo(new AiReviewExecutionSnapshot(MAPPER).hash(snapshot.path("context")));
+  }
+
+  private static AiReviewModelRoutingRuntimeResponse routing(
+      boolean fallbackOnFailure, boolean verifyWithFallback) {
+    boolean needsFallback = fallbackOnFailure || verifyWithFallback;
+    return new AiReviewModelRoutingRuntimeResponse(
+        primaryModel("cfg-primary", "https://primary.test/v1", "primary-model", "sk-primary"),
+        needsFallback ? fallbackModel() : null,
+        new AiReviewModelRoutingRuntimeResponse.Policy(
+            "route-policy-v1", 3, fallbackOnFailure, verifyWithFallback));
+  }
+
+  private static AiReviewModelRoutingRuntimeResponse routingWithSecrets(
+      boolean fallbackOnFailure, boolean verifyWithFallback) {
+    boolean needsFallback = fallbackOnFailure || verifyWithFallback;
+    return new AiReviewModelRoutingRuntimeResponse(
+        new AiReviewModelRoutingRuntimeResponse.Model(
+            "cfg-primary", "https://user:pass@primary.test/v1?api_key=leak#frag", false,
+            "primary-model", "high", "responses", 2, "sk-secret-primary"),
+        needsFallback
+            ? new AiReviewModelRoutingRuntimeResponse.Model(
+                "cfg-fallback", "https://fallback.test/v1?key=fb#x", false, "fallback-model",
+                "high", "responses", 2, "sk-secret-fallback")
+            : null,
+        new AiReviewModelRoutingRuntimeResponse.Policy(
+            "route-policy-v1", 3, fallbackOnFailure, verifyWithFallback));
+  }
+
+  private static AiReviewModelRoutingRuntimeResponse.Model primaryModel(
+      String configId, String baseUrl, String modelName, String apiKey) {
+    return new AiReviewModelRoutingRuntimeResponse.Model(
+        configId, baseUrl, false, modelName, "high", "responses", 2, apiKey);
+  }
+
+  private static AiReviewModelRoutingRuntimeResponse.Model fallbackModel() {
+    return new AiReviewModelRoutingRuntimeResponse.Model(
+        "cfg-fallback", "https://fallback.test/v1", false, "fallback-model", "high", "responses",
+        2, "sk-fallback");
   }
 
   private static JsonNode verificationResponse(boolean supported, double confidence,

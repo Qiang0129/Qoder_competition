@@ -44,6 +44,9 @@ class AiReviewReleaseServiceTest {
   private static final String DIMENSIONS =
       "[{\"key\":\"accuracy\",\"label\":\"准确性\",\"weight\":1.0,\"maxScore\":100.0}]";
   private static final String MODEL_NAME = "claude-fable-5-1";
+  private static final String FALLBACK_MODEL_NAME = "claude-haiku-5-5";
+  private static final String PRIMARY_ENDPOINT = "https://example.invalid/v1";
+  private static final String FALLBACK_ENDPOINT = "https://fallback.invalid/v1";
 
   @Mock
   private AiReviewRepository ruleRepository;
@@ -351,6 +354,160 @@ class AiReviewReleaseServiceTest {
     assertGateRejects("evaluation item model configuration does not match the frozen environment");
   }
 
+  @Test
+  void publishAcceptsV3PrimarySuccess() {
+    AiReviewRepository.AiReviewRuleRecord draft = draft(CANDIDATE_VERSION, null);
+    ObjectNode environment = routedEnvironment(false);
+    ObjectNode context = validContext(draft, environment);
+    stubValidPublish(draft, environment, context, routedItems(ANNOTATION_ID, "primary", false));
+
+    assertPublishes();
+  }
+
+  @Test
+  void publishAcceptsV3FallbackInitialReview() {
+    AiReviewRepository.AiReviewRuleRecord draft = draft(CANDIDATE_VERSION, null);
+    ObjectNode environment = routedEnvironment(false);
+    ObjectNode context = validContext(draft, environment);
+    stubValidPublish(draft, environment, context, routedItems(ANNOTATION_ID, "fallback", false));
+
+    assertPublishes();
+  }
+
+  @Test
+  void publishAcceptsV3FallbackVerification() {
+    AiReviewRepository.AiReviewRuleRecord draft = draft(CANDIDATE_VERSION, null);
+    ObjectNode environment = routedEnvironment(true);
+    ObjectNode context = validContext(draft, environment);
+    stubValidPublish(draft, environment, context, routedItems(ANNOTATION_ID, "primary", true));
+
+    assertPublishes();
+  }
+
+  @Test
+  void publishRejectsV2SnapshotInRoutedEnvironment() {
+    AiReviewRepository.AiReviewRuleRecord draft = draft(CANDIDATE_VERSION, null);
+    ObjectNode environment = routedEnvironment(false);
+    ObjectNode context = validContext(draft, environment);
+    List<AiReviewEvalRepository.EvalItemRecord> items = List.of(
+        item(ANNOTATION_ID, BASELINE_VERSION, "success", v2ExecutionSnapshot()),
+        item(ANNOTATION_ID, CANDIDATE_VERSION, "success", v2ExecutionSnapshot()));
+    stubValidPublish(draft, environment, context, items);
+
+    assertGateRejects("evaluation item execution snapshot must be schemaVersion 3");
+  }
+
+  @Test
+  void publishRejectsRoutedRevisionMismatch() {
+    AiReviewRepository.AiReviewRuleRecord draft = draft(CANDIDATE_VERSION, null);
+    ObjectNode environment = routedEnvironment(false);
+    ObjectNode context = validContext(draft, environment);
+    List<AiReviewEvalRepository.EvalItemRecord> items = List.of(
+        item(ANNOTATION_ID, BASELINE_VERSION, "success",
+            routedExecutionSnapshot("primary", false, 8, MODEL_NAME, FALLBACK_MODEL_NAME,
+                PRIMARY_ENDPOINT, FALLBACK_ENDPOINT)),
+        item(ANNOTATION_ID, CANDIDATE_VERSION, "success",
+            routedExecutionSnapshot("primary", false, 8, MODEL_NAME, FALLBACK_MODEL_NAME,
+                PRIMARY_ENDPOINT, FALLBACK_ENDPOINT)));
+    stubValidPublish(draft, environment, context, items);
+
+    assertGateRejects("evaluation item routing configuration does not match the frozen environment");
+  }
+
+  @Test
+  void publishRejectsRoutedPrimaryModelMismatch() {
+    AiReviewRepository.AiReviewRuleRecord draft = draft(CANDIDATE_VERSION, null);
+    ObjectNode environment = routedEnvironment(false);
+    ObjectNode context = validContext(draft, environment);
+    List<AiReviewEvalRepository.EvalItemRecord> items = List.of(
+        item(ANNOTATION_ID, BASELINE_VERSION, "success",
+            routedExecutionSnapshot("primary", false, 7, "different-primary", FALLBACK_MODEL_NAME,
+                PRIMARY_ENDPOINT, FALLBACK_ENDPOINT)),
+        item(ANNOTATION_ID, CANDIDATE_VERSION, "success",
+            routedExecutionSnapshot("primary", false, 7, "different-primary", FALLBACK_MODEL_NAME,
+                PRIMARY_ENDPOINT, FALLBACK_ENDPOINT)));
+    stubValidPublish(draft, environment, context, items);
+
+    assertGateRejects("evaluation item routing configuration does not match the frozen environment");
+  }
+
+  @Test
+  void publishRejectsRoutedFallbackModelMismatch() {
+    AiReviewRepository.AiReviewRuleRecord draft = draft(CANDIDATE_VERSION, null);
+    ObjectNode environment = routedEnvironment(false);
+    ObjectNode context = validContext(draft, environment);
+    List<AiReviewEvalRepository.EvalItemRecord> items = List.of(
+        item(ANNOTATION_ID, BASELINE_VERSION, "success",
+            routedExecutionSnapshot("primary", false, 7, MODEL_NAME, "different-fallback",
+                PRIMARY_ENDPOINT, FALLBACK_ENDPOINT)),
+        item(ANNOTATION_ID, CANDIDATE_VERSION, "success",
+            routedExecutionSnapshot("primary", false, 7, MODEL_NAME, "different-fallback",
+                PRIMARY_ENDPOINT, FALLBACK_ENDPOINT)));
+    stubValidPublish(draft, environment, context, items);
+
+    assertGateRejects("evaluation item routing configuration does not match the frozen environment");
+  }
+
+  @Test
+  void publishRejectsRoutedRootModelMismatch() {
+    AiReviewRepository.AiReviewRuleRecord draft = draft(CANDIDATE_VERSION, null);
+    ObjectNode environment = routedEnvironment(false);
+    ObjectNode context = validContext(draft, environment);
+    List<AiReviewEvalRepository.EvalItemRecord> items = List.of(
+        item(ANNOTATION_ID, BASELINE_VERSION, "success",
+            routedExecutionSnapshotWithRootModel("primary", false, "different-root-model")),
+        item(ANNOTATION_ID, CANDIDATE_VERSION, "success",
+            routedExecutionSnapshotWithRootModel("primary", false, "different-root-model")));
+    stubValidPublish(draft, environment, context, items);
+
+    assertGateRejects("evaluation item model configuration does not match the frozen environment");
+  }
+
+  @Test
+  void publishRejectsRoutedVerificationRouteMismatch() {
+    AiReviewRepository.AiReviewRuleRecord draft = draft(CANDIDATE_VERSION, null);
+    ObjectNode environment = routedEnvironment(false);
+    ObjectNode context = validContext(draft, environment);
+    List<AiReviewEvalRepository.EvalItemRecord> items = List.of(
+        item(ANNOTATION_ID, BASELINE_VERSION, "success",
+            routedExecutionSnapshotWithVerificationRoute("primary", false, "fallback")),
+        item(ANNOTATION_ID, CANDIDATE_VERSION, "success",
+            routedExecutionSnapshotWithVerificationRoute("primary", false, "fallback")));
+    stubValidPublish(draft, environment, context, items);
+
+    assertGateRejects("evaluation item verification route does not match the frozen environment");
+  }
+
+  @Test
+  void publishRejectsRoutedVerificationModelMismatch() {
+    AiReviewRepository.AiReviewRuleRecord draft = draft(CANDIDATE_VERSION, null);
+    ObjectNode environment = routedEnvironment(false);
+    ObjectNode context = validContext(draft, environment);
+    List<AiReviewEvalRepository.EvalItemRecord> items = List.of(
+        item(ANNOTATION_ID, BASELINE_VERSION, "success",
+            routedExecutionSnapshotWithVerificationModel("primary", false, "different-verification-model")),
+        item(ANNOTATION_ID, CANDIDATE_VERSION, "success",
+            routedExecutionSnapshotWithVerificationModel("primary", false, "different-verification-model")));
+    stubValidPublish(draft, environment, context, items);
+
+    assertGateRejects("evaluation item verification model configuration does not match the frozen environment");
+  }
+
+  private void assertPublishes() {
+    when(ruleRepository.publishRule(RULE_ID, CANDIDATE_VERSION)).thenReturn(1);
+    try (MockedStatic<AiReviewReleaseGate> gate =
+             mockStatic(AiReviewReleaseGate.class)) {
+      gate.when(() -> AiReviewReleaseGate.rejectReasons(any(JsonNode.class), anyBoolean()))
+          .thenReturn(List.of());
+
+      AiReviewReleaseResponse response =
+          service.publish(ownerAuth(), RULE_ID, request(RUN_ID, CANDIDATE_VERSION));
+
+      assertThat(response.publishedVersion()).isEqualTo(CANDIDATE_VERSION);
+      verify(ruleRepository).publishRule(RULE_ID, CANDIDATE_VERSION);
+    }
+  }
+
   private void assertGateRejects(String reason) {
     assertThatThrownBy(() -> service.publish(ownerAuth(), RULE_ID, request(RUN_ID, CANDIDATE_VERSION)))
         .isInstanceOfSatisfying(ApiException.class, exception -> {
@@ -447,6 +604,133 @@ class AiReviewReleaseServiceTest {
     primary.putNull("reasoningEffort");
     primary.put("wireApi", "responses");
     return environment;
+  }
+
+  private ObjectNode routedEnvironment(boolean verifyWithFallback) {
+    return routedEnvironment(verifyWithFallback, MODEL_NAME, FALLBACK_MODEL_NAME,
+        PRIMARY_ENDPOINT, FALLBACK_ENDPOINT);
+  }
+
+  private ObjectNode routedEnvironment(
+      boolean verifyWithFallback,
+      String primaryModel,
+      String fallbackModel,
+      String primaryEndpoint,
+      String fallbackEndpoint) {
+    ObjectNode environment = objectMapper.createObjectNode();
+    ObjectNode routing = environment.putObject("routing");
+    routing.put("policyVersion", "route-policy-v1");
+    routing.put("revision", 7);
+    routing.put("fallbackOnFailure", true);
+    routing.put("verifyWithFallback", verifyWithFallback);
+    routing.set("primary", safeModel("1", primaryEndpoint, primaryModel, "high"));
+    routing.set("fallback", safeModel("2", fallbackEndpoint, fallbackModel, "low"));
+    environment.set("primary", routing.get("primary").deepCopy());
+    environment.put("scoringPolicyVersion", "weighted-score-v1");
+    environment.put("verificationPolicyVersion", "evidence-verification-v1");
+    environment.put("retrievalVersion", "lexical-few-shot-v1");
+    return environment;
+  }
+
+  private ObjectNode safeModel(
+      String configId, String endpoint, String model, String reasoningEffort) {
+    ObjectNode node = objectMapper.createObjectNode();
+    node.put("configId", configId);
+    node.put("endpoint", endpoint);
+    node.put("useFullUrl", false);
+    node.put("model", model);
+    node.put("reasoningEffort", reasoningEffort);
+    node.put("wireApi", "responses");
+    return node;
+  }
+
+  private ObjectNode routedModel(
+      String configId, String endpoint, String model, String reasoningEffort) {
+    ObjectNode node = safeModel(configId, endpoint, model, reasoningEffort);
+    node.put("timeoutMs", 30000);
+    return node;
+  }
+
+  private List<AiReviewEvalRepository.EvalItemRecord> routedItems(
+      long annotationId, String selectedRoute, boolean verifyWithFallback) {
+    return List.of(
+        item(annotationId, BASELINE_VERSION, "success",
+            routedExecutionSnapshot("primary", verifyWithFallback)),
+        item(annotationId, CANDIDATE_VERSION, "success",
+            routedExecutionSnapshot(selectedRoute, verifyWithFallback)));
+  }
+
+  private String routedExecutionSnapshot(String selectedRoute, boolean verifyWithFallback) {
+    return routedExecutionSnapshot(selectedRoute, verifyWithFallback, 7, MODEL_NAME,
+        FALLBACK_MODEL_NAME, PRIMARY_ENDPOINT, FALLBACK_ENDPOINT);
+  }
+
+  private String routedExecutionSnapshot(
+      String selectedRoute,
+      boolean verifyWithFallback,
+      int revision,
+      String primaryModel,
+      String fallbackModel,
+      String primaryEndpoint,
+      String fallbackEndpoint) {
+    ObjectNode snapshot = objectMapper.createObjectNode();
+    snapshot.put("schemaVersion", 3);
+    ObjectNode routing = snapshot.putObject("routing");
+    routing.put("policyVersion", "route-policy-v1");
+    routing.put("revision", revision);
+    routing.put("fallbackOnFailure", true);
+    routing.put("verifyWithFallback", verifyWithFallback);
+    routing.set("primary", routedModel("1", primaryEndpoint, primaryModel, "high"));
+    routing.set("fallback", routedModel("2", fallbackEndpoint, fallbackModel, "low"));
+    routing.put("selectedRoute", selectedRoute);
+    routing.put("reason", "fallback".equals(selectedRoute)
+        ? "fallback_after_failure" : "primary_succeeded");
+
+    snapshot.set("model", "fallback".equals(selectedRoute)
+        ? routedModel("2", fallbackEndpoint, fallbackModel, "low")
+        : routedModel("1", primaryEndpoint, primaryModel, "high"));
+
+    ObjectNode verification = snapshot.putObject("verification");
+    verification.put("required", true);
+    String verificationRoute = verifyWithFallback ? "fallback" : selectedRoute;
+    verification.put("route", verificationRoute);
+    verification.set("model", "fallback".equals(verificationRoute)
+        ? routedModel("2", fallbackEndpoint, fallbackModel, "low")
+        : routedModel("1", primaryEndpoint, primaryModel, "high"));
+    return snapshot.toString();
+  }
+
+  private String v2ExecutionSnapshot() {
+    return "{\"schemaVersion\":2,\"model\":{"
+        + "\"endpoint\":\"" + PRIMARY_ENDPOINT + "\","
+        + "\"useFullUrl\":false,"
+        + "\"model\":\"" + MODEL_NAME + "\","
+        + "\"reasoningEffort\":\"high\","
+        + "\"wireApi\":\"responses\","
+        + "\"timeoutMs\":30000}}";
+  }
+
+  private String routedExecutionSnapshotWithRootModel(
+      String selectedRoute, boolean verifyWithFallback, String rootModel) {
+    ObjectNode snapshot = (ObjectNode) readTree(routedExecutionSnapshot(selectedRoute, verifyWithFallback));
+    snapshot.set("model", routedModel("1", PRIMARY_ENDPOINT, rootModel, "high"));
+    return snapshot.toString();
+  }
+
+  private String routedExecutionSnapshotWithVerificationRoute(
+      String selectedRoute, boolean verifyWithFallback, String verificationRoute) {
+    ObjectNode snapshot = (ObjectNode) readTree(routedExecutionSnapshot(selectedRoute, verifyWithFallback));
+    ObjectNode verification = (ObjectNode) snapshot.path("verification");
+    verification.put("route", verificationRoute);
+    return snapshot.toString();
+  }
+
+  private String routedExecutionSnapshotWithVerificationModel(
+      String selectedRoute, boolean verifyWithFallback, String verificationModel) {
+    ObjectNode snapshot = (ObjectNode) readTree(routedExecutionSnapshot(selectedRoute, verifyWithFallback));
+    ObjectNode verification = (ObjectNode) snapshot.path("verification");
+    verification.set("model", routedModel("1", PRIMARY_ENDPOINT, verificationModel, "high"));
+    return snapshot.toString();
   }
 
   private AiReviewReleaseRequest request(long runId, int expectedVersion) {

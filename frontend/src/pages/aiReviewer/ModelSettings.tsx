@@ -39,6 +39,7 @@ import { aiReviewApi } from '../../api/aiReview';
 import { getApiErrorMessage } from '../../api/client';
 import type { AiModelConfig, AiModelConfigRequest } from '../../types/aiReview';
 import { AiAssistantIcon } from '../../components/icons';
+import ModelRoutingCard from './ModelRoutingCard';
 
 const { Paragraph, Text, Title } = Typography;
 type ReasoningEffort = AiModelConfigRequest['reasoningEffort'];
@@ -423,6 +424,9 @@ export default function ModelSettings() {
           ))}
         </Space>
       )}
+
+      {/* 预审路由策略卡片 */}
+      <ModelRoutingCard configs={configs} loadingConfigs={loading} />
 
       {/* 编辑 / 新建 Drawer */}
       <Drawer

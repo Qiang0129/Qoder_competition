@@ -9,6 +9,7 @@ import com.labelhub.agent.config.AgentProperties;
 import com.labelhub.agent.model.AiReviewJobClaimResponse;
 import com.labelhub.agent.model.AiReviewLlmResult;
 import com.labelhub.agent.model.AiModelRuntimeConfig;
+import com.labelhub.agent.model.AiReviewModelRoutingRuntimeResponse;
 import com.labelhub.agent.parser.AiReviewOutputParser;
 import com.labelhub.agent.preview.AiReviewPreviewRequest;
 import com.labelhub.agent.preview.AiReviewPreviewResponse;
@@ -20,7 +21,9 @@ import com.labelhub.agent.runtime.AgentTurnResult;
 import com.labelhub.agent.runtime.AgentUsage;
 import com.labelhub.agent.runtime.ModelConfig;
 import com.labelhub.agent.runtime.ModelOutputText;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,7 +37,8 @@ import org.springframework.web.client.RestClientResponseException;
  *
  * <p>两阶段流程：初审（最多修复一次）→ 按需证据核验（REJECT / 风险标签 / 高危字段问题触发，
  * 最多修复一次，见 {@link AiReviewEvidenceVerifier}）→ 最终守卫（非 confirmed 或置信度
- * 低于阈值时降级为 NEED_HUMAN_REVIEW）。快照 schemaVersion=2，attempts 仍只记录初审。
+ * 低于阈值时降级为 NEED_HUMAN_REVIEW）。旧后端无路由时快照 schemaVersion=2；新后端路由
+ * 路径快照 schemaVersion=3，attempts 记录主/备两组初审轮次。
  */
 @Component
 public class AiReviewOrchestrator {
@@ -94,9 +98,7 @@ public class AiReviewOrchestrator {
   }
 
   public AiReviewLlmResult review(AiReviewJobClaimResponse job) {
-    ModelConfig modelConfig = resolveModelConfig();
-    return runWithRepair(
-        modelConfig,
+    return runReview(
         buildSystemPrompt(),
         buildPrompt(job),
         inputSnapshot(job.taskTitle(), job.rawPayload(), job.answerJson(), job.schemaSnapshot()),
@@ -122,9 +124,7 @@ public class AiReviewOrchestrator {
       return new AiReviewPreviewResponse(
           systemPrompt, userPrompt, promptChars, estimatedTokens, null, null, null, 0, null);
     }
-    ModelConfig modelConfig = resolveModelConfig();
-    AiReviewLlmResult finalized = runWithRepair(
-        modelConfig,
+    AiReviewLlmResult finalized = runReview(
         systemPrompt,
         userPrompt,
         inputSnapshot(request.taskTitle(), request.rawPayload(), request.answerJson(), request.schemaSnapshot()),
@@ -137,7 +137,7 @@ public class AiReviewOrchestrator {
         userPrompt,
         promptChars,
         estimatedTokens,
-        modelConfig.model(),
+        finalized.modelName(),
         finalized.rawResponse(),
         finalized,
         finalized.latencyMs(),
@@ -145,11 +145,31 @@ public class AiReviewOrchestrator {
   }
 
   /**
-   * 调用模型并处理输出契约：解析失败或语义校验失败时，最多修复一次。
-   *
-   * <p>修复轮复用原始任务上下文，只追加校验错误和上一次输出；两次调用的用量合并统计。
-   * 初审成功后进入两阶段流程：按需触发独立证据核验（snapshot v2 的 verification），
-   * 并对最终裁决执行置信度守卫。
+   * 单次 job/run preview 的入口：只读取一次路由配置，旧后端（null）走既有 v2 路径，
+   * 新后端走 v3 主/备路由。过程中不重读配置。
+   */
+  private AiReviewLlmResult runReview(
+      String systemPrompt,
+      String userPrompt,
+      JsonNode inputSnapshot,
+      JsonNode schemaSnapshot,
+      JsonNode ruleSnapshot,
+      AiReviewJobClaimResponse job,
+      JsonNode contextSnapshot
+  ) {
+    RoutingPlan routing = resolveRouting();
+    if (routing == null) {
+      ModelConfig modelConfig = resolveModelConfig();
+      return runWithRepair(modelConfig, systemPrompt, userPrompt, inputSnapshot,
+          schemaSnapshot, ruleSnapshot, job, contextSnapshot);
+    }
+    return runRouted(routing, systemPrompt, userPrompt, inputSnapshot,
+        schemaSnapshot, ruleSnapshot, job, contextSnapshot);
+  }
+
+  /**
+   * 旧后端/无路由路径：单模型，初审最多修复一次，快照保持 v2。
+   * 现拆为“一组初始+修复”的通用执行单元 {@link #runGroup}，避免复制整套编排器。
    */
   private AiReviewLlmResult runWithRepair(
       ModelConfig modelConfig,
@@ -164,60 +184,130 @@ public class AiReviewOrchestrator {
     AiReviewExecutionSnapshot snapshots = new AiReviewExecutionSnapshot(objectMapper);
     ObjectNode snapshot = snapshots.capture(modelConfig, systemPrompt, userPrompt, inputSnapshot,
         ruleSnapshot, buildOutputSchema(ruleSnapshot), OUTPUT_SCHEMA_NAME, job, contextSnapshot);
-    ReviewAttempt first = runOnce(
-        modelConfig, systemPrompt, userPrompt, schemaSnapshot, ruleSnapshot);
-    snapshots.recordAttempt(snapshot, "initial", userPrompt, first.turn(), first.failure());
-    if (first.success()) {
-      return finalizeWithVerification(
-          modelConfig, snapshots, snapshot, inputSnapshot, ruleSnapshot, job, first);
+    GroupResult group = runGroup(modelConfig, null, null, systemPrompt, userPrompt,
+        schemaSnapshot, ruleSnapshot, job, snapshots, snapshot);
+    if (!group.success()) {
+      throw group.failure();
     }
-
-    AgentRuntimeException firstFailure = first.failure();
-    if (!isRepairable(firstFailure)) {
-      throw firstFailure;
-    }
-
-    logRepairStart(job, firstFailure);
-    String repairPrompt;
-
-    try {
-      repairPrompt = buildRepairPrompt(
-          userPrompt, first.rawText(), firstFailure.getMessage());
-    } catch (AgentRuntimeException promptFailure) {
-      log.warn(
-          "AI review output repair skipped because prompt is too large: jobId={}, annotationId={}",
-          jobId(job),
-          annotationId(job));
-      throw firstFailure;
-    }
-
-    ReviewAttempt second = runOnce(
-        modelConfig, systemPrompt, repairPrompt, schemaSnapshot, ruleSnapshot);
-    snapshots.recordAttempt(snapshot, "repair", repairPrompt, second.turn(), second.failure());
-    if (second.success()) {
-      logRepairSuccess(job, firstFailure);
-      return finalizeWithVerification(
-          modelConfig, snapshots, snapshot, inputSnapshot, ruleSnapshot, job, mergeAttempts(first, second));
-    }
-
-    logRepairFailure(job, firstFailure, second.failure());
-    throw second.failure();
+    return finalizeWithVerification(
+        modelConfig, snapshots, snapshot, inputSnapshot, ruleSnapshot, job, group.finalAttempt(),
+        null, null, group.finalAttempt().parsed().usage(), group.finalAttempt().parsed().latencyMs());
   }
 
-  /**
-   * 初审成功后的两阶段封装：决定是否核验、执行核验、合并用量、执行最终守卫，
-   * 最后把 verification 写入 snapshot（v2）。初审失败路径不经过这里，行为不变。
-   */
-  private AiReviewLlmResult finalizeWithVerification(
-      ModelConfig modelConfig,
+  /** 新路由路径：主组失败时按策略切一次备用组，最终成功的初审模型回填 root.model 与路由结果。 */
+  private AiReviewLlmResult runRouted(
+      RoutingPlan routing,
+      String systemPrompt,
+      String userPrompt,
+      JsonNode inputSnapshot,
+      JsonNode schemaSnapshot,
+      JsonNode ruleSnapshot,
+      AiReviewJobClaimResponse job,
+      JsonNode contextSnapshot
+  ) {
+    AiReviewExecutionSnapshot snapshots = new AiReviewExecutionSnapshot(objectMapper);
+    ObjectNode routingNode = buildRoutingNode(routing, snapshots);
+    ObjectNode snapshot = snapshots.captureV3(systemPrompt, userPrompt, inputSnapshot, ruleSnapshot,
+        buildOutputSchema(ruleSnapshot), OUTPUT_SCHEMA_NAME, job, contextSnapshot, routingNode);
+
+    GroupResult primaryGroup = runGroup(routing.primary(), AiReviewModelRouting.ROUTE_PRIMARY,
+        routing.primaryConfigId(), systemPrompt, userPrompt, schemaSnapshot, ruleSnapshot, job,
+        snapshots, snapshot);
+
+    if (primaryGroup.success()) {
+      return finalizeRoutedSuccess(routing, snapshots, snapshot, inputSnapshot, ruleSnapshot, job,
+          primaryGroup.finalAttempt(), routingNode, AiReviewModelRouting.ROUTE_PRIMARY,
+          AiReviewModelRouting.REASON_PRIMARY_SUCCEEDED, routing.primary(), routing.primaryConfigId(),
+          primaryGroup.usage(), primaryGroup.latencyMs());
+    }
+
+    AgentRuntimeException primaryFailure = primaryGroup.failure();
+    if (!AiReviewModelRouting.canFallback(primaryFailure, primaryGroup.repairAttempted())
+        || !routing.fallbackOnFailure()
+        || routing.fallback() == null) {
+      throw primaryFailure;
+    }
+
+    logFallbackStart(job, primaryFailure);
+    GroupResult fallbackGroup = runGroup(routing.fallback(), AiReviewModelRouting.ROUTE_FALLBACK,
+        routing.fallbackConfigId(), systemPrompt, userPrompt, schemaSnapshot, ruleSnapshot, job,
+        snapshots, snapshot);
+
+    AgentUsage totalUsage = mergeUsage(primaryGroup.usage(), fallbackGroup.usage());
+    int totalLatency = capLatency(
+        (long) primaryGroup.latencyMs() + Math.max(fallbackGroup.latencyMs(), 0));
+
+    if (fallbackGroup.success()) {
+      logFallbackSuccess(job);
+      return finalizeRoutedSuccess(routing, snapshots, snapshot, inputSnapshot, ruleSnapshot, job,
+          fallbackGroup.finalAttempt(), routingNode, AiReviewModelRouting.ROUTE_FALLBACK,
+          AiReviewModelRouting.REASON_FALLBACK_AFTER_FAILURE, routing.fallback(),
+          routing.fallbackConfigId(), totalUsage, totalLatency);
+    }
+
+    logFallbackFailure(job, fallbackGroup.failure());
+    throw fallbackGroup.failure();
+  }
+
+  private AiReviewLlmResult finalizeRoutedSuccess(
+      RoutingPlan routing,
       AiReviewExecutionSnapshot snapshots,
       ObjectNode snapshot,
       JsonNode inputSnapshot,
       JsonNode ruleSnapshot,
       AiReviewJobClaimResponse job,
-      ReviewAttempt attempt
+      ReviewAttempt attempt,
+      ObjectNode routingNode,
+      String selectedRoute,
+      String reason,
+      ModelConfig finalModel,
+      String finalConfigId,
+      AgentUsage totalUsage,
+      int totalLatency
   ) {
-    AiReviewLlmResult finalized = finalizeAttempt(job, attempt);
+    setRootModel(snapshot, snapshots, finalModel, finalConfigId);
+    routingNode.put("selectedRoute", selectedRoute);
+    routingNode.put("reason", reason);
+    ObjectNode hashes = (ObjectNode) snapshot.get("hashes");
+    hashes.put("routing", snapshots.hash(routingNode));
+
+    ModelConfig verificationModel;
+    String verificationRoute;
+    String verificationConfigId;
+    if (routing.verifyWithFallback() && routing.fallback() != null) {
+      verificationModel = routing.fallback();
+      verificationRoute = AiReviewModelRouting.ROUTE_FALLBACK;
+      verificationConfigId = routing.fallbackConfigId();
+    } else {
+      verificationModel = finalModel;
+      verificationRoute = selectedRoute;
+      verificationConfigId = finalConfigId;
+    }
+
+    return finalizeWithVerification(
+        verificationModel, snapshots, snapshot, inputSnapshot, ruleSnapshot, job, attempt,
+        verificationRoute, verificationConfigId, totalUsage, totalLatency);
+  }
+
+  /**
+   * 初审成功后的两阶段封装：决定是否核验、执行核验、合并用量、执行最终守卫，
+   * 最后把 verification 写入 snapshot。v3 且 required 时向 verification 追加 route/model。
+   */
+  private AiReviewLlmResult finalizeWithVerification(
+      ModelConfig verificationModel,
+      AiReviewExecutionSnapshot snapshots,
+      ObjectNode snapshot,
+      JsonNode inputSnapshot,
+      JsonNode ruleSnapshot,
+      AiReviewJobClaimResponse job,
+      ReviewAttempt attempt,
+      String verificationRoute,
+      String verificationConfigId,
+      AgentUsage baseUsage,
+      int baseLatencyMs
+  ) {
+    AiReviewLlmResult finalized = withUsageLatency(finalizeAttempt(job, attempt),
+        baseUsage, baseLatencyMs);
     AiReviewScoringPolicy.Result scoring = attempt.scoring();
 
     if (!verificationRequired(finalized, scoring)) {
@@ -229,18 +319,101 @@ public class AiReviewOrchestrator {
         agentRuntime, objectMapper, outputParser,
         properties.getLlm().getPrompt().getMaxTotalChars());
     AiReviewEvidenceVerifier.Result verification = verifier.run(
-        modelConfig,
+        verificationModel,
         inputSnapshot,
         finalized,
         AiReviewEvidenceVerifier.collectRawInputTexts(
             inputSnapshot.path("rawPayload"), inputSnapshot.path("answerJson")),
         ruleSnapshot);
 
+    ObjectNode verificationNode = verification.verification();
+    if (verificationRoute != null) {
+      verificationNode.put("route", verificationRoute);
+      verificationNode.set("model", snapshots.modelNode(verificationModel, verificationConfigId));
+    }
+
     AiReviewLlmResult merged = withMergedUsage(
         finalized, verification.usage(), verification.latencyMs());
     AiReviewLlmResult guarded = applyVerificationGuard(job, merged, verification.verdict());
-    snapshots.finalizeVerification(snapshot, verification.verification());
+    snapshots.finalizeVerification(snapshot, verificationNode);
     return withSnapshot(guarded, snapshot);
+  }
+
+  /** 单模型一组（initial + 可选 repair）调用：写入 attempts 并累计组内全部可得用量/延迟。 */
+  private GroupResult runGroup(
+      ModelConfig modelConfig,
+      String route,
+      String configId,
+      String systemPrompt,
+      String userPrompt,
+      JsonNode schemaSnapshot,
+      JsonNode ruleSnapshot,
+      AiReviewJobClaimResponse job,
+      AiReviewExecutionSnapshot snapshots,
+      ObjectNode snapshot
+  ) {
+    List<ReviewAttempt> attempts = new ArrayList<>();
+    ReviewAttempt first = runOnce(
+        modelConfig, systemPrompt, userPrompt, schemaSnapshot, ruleSnapshot);
+    snapshots.recordAttempt(snapshot, "initial", userPrompt, first.turn(), first.failure(),
+        route, modelConfig, configId);
+    attempts.add(first);
+
+    if (first.success()) {
+      return GroupResult.success(first, groupUsage(attempts), groupLatency(attempts), false);
+    }
+
+    AgentRuntimeException firstFailure = first.failure();
+    if (!isRepairable(firstFailure)) {
+      return GroupResult.failure(firstFailure, groupUsage(attempts), groupLatency(attempts), false);
+    }
+
+    logRepairStart(job, firstFailure);
+    String repairPrompt;
+    try {
+      repairPrompt = buildRepairPrompt(
+          userPrompt, first.rawText(), firstFailure.getMessage());
+    } catch (AgentRuntimeException promptFailure) {
+      log.warn(
+          "AI review output repair skipped because prompt is too large: jobId={}, annotationId={}",
+          jobId(job),
+          annotationId(job));
+      return GroupResult.failure(firstFailure, groupUsage(attempts), groupLatency(attempts), false);
+    }
+
+    ReviewAttempt second = runOnce(
+        modelConfig, systemPrompt, repairPrompt, schemaSnapshot, ruleSnapshot);
+    snapshots.recordAttempt(snapshot, "repair", repairPrompt, second.turn(), second.failure(),
+        route, modelConfig, configId);
+    attempts.add(second);
+
+    if (second.success()) {
+      logRepairSuccess(job, firstFailure);
+      return GroupResult.success(mergeAttempts(first, second), groupUsage(attempts),
+          groupLatency(attempts), true);
+    }
+
+    logRepairFailure(job, firstFailure, second.failure());
+    return GroupResult.failure(second.failure(), groupUsage(attempts), groupLatency(attempts), true);
+  }
+
+  private AgentUsage groupUsage(List<ReviewAttempt> attempts) {
+    AgentUsage usage = AgentUsage.empty();
+    for (ReviewAttempt attempt : attempts) {
+      AgentUsage turnUsage = attempt.turn() == null ? null : attempt.turn().usage();
+      usage = mergeUsage(usage, turnUsage);
+    }
+    return usage;
+  }
+
+  private int groupLatency(List<ReviewAttempt> attempts) {
+    long total = 0;
+    for (ReviewAttempt attempt : attempts) {
+      if (attempt.turn() != null) {
+        total += Math.max(attempt.turn().latencyMs(), 0);
+      }
+    }
+    return capLatency(total);
   }
 
   /**
@@ -561,6 +734,23 @@ public class AiReviewOrchestrator {
         result.rawResponse(), result.modelName(), result.latencyMs(), result.usage(), snapshot);
   }
 
+  /** 用编排层累计的总用量/延迟替换结果自身数值（不重复累加）。 */
+  private AiReviewLlmResult withUsageLatency(
+      AiReviewLlmResult result, AgentUsage usage, int latencyMs) {
+    return new AiReviewLlmResult(
+        result.scores(),
+        result.totalScore(),
+        result.decision(),
+        result.comment(),
+        result.riskFlags(),
+        result.evidence(),
+        result.fieldIssues(),
+        result.rawResponse(),
+        result.modelName(),
+        latencyMs,
+        usage);
+  }
+
   /** 用系统计算结果替换模型自算的 totalScore 与 decision。 */
   private AiReviewLlmResult withScoring(
       AiReviewLlmResult result,
@@ -653,6 +843,121 @@ public class AiReviewOrchestrator {
         llm.getReasoningEffort(),
         llm.getWireApi(),
         llm.getTimeoutMs());
+  }
+
+  /** 读取一次运行态路由；旧后端（HTTP 404）返回 null，走既有 v2 路径。 */
+  private RoutingPlan resolveRouting() {
+    AiReviewModelRoutingRuntimeResponse runtime = backendClient.getModelRoutingRuntimeConfig();
+    if (runtime == null) {
+      return null;
+    }
+    if (runtime.policy() == null
+        || !AiReviewModelRouting.POLICY_VERSION.equals(runtime.policy().policyVersion())) {
+      throw configInvalid("model routing policy is incomplete");
+    }
+    if (runtime.policy().revision() <= 0) {
+      throw configInvalid("model routing revision must be positive");
+    }
+
+    AiReviewModelRoutingRuntimeResponse.Model primaryDto =
+        validateRoutingModel(runtime.primary(), "primary");
+    ModelConfig primary = toModelConfig(primaryDto);
+
+    boolean needsFallback = runtime.policy().fallbackOnFailure()
+        || runtime.policy().verifyWithFallback();
+    ModelConfig fallback = null;
+    String fallbackConfigId = null;
+    if (needsFallback) {
+      if (runtime.fallback() == null) {
+        throw configInvalid("fallback model config is required when routing is enabled");
+      }
+      AiReviewModelRoutingRuntimeResponse.Model fallbackDto =
+          validateRoutingModel(runtime.fallback(), "fallback");
+      fallback = toModelConfig(fallbackDto);
+      fallbackConfigId = fallbackDto.configId();
+    }
+
+    return new RoutingPlan(
+        runtime.policy().policyVersion(),
+        runtime.policy().revision(),
+        runtime.policy().fallbackOnFailure(),
+        runtime.policy().verifyWithFallback(),
+        primary,
+        primaryDto.configId(),
+        fallback,
+        fallbackConfigId);
+  }
+
+  private AiReviewModelRoutingRuntimeResponse.Model validateRoutingModel(
+      AiReviewModelRoutingRuntimeResponse.Model model, String role) {
+    if (model == null
+        || !hasText(model.configId())
+        || !hasText(model.apiBaseUrl())
+        || !hasText(model.modelName())
+        || !hasText(model.apiKey())) {
+      throw configInvalid(role + " model config is incomplete");
+    }
+    return model;
+  }
+
+  private ModelConfig toModelConfig(AiReviewModelRoutingRuntimeResponse.Model model) {
+    return new ModelConfig(
+        trimTrailingSlash(model.apiBaseUrl()),
+        model.useFullUrl(),
+        model.apiKey(),
+        model.modelName(),
+        hasText(model.reasoningEffort()) ? model.reasoningEffort() : properties.getLlm().getReasoningEffort(),
+        hasText(model.wireApi()) ? model.wireApi() : properties.getLlm().getWireApi(),
+        properties.getLlm().getTimeoutMs());
+  }
+
+  private AgentRuntimeException configInvalid(String message) {
+    return new AgentRuntimeException(AgentRuntimeException.CONFIG_INVALID, message, null, false);
+  }
+
+  /** routing 节点骨架：策略 + 主/备安全模型；selectedRoute/reason 在初审结束后回填。 */
+  private ObjectNode buildRoutingNode(RoutingPlan routing, AiReviewExecutionSnapshot snapshots) {
+    ObjectNode node = objectMapper.createObjectNode();
+    node.put("policyVersion", routing.policyVersion());
+    node.put("revision", routing.revision());
+    node.put("fallbackOnFailure", routing.fallbackOnFailure());
+    node.put("verifyWithFallback", routing.verifyWithFallback());
+    node.set("primary", snapshots.modelNode(routing.primary(), routing.primaryConfigId()));
+    node.set("fallback", routing.fallback() == null
+        ? objectMapper.nullNode()
+        : snapshots.modelNode(routing.fallback(), routing.fallbackConfigId()));
+    return node;
+  }
+
+  /** v3 的 root.model 必须是初审最终成功模型，并据此重算 hashes.model。 */
+  private void setRootModel(
+      ObjectNode snapshot, AiReviewExecutionSnapshot snapshots, ModelConfig model, String configId) {
+    snapshot.set("model", snapshots.modelNode(model, configId));
+    ObjectNode hashes = (ObjectNode) snapshot.get("hashes");
+    hashes.put("model", snapshots.hash(snapshot.get("model")));
+  }
+
+  private void logFallbackStart(AiReviewJobClaimResponse job, AgentRuntimeException failure) {
+    log.warn(
+        "AI review switching to fallback model: jobId={}, annotationId={}, code={}",
+        jobId(job),
+        annotationId(job),
+        failure.errorCode());
+  }
+
+  private void logFallbackSuccess(AiReviewJobClaimResponse job) {
+    log.info(
+        "AI review fallback model succeeded: jobId={}, annotationId={}",
+        jobId(job),
+        annotationId(job));
+  }
+
+  private void logFallbackFailure(AiReviewJobClaimResponse job, AgentRuntimeException failure) {
+    log.warn(
+        "AI review fallback model failed: jobId={}, annotationId={}, code={}",
+        jobId(job),
+        annotationId(job),
+        failure.errorCode());
   }
 
   private ObjectNode buildOutputSchema(JsonNode ruleSnapshot) {
@@ -927,4 +1232,36 @@ public class AiReviewOrchestrator {
       return new ReviewAttempt(turn, rawText, null, null, failure);
     }
   }
+
+  /** 一组（initial + 可选 repair）调用的结果；失败时也保留组内实际用量/延迟，供路由累加。 */
+  private record GroupResult(
+      boolean success,
+      ReviewAttempt finalAttempt,
+      AgentRuntimeException failure,
+      AgentUsage usage,
+      int latencyMs,
+      boolean repairAttempted
+  ) {
+
+    private static GroupResult success(
+        ReviewAttempt attempt, AgentUsage usage, int latencyMs, boolean repairAttempted) {
+      return new GroupResult(true, attempt, null, usage, latencyMs, repairAttempted);
+    }
+
+    private static GroupResult failure(
+        AgentRuntimeException failure, AgentUsage usage, int latencyMs, boolean repairAttempted) {
+      return new GroupResult(false, null, failure, usage, latencyMs, repairAttempted);
+    }
+  }
+
+  /** 一次读取并校验后的运行态路由；fallback 仅在策略开启时解析。 */
+  private record RoutingPlan(
+      String policyVersion,
+      int revision,
+      boolean fallbackOnFailure,
+      boolean verifyWithFallback,
+      ModelConfig primary,
+      String primaryConfigId,
+      ModelConfig fallback,
+      String fallbackConfigId) {}
 }

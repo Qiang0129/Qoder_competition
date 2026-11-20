@@ -6,9 +6,26 @@
  *   - Phase 5 实现后端,前端先落契约
  */
 
-import type { AiDecision, AiReviewExecutionSnapshot, AiReviewFieldIssue, AiReviewResult, AiReviewVerification } from './reviewer';
+import type {
+  AiDecision,
+  AiReviewExecutionAttempt,
+  AiReviewExecutionRouting,
+  AiReviewExecutionSafeModel,
+  AiReviewExecutionSnapshot,
+  AiReviewFieldIssue,
+  AiReviewResult,
+  AiReviewVerification,
+} from './reviewer';
 
-export type { AiDecision, AiReviewResult, AiReviewExecutionSnapshot, AiReviewVerification };
+export type {
+  AiDecision,
+  AiReviewResult,
+  AiReviewExecutionAttempt,
+  AiReviewExecutionRouting,
+  AiReviewExecutionSafeModel,
+  AiReviewExecutionSnapshot,
+  AiReviewVerification,
+};
 
 /* ========== 冻结检索上下文(few-shot 参考样本)= ========== */
 
@@ -209,6 +226,24 @@ export interface AiModelModelsRequest {
 
 export interface AiModelModelsResponse {
   modelIds: string[];
+}
+
+/** 模型路由策略:主模型失败切换与高风险核验路由(单行策略表) */
+export interface AiModelRoutingConfig {
+  fallbackConfigId: string | null;
+  fallbackModelName: string | null;
+  fallbackOnFailure: boolean;
+  verifyWithFallback: boolean;
+  revision: number;
+  updatedAt: string;
+}
+
+export interface AiModelRoutingRequest {
+  fallbackConfigId: string | null;
+  fallbackOnFailure: boolean;
+  verifyWithFallback: boolean;
+  /** 乐观锁:读取到的 revision,后端校验是否陈旧 */
+  expectedRevision: number;
 }
 
 /** 规则版本摘要 */

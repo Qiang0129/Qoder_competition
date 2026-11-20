@@ -205,6 +205,95 @@ class AiReviewExecutionSnapshotTest {
     assertThat(root.path("model").path("reasoningEffort").isNull()).isTrue();
   }
 
+  @Test
+  void captureV3KeepsRoutingAndLeavesModelForOrchestrator() {
+    ModelConfig primary = model("https://primary.test/v1");
+    ObjectNode routing = mapper.createObjectNode();
+    routing.put("policyVersion", "route-policy-v1");
+    routing.put("revision", 3);
+    routing.put("fallbackOnFailure", false);
+    routing.put("verifyWithFallback", false);
+    routing.set("primary", snapshots.modelNode(primary, "cfg-1"));
+    routing.putNull("fallback");
+
+    ObjectNode root = snapshots.captureV3("system", "user", mapper.createObjectNode(),
+        mapper.createObjectNode(), mapper.createObjectNode(), "labelhub_ai_review_result", null,
+        null, routing);
+
+    assertThat(root.path("schemaVersion").asInt()).isEqualTo(3);
+    assertThat(root.path("routing").path("primary").path("configId").asText()).isEqualTo("cfg-1");
+    assertThat(root.path("routing").path("primary").path("endpoint").asText())
+        .isEqualTo("https://primary.test/v1/responses");
+    assertThat(root.path("routing").path("fallback").isNull()).isTrue();
+    // root.model 与 hashes.model/routing 由编排器在初审结束后回填。
+    assertThat(root.has("model")).isFalse();
+    assertThat(root.path("hashes").has("model")).isFalse();
+    assertThat(root.path("hashes").has("routing")).isFalse();
+  }
+
+  @Test
+  void recordAttemptV3AddsRouteAndSafeModel() {
+    ObjectNode container = mapper.createObjectNode();
+    container.putArray("attempts");
+    ModelConfig model = new ModelConfig("https://user:pass@one.test/v1?key=secret#frag", false,
+        "sk-key", "model", "high", "responses", 120000);
+    snapshots.recordAttempt(container, "initial", "user", null,
+        new AgentRuntimeException(AgentRuntimeException.TIMEOUT, "timeout"), "primary", model,
+        "cfg-1");
+
+    JsonNode attempt = container.path("attempts").get(0);
+    assertThat(attempt.path("route").asText()).isEqualTo("primary");
+    assertThat(attempt.path("model").path("endpoint").asText())
+        .isEqualTo("https://one.test/v1/responses");
+    assertThat(attempt.path("model").path("configId").asText()).isEqualTo("cfg-1");
+    assertThat(attempt.toString()).doesNotContain("sk-key", "secret", "#frag", "user:pass");
+  }
+
+  @Test
+  void recordAttemptV3FailureCarriesRetryableFromException() {
+    ObjectNode container = mapper.createObjectNode();
+    container.putArray("attempts");
+    ModelConfig model = model("https://one.test/v1");
+
+    snapshots.recordAttempt(container, "initial", "user", null,
+        new AgentRuntimeException(AgentRuntimeException.TIMEOUT, "timeout"), "primary", model, "cfg-1");
+    snapshots.recordAttempt(container, "initial", "user", null,
+        new AgentRuntimeException(AgentRuntimeException.AUTH_FAILED, "unauthorized"), "primary",
+        model, "cfg-1");
+
+    JsonNode transientAttempt = container.path("attempts").get(0);
+    JsonNode authAttempt = container.path("attempts").get(1);
+    assertThat(transientAttempt.path("errorCode").asText()).isEqualTo(AgentRuntimeException.TIMEOUT);
+    assertThat(transientAttempt.path("retryable").asBoolean()).isTrue();
+    assertThat(authAttempt.path("errorCode").asText()).isEqualTo(AgentRuntimeException.AUTH_FAILED);
+    assertThat(authAttempt.path("retryable").asBoolean()).isFalse();
+  }
+
+  @Test
+  void recordAttemptLegacyFailureDoesNotCarryRetryable() {
+    ObjectNode container = mapper.createObjectNode();
+    container.putArray("attempts");
+    snapshots.recordAttempt(container, "initial", "user", null,
+        new AgentRuntimeException(AgentRuntimeException.TIMEOUT, "timeout"));
+
+    JsonNode attempt = container.path("attempts").get(0);
+    assertThat(attempt.path("errorCode").asText()).isEqualTo(AgentRuntimeException.TIMEOUT);
+    assertThat(attempt.has("retryable")).isFalse();
+  }
+
+  @Test
+  void recordAttemptV3SuccessOmitsErrorCodeAndRetryable() {
+    ObjectNode container = mapper.createObjectNode();
+    container.putArray("attempts");
+    snapshots.recordAttempt(container, "initial", "user", null, null, "primary",
+        model("https://one.test/v1"), "cfg-1");
+
+    JsonNode attempt = container.path("attempts").get(0);
+    assertThat(attempt.path("success").asBoolean()).isTrue();
+    assertThat(attempt.has("errorCode")).isFalse();
+    assertThat(attempt.has("retryable")).isFalse();
+  }
+
   private ObjectNode capture(ObjectNode input, ObjectNode rule, String user, String endpoint) {
     return snapshots.capture(model(endpoint), "system", user, input, rule,
         mapper.createObjectNode(), "labelhub_ai_review_result", null);

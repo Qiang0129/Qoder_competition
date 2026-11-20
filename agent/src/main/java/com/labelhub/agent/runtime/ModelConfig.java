@@ -17,8 +17,9 @@ public record ModelConfig(
 
   @Override
   public String toString() {
-    // apiKey 属于敏感凭证，任何日志/异常路径都不得带出。
-    return "ModelConfig[baseUrl=" + baseUrl
+    // apiKey 与 baseUrl 均为敏感凭证（baseUrl 可能携带 userInfo/query/fragment 中的 URL 凭据），
+    // 任何日志/异常路径都不得带出其原始值。
+    return "ModelConfig[baseUrl=<redacted>"
         + ", useFullUrl=" + useFullUrl
         + ", apiKey=<redacted>"
         + ", model=" + model

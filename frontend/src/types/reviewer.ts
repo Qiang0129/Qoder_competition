@@ -141,6 +141,20 @@ export interface AiReviewExecutionPrompt {
   maxTurns: number;
 }
 
+/**
+ * 快照中的安全模型配置:不包含 apiKey,端点已剔除 user-info/query/fragment 等可能携带凭据的部分。
+ * v3 路由快照在 routing/attempts/verification 中复用同一形状;旧 v1/v2 快照的 model 与其兼容。
+ */
+export interface AiReviewExecutionSafeModel {
+  configId?: string;
+  endpoint: string;
+  useFullUrl: boolean;
+  model: string;
+  reasoningEffort: string | null;
+  wireApi: string;
+  timeoutMs: number;
+}
+
 /** 单次模型调用尝试(初审与核验共用形状;失败尝试会记录 errorCode) */
 export interface AiReviewExecutionAttempt {
   phase: 'initial' | 'repair';
@@ -151,6 +165,27 @@ export interface AiReviewExecutionAttempt {
   rawResponse?: unknown;
   usage?: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null };
   latencyMs?: number;
+  /** v3 新增:该次调用命中的路由 */
+  route?: 'primary' | 'fallback';
+  /** v3 新增:该次调用实际使用的安全模型配置(不含密钥) */
+  model?: AiReviewExecutionSafeModel;
+  /** v3 新增:失败尝试是否可重试;成功尝试后端不写该字段 */
+  retryable?: boolean;
+}
+
+/**
+ * v3 路由策略快照:主/备安全模型与本次执行最终命中结果。
+ * 仅出现在 schemaVersion=3 快照;v1/v2 快照无此对象,前端显示「未记录」。
+ */
+export interface AiReviewExecutionRouting {
+  policyVersion: string;
+  revision: number;
+  fallbackOnFailure: boolean;
+  verifyWithFallback: boolean;
+  primary: AiReviewExecutionSafeModel;
+  fallback: AiReviewExecutionSafeModel | null;
+  selectedRoute: 'primary' | 'fallback';
+  reason: 'primary_succeeded' | 'fallback_after_failure';
 }
 
 /** 第二阶段独立核验结果(v2 快照新增;历史结果无此对象) */
@@ -173,25 +208,23 @@ export interface AiReviewVerification {
   prompt: AiReviewExecutionPrompt | null;
   /** 核验调用尝试记录,独立于初审 attempts */
   attempts: AiReviewExecutionAttempt[];
+  /** v3 新增:核验命中的路由(仅 required 时写入) */
+  route?: 'primary' | 'fallback';
+  /** v3 新增:核验实际使用的安全模型配置(仅 required 时写入,不含密钥) */
+  model?: AiReviewExecutionSafeModel;
 }
 
 /** 当次执行条件；由 Agent 捕获、后端验证，历史结果不会补造此对象。 */
 export interface AiReviewExecutionSnapshot {
-  schemaVersion: 1 | 2;
+  schemaVersion: 1 | 2 | 3;
   capturedAt: string;
   source: 'job' | 'preview';
   identity: { taskId?: string; annotationId?: string; jobId?: string };
   input: { taskTitle: string | null; rawPayload: unknown; answerJson: unknown; schemaSnapshot: unknown };
   rule: { ruleId?: string; version?: number; [key: string]: unknown };
   prompt: AiReviewExecutionPrompt;
-  model: {
-    endpoint: string;
-    useFullUrl: boolean;
-    model: string;
-    reasoningEffort: string | null;
-    wireApi: string;
-    timeoutMs: number;
-  };
+  /** 实际初审最终成功的模型(安全配置,v3 含可选 configId;v1/v2 无 configId) */
+  model: AiReviewExecutionSafeModel;
   scoring: {
     policyVersion: string;
     roundingDecimals: number;
@@ -199,16 +232,19 @@ export interface AiReviewExecutionSnapshot {
     defaultPassThreshold: number;
     defaultNeedHumanThreshold: number;
   };
-  /** v1 为五类必填哈希;v2 追加可选的 verification 哈希,冻结检索上下文追加 context 哈希 */
+  /** v1 为五类必填哈希;v2 追加可选的 verification 哈希,冻结检索上下文追加 context 哈希;v3 追加 routing 哈希 */
   hashes: Record<'input' | 'rule' | 'prompt' | 'model' | 'scoring', string> & {
     verification?: string;
     context?: string;
+    routing?: string;
   };
   attempts: AiReviewExecutionAttempt[];
   /** v2 新增:第二阶段独立核验结果;旧历史结果或旧版本 Agent 缺省时为 undefined/null(v2 无须核验时也有 not_required 对象) */
   verification?: AiReviewVerification | null;
   /** 冻结的 few-shot 检索上下文;旧历史结果或未启用检索时为 undefined/null */
   context?: AiReviewRetrievalContext | null;
+  /** v3 新增:路由策略与命中结果;v1/v2 快照或旧 Agent 缺省时为 undefined/null */
+  routing?: AiReviewExecutionRouting | null;
 }
 
 export interface AiReviewResult {

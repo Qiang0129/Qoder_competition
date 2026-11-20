@@ -16901,6 +16901,73 @@ html.lh-public-page body {
 }
 
 
+/* ========== AI Reviewer · 预审路由策略卡片 ========== */
+.model-routing-card.ant-card {
+  border-radius: 16px;
+  border: 1px solid #eef0f5;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+}
+
+.model-routing-card .ant-card-head {
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.model-routing-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 0;
+}
+
+.model-routing-switch-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid #eef0f5;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.model-routing-switch-text {
+  min-width: 0;
+}
+
+.model-routing-switch-desc {
+  margin-top: 2px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.model-routing-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+:root[data-color-mode='dark'] .model-routing-card.ant-card {
+  background: rgba(15, 23, 42, 0.9);
+  border-color: rgba(148, 163, 184, 0.2);
+}
+
+:root[data-color-mode='dark'] .model-routing-card .ant-card-head {
+  border-bottom-color: rgba(148, 163, 184, 0.18);
+}
+
+:root[data-color-mode='dark'] .model-routing-switch-row {
+  background: rgba(148, 163, 184, 0.08);
+  border-color: rgba(148, 163, 184, 0.2);
+}
+
+:root[data-color-mode='dark'] .model-routing-switch-desc {
+  color: #94a3b8;
+}
+
+
 /* ========== 数据看板 recharts 环形图中心文字 ========== */
 /* recharts Pie 无法像手写 SVG 那样内嵌 <text>,用绝对定位覆盖在环形中央 */
 .donut-center-text {
@@ -18851,6 +18918,41 @@ html.lh-public-page body {
   :root[data-color-mode='dark'] .app-shell.is-mobile .model-config-icon-action.ant-btn {
     background: rgba(15, 23, 42, 0.72);
     border-color: rgba(148, 163, 184, 0.24);
+  }
+
+  .app-shell.is-mobile .model-routing-card.ant-card {
+    width: 100%;
+    max-width: 100%;
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  .app-shell.is-mobile .model-routing-card .ant-card-head {
+    padding: 0 12px;
+  }
+
+  .app-shell.is-mobile .model-routing-card .ant-card-body {
+    padding: 14px !important;
+  }
+
+  .app-shell.is-mobile .model-routing-switch-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .app-shell.is-mobile .model-routing-switch-row .ant-switch {
+    align-self: flex-start;
+  }
+
+  .app-shell.is-mobile .model-routing-footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .app-shell.is-mobile .model-routing-footer .ant-btn {
+    width: 100%;
   }
 
   /*
