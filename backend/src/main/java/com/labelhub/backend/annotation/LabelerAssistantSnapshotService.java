@@ -38,18 +38,21 @@ public class LabelerAssistantSnapshotService {
   private final TaskDeadlineSettlementService deadlineSettlementService;
   private final LabelerAssistantConversationService conversationService;
   private final ObjectMapper objectMapper;
+  private final AnnotationService annotationService;
 
   public LabelerAssistantSnapshotService(
       AnnotationRepository annotationRepository,
       AuditLogRepository auditLogRepository,
       TaskDeadlineSettlementService deadlineSettlementService,
       LabelerAssistantConversationService conversationService,
-      ObjectMapper objectMapper) {
+      ObjectMapper objectMapper,
+      AnnotationService annotationService) {
     this.annotationRepository = annotationRepository;
     this.auditLogRepository = auditLogRepository;
     this.deadlineSettlementService = deadlineSettlementService;
     this.conversationService = conversationService;
     this.objectMapper = objectMapper;
+    this.annotationService = annotationService;
   }
 
   /**
@@ -91,6 +94,11 @@ public class LabelerAssistantSnapshotService {
         loadFields(assignment),
         loadDraftAnswer(assignment),
         loadLatestAnswer(assignment));
+  }
+
+  /** 未保存草稿必须属于页面加载的模板版本，防止旧表单套用新字段。 */
+  public void requireCurrentSchema(LabelerAssistantContext context, String expectedDigest) {
+    annotationService.requireAssistantSchemaDigest(context.assignment(), expectedDigest);
   }
 
   /** 记录一次标注助手调用；失败不影响已经开始的 SSE 响应。 */

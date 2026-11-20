@@ -11,5 +11,6 @@ public record AssistantSkillDetail(
     String description,
     String whenToUse,
     String content,
-    String source
+    String source,
+    String version
 ) {}

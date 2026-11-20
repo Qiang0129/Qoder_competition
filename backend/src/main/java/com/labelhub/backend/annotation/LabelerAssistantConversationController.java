@@ -149,6 +149,15 @@ public class LabelerAssistantConversationController {
    * 本轮回答还在生成，补充指令必须走独立请求；先校验会话归属，
    * 再由 agent 排队到下一个步骤边界。202 表示已排队，409 表示本轮已结束。
    */
+  @PostMapping("/context")
+  public ResponseEntity<Void> refreshContext(Authentication authentication,
+      @RequestBody AssistantContextRefreshRequest request) {
+    String session = conversationService.requireOwnedSession(authentication,
+        request == null ? null : request.sessionKey());
+    agentService.refreshContext(authentication, session, request);
+    return ResponseEntity.noContent().build();
+  }
+
   @PostMapping("/steer")
   public ResponseEntity<Void> steer(
       Authentication authentication,

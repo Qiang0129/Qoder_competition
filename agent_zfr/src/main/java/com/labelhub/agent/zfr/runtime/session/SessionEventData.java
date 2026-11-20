@@ -21,6 +21,7 @@ public sealed interface SessionEventData
             SessionEventData.ModelUsage,
             SessionEventData.SubagentUsage,
             SessionEventData.SubagentTask,
+            SessionEventData.SubagentNotice,
             SessionEventData.ContextCompaction,
             SessionEventData.SystemMessage,
             SessionEventData.DeveloperMessage,
@@ -32,6 +33,12 @@ public sealed interface SessionEventData
             SessionEventData.InboxSettled {
 
   String type();
+
+  /** 完成通知在主 Loop 安全边界写入；每个 activation 只交付一次。 */
+  record SubagentNotice(long turn, long step, String taskId, int activation, String profile,
+      String status, String result) implements SessionEventData {
+    public String type() { return "subagent/notice"; }
+  }
 
   /** 父会话内的子任务清单，恢复只还原句柄，不自动启动任务。 */
   record SubagentTask(String taskId, String childSessionId, String profileId, String status,

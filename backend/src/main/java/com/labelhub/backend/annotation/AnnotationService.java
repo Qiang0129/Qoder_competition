@@ -724,6 +724,13 @@ public class AnnotationService {
     return next;
   }
 
+  /** 助手与答题页共用归一化模板版本，不能直接对数据库原始 JSON 求摘要。 */
+  void requireAssistantSchemaDigest(AssignmentItemRecord assignment, String digest) {
+    if (digest == null || digest.isBlank())
+      throw new ApiException(HttpStatus.CONFLICT, "SCHEMA_CHANGED", "请刷新作业页面后重新提问");
+    ensureSchemaDigestMatches(digest, resolveSchema(assignment, false));
+  }
+
   private void ensureSchemaDigestMatches(String requestDigest, SchemaContext schema) {
     if (requestDigest == null || requestDigest.isBlank()) {
       return;

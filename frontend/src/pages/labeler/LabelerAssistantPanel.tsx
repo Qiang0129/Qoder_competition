@@ -41,6 +41,7 @@ import { AiAssistantIcon } from '../../components/icons';
 import type {
   AssignmentItem,
   AssistantAnswerItem,
+  AssistantSubagentNotice,
   AssistantConversation,
   AssistantConversationSummary,
   AssistantInboxEvent,
@@ -104,6 +105,8 @@ interface AssistantMessage {
   usage?: AssistantUsageEvent;
   /** 本轮的补充指令状态;同一 messageId 合并成一条 */
   inbox?: AssistantInboxEvent[];
+  notices?: AssistantSubagentNotice[];
+  contextRefreshes?: number;
 }
 
 /** 几条引导问题,标注员卡壳时点击直接发送,降低开口成本 */
@@ -260,6 +263,10 @@ export default function LabelerAssistantPanel({
   /** 正在提交主动提问的答案,期间禁用卡片按钮避免重复提交 */
   const [submittingQuestion, setSubmittingQuestion] = useState(false);
   /** 正在提交字段建议决策的 proposalId,期间禁用该卡片按钮 */
+  const liveContext = useRef({ item, getDraftSnapshot });
+  liveContext.current = { item, getDraftSnapshot };
+  const activeStream = useRef<AbortController | null>(null);
+  useEffect(() => () => activeStream.current?.abort(), [item.assignmentId, item.itemId]);
   const undoPatches = useRef(new Map<string, { before: AssistantDraftSnapshot; after: AssistantDraftSnapshot }>());
   const applyingPatch = useRef(false);
   const [decidingPatch, setDecidingPatch] = useState<string | null>(null);
@@ -273,6 +280,7 @@ export default function LabelerAssistantPanel({
   const [skillDetailName, setSkillDetailName] = useState<string | null>(null);
   const [skillDetail, setSkillDetail] = useState<AssistantSkillDetail | null>(null);
   const [skillDetailLoading, setSkillDetailLoading] = useState(false);
+  const [editingSkill, setEditingSkill] = useState(false);
   /** 正在删除的个人规范名,期间禁用删除按钮 */
   const [deletingSkill, setDeletingSkill] = useState<string | null>(null);
   /** 正在保存的规范草稿 proposalId,期间禁用卡片按钮 */
@@ -467,7 +475,7 @@ export default function LabelerAssistantPanel({
         await steer(text);
         return;
       }
-      const draftBaseline = getDraftSnapshot?.();
+      let draftBaseline = getDraftSnapshot?.();
       const now = new Date();
       const time = now.toISOString();
       const userMsg: AssistantMessage = {
@@ -490,6 +498,7 @@ export default function LabelerAssistantPanel({
       setPending(true);
       scrollToBottom(true);
       const controller = new AbortController();
+      activeStream.current = controller;
       const timeoutId = window.setTimeout(() => controller.abort(), ASSISTANT_STREAM_TIMEOUT_MS);
       try {
         await labelerApi.streamAssistant(
@@ -497,6 +506,34 @@ export default function LabelerAssistantPanel({
           { question: text, history, sessionKey: sessionKey ?? undefined },
           {
             signal: controller.signal,
+            onContextRequest: (event) => {
+              const current = liveContext.current;
+              const draft = current.getDraftSnapshot?.();
+              if (!draft || current.item.assignmentId !== event.assignmentId || current.item.itemId !== event.itemId
+                  || draft.assignmentId !== event.assignmentId || draft.itemId !== event.itemId
+                  || draft.schemaDigest !== item.schemaDigest) {
+                message.error('作业或模板已切换，请在当前作业重新提问。');
+                controller.abort();
+                return;
+              }
+              const captured = snapshotDraft(draft);
+              // 先绑定工具组使用的版本，后续编辑仍由字段应用冲突检查拦截。
+              draftBaseline = captured;
+              void labelerApi.refreshAssistantContext({ requestId: event.requestId, sessionKey: event.sessionKey,
+                assignmentId: event.assignmentId, draftAnswer: captured.values, schemaDigest: captured.schemaDigest }, controller.signal)
+                .catch((error: unknown) => {
+                  if (!controller.signal.aborted) message.error(getApiErrorMessage(error, '上下文刷新失败，请重新提问。'));
+                  controller.abort();
+                });
+            },
+            onContextRefreshed: () => setMessages(prev => prev.map(msg => msg.id === assistantId
+              ? { ...msg, contextRefreshes: (msg.contextRefreshes ?? 0) + 1 } : msg)),
+            onSubagentNotice: (event) => {
+              setMessages(prev => prev.map(msg => msg.id === assistantId
+                ? { ...msg, notices: [...(msg.notices ?? []).filter(n => n.taskId !== event.taskId || n.activation !== event.activation), event] }
+                : msg));
+              scrollToBottom();
+            },
             onDelta: (delta) => {
               setMessages((prev) =>
                 prev.map((msg) =>
@@ -605,6 +642,7 @@ export default function LabelerAssistantPanel({
         );
       } finally {
         window.clearTimeout(timeoutId);
+        if (activeStream.current === controller) activeStream.current = null;
         setMessages((prev) =>
           prev.map((msg) =>
             msg.id === assistantId ? { ...msg, streaming: false } : msg,
@@ -614,7 +652,7 @@ export default function LabelerAssistantPanel({
         scrollToBottom();
       }
     },
-    [getDraftSnapshot, historyLoading, input, item.assignmentId, message, messages, pending, scrollToBottom, sessionKey, steer],
+    [getDraftSnapshot, historyLoading, input, item.assignmentId, item.itemId, item.schemaDigest, message, messages, pending, scrollToBottom, sessionKey, steer],
   );
 
   /**
@@ -894,6 +932,7 @@ export default function LabelerAssistantPanel({
   const openSkillDetail = useCallback(
     async (name: string) => {
       setSkillDetailName(name);
+      setEditingSkill(false);
       setSkillDetail(null);
       setSkillDetailLoading(true);
       try {
@@ -954,6 +993,10 @@ export default function LabelerAssistantPanel({
         message.error('会话还未就绪，请关闭面板重新打开后再试。');
         return;
       }
+      if (!proposal.baseVersion) {
+        message.error('旧规范草稿缺少基础版本，请重新生成。');
+        return;
+      }
       setSavingSkill(proposal.proposalId);
       try {
         await labelerApi.saveAssistantSkill({
@@ -963,6 +1006,7 @@ export default function LabelerAssistantPanel({
           description: proposal.description,
           whenToUse: proposal.whenToUse ?? undefined,
           content: proposal.content,
+          baseVersion: proposal.baseVersion ?? '',
         });
         setMessages((prev) =>
           prev.map((msg) =>
@@ -1187,15 +1231,27 @@ export default function LabelerAssistantPanel({
                         {skillDetail.source === 'mine' ? '个人规范' : '团队规范'}
                       </span>
                     </div>
+                    <p className="labeler-assistant-library-desc">版本：{skillDetail.version?.slice(0, 12) ?? '未知'}</p>
                     {skillDetail.description ? (
                       <p className="labeler-assistant-library-desc">{skillDetail.description}</p>
                     ) : null}
                     {skillDetail.whenToUse ? (
                       <p className="labeler-assistant-library-when">适用：{skillDetail.whenToUse}</p>
                     ) : null}
-                    <div className="labeler-assistant-library-content">
+                    {editingSkill && skillDetail.source === 'mine' ? (
+                      <AssistantSkillEditor key={`${skillDetail.name}:${skillDetail.version}`} detail={skillDetail}
+                        onCancel={() => setEditingSkill(false)} onSave={async (changes) => {
+                          if (!sessionKey) throw new Error('会话未就绪，请重新打开面板。');
+                          await labelerApi.saveAssistantSkill({ assignmentId: item.assignmentId, sessionKey,
+                            name: skillDetail.name, baseVersion: skillDetail.version, ...changes });
+                          setEditingSkill(false);
+                          setSkillDetail(await labelerApi.getAssistantSkill(skillDetail.name));
+                          await refreshSkillLibrary();
+                          message.success('规范已保存');
+                        }} />
+                    ) : <div className="labeler-assistant-library-content">
                       <AssistantMarkdown source={skillDetail.content} />
-                    </div>
+                    </div>}
                     <div className="labeler-assistant-library-actions">
                       <Button
                         type="primary"
@@ -1206,6 +1262,8 @@ export default function LabelerAssistantPanel({
                       >
                         在对话中使用
                       </Button>
+                      {skillDetail.source === 'mine' && !editingSkill ? <Button size="small"
+                        disabled={!skillDetail.version || pending} onClick={() => setEditingSkill(true)}>编辑规范</Button> : null}
                       {skillDetail.source === 'mine' ? (
                         <Popconfirm
                           title={`删除规范 /${skillDetail.name}？`}
@@ -1364,6 +1422,13 @@ export default function LabelerAssistantPanel({
                       {msg.role === 'assistant' && msg.usage ? (
                         <div className="labeler-assistant-usage">{formatUsage(msg.usage)}</div>
                       ) : null}
+                      {msg.contextRefreshes ? <div className="labeler-assistant-inbox">已同步最新作业草稿 · {msg.contextRefreshes} 次</div> : null}
+                      {msg.notices?.map(notice => (
+                        <details className="labeler-assistant-skill-proposal" key={`${notice.taskId}:${notice.activation}`}>
+                          <summary>子任务通知 · {notice.profile} · {notice.status} · 第 {notice.activation} 次执行</summary>
+                          <AssistantMarkdown source={notice.result} />
+                        </details>
+                      ))}
                       {msg.role === 'assistant' && msg.inbox?.length ? (
                         <div className="labeler-assistant-inbox">
                           {msg.inbox.map((item) => (
@@ -1986,7 +2051,7 @@ function AssistantSkillProposalCard({
         ) : decision === 'dismissed' ? (
           <span className="labeler-assistant-patch-status">已忽略</span>
         ) : proposal.existing ? (
-          <span className="labeler-assistant-patch-status">同名将覆盖</span>
+          <span className="labeler-assistant-patch-status">已有规范待更新</span>
         ) : null}
       </div>
       <div className="labeler-assistant-skill-proposal-name">/{proposal.name}</div>
@@ -1996,7 +2061,14 @@ function AssistantSkillProposalCard({
       {proposal.whenToUse ? (
         <p className="labeler-assistant-skill-proposal-desc">适用：{proposal.whenToUse}</p>
       ) : null}
-      <div className="labeler-assistant-skill-proposal-content">{proposal.content}</div>
+      {proposal.baseVersion ? <p className="labeler-assistant-skill-proposal-desc">基础版本：{proposal.baseVersion === 'missing' ? '新建' : proposal.baseVersion.slice(0, 12)}</p>
+        : <p>此草稿缺少版本，请重新生成后保存。</p>}
+      <div className="labeler-assistant-patch-diff">
+        <div><strong>修改前</strong><p>{proposal.beforeDescription || '新建规范'}</p><p>{proposal.beforeWhenToUse}</p>
+          <div className="labeler-assistant-skill-proposal-content">{proposal.beforeContent || '（无）'}</div></div>
+        <div><strong>修改后</strong><p>{proposal.description}</p><p>{proposal.whenToUse}</p>
+          <div className="labeler-assistant-skill-proposal-content">{proposal.content}</div></div>
+      </div>
       {settled ? null : (
         <div className="labeler-assistant-patch-actions">
           <Button
@@ -2004,7 +2076,7 @@ function AssistantSkillProposalCard({
             size="small"
             icon={<CheckOutlined />}
             loading={saving}
-            disabled={disabled}
+            disabled={disabled || !proposal.baseVersion}
             onClick={onSave}
           >
             保存到我的规范库
@@ -2016,6 +2088,41 @@ function AssistantSkillProposalCard({
       )}
     </div>
   );
+}
+
+/** 手动编辑与 AI 草稿共用版本校验；冲突后保留编辑内容，不自动覆盖。 */
+function AssistantSkillEditor({ detail, onSave, onCancel }: {
+  detail: AssistantSkillDetail;
+  onSave: (changes: { description: string; whenToUse: string; content: string }) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const { message } = AntdApp.useApp();
+  const [description, setDescription] = useState(detail.description ?? '');
+  const [whenToUse, setWhenToUse] = useState(detail.whenToUse ?? '');
+  const [content, setContent] = useState(detail.content);
+  const [saving, setSaving] = useState(false);
+  return <div className="labeler-assistant-skill-proposal">
+    <label>说明<Input maxLength={200} value={description} onChange={e => setDescription(e.target.value)} /></label>
+    <label>适用场景<Input maxLength={200} value={whenToUse} onChange={e => setWhenToUse(e.target.value)} /></label>
+    <label>正文<Input.TextArea rows={8} maxLength={8000} value={content} onChange={e => setContent(e.target.value)} /></label>
+    <div className="labeler-assistant-patch-diff">
+      <div><strong>修改前</strong><p>{detail.description}</p><p>{detail.whenToUse}</p>
+        <div className="labeler-assistant-skill-proposal-content">{detail.content}</div></div>
+      <div><strong>修改后</strong><p>{description}</p><p>{whenToUse}</p>
+        <div className="labeler-assistant-skill-proposal-content">{content}</div></div>
+    </div>
+    <div className="labeler-assistant-patch-actions">
+      <Button type="primary" size="small" loading={saving} disabled={!description.trim() || !content.trim()}
+        onClick={async () => {
+          if (saving) return;
+          setSaving(true);
+          try { await onSave({ description, whenToUse, content }); }
+          catch (error) { message.error(getApiErrorMessage(error, '保存失败，请重新加载规范并核对版本。')); }
+          finally { setSaving(false); }
+        }}>确认保存</Button>
+      <Button size="small" disabled={saving} onClick={onCancel}>取消</Button>
+    </div>
+  </div>;
 }
 
 /** 把建议值转成一行可读文本；数组与对象不展开，避免卡片过长 */

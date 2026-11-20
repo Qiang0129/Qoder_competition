@@ -162,13 +162,57 @@ public class ManagedSubagentTasks {
     return task;
   }
   private void report(SessionLog parent, Task task, ToolPosition position) {
-    if (task.running() || task.reported || task.result == null) return;
+    if (task.running() || task.reported) return;
     if (task.result != null && task.result.usage().tracked()) {
       parent.appendBatch(List.of(new SessionEventData.SubagentUsage(position.turn(), position.step(),
           task.profile.id(), task.run.sessionId, task.status, task.result.usage()), state(task, true)));
     } else parent.append(state(task, true));
     task.reported = true;
   }
+  /** 只由主 Loop 调用，后台线程不向正在执行的会话追加消息。 */
+  public synchronized List<SessionEventData.SubagentNotice> drainNotices(SessionLog parent, String owner,
+      AssignmentSnapshot snapshot, AssistantToolScope scope, ToolPosition position) {
+    restore(parent, owner, snapshot, scope);
+    Set<String> delivered = new HashSet<>();
+    for (var event : parent.events()) if (event.data() instanceof SessionEventData.SubagentNotice n)
+      delivered.add(n.taskId() + ":" + n.activation());
+    List<SessionEventData.SubagentNotice> notices = new ArrayList<>();
+    for (Task task : tasks.values()) {
+      if (!task.parent.equals(parent.sessionId()) || !task.owner.equals(owner)
+          || !Objects.equals(task.assignmentId, snapshot.assignmentId()) || !Objects.equals(task.itemId, snapshot.itemId())
+          || task.activation < 1 || task.running() || delivered.contains(task.id + ":" + task.activation)) continue;
+      report(parent, task, position);
+      String text = task.result == null ? "子任务结束，未获得有效复核结论；请查询状态后重试。" : task.result.render();
+      if (text.length() > 6000) text = text.substring(0, 6000) + "\n[通知已缩略，可通过 subagent 查询完整结果]";
+      var notice = new SessionEventData.SubagentNotice(position.turn(), position.step(), task.id, task.activation,
+          task.profile.id(), task.status, text);
+      parent.append(notice); notices.add(notice);
+    }
+    notices.sort(Comparator.comparing(SessionEventData.SubagentNotice::taskId));
+    return List.copyOf(notices);
+  }
+  /** 有限等待第一个任务完成；不持有管理锁等待工作线程。 */
+  public boolean awaitNotice(SessionLog parent, String owner, AssignmentSnapshot snapshot, CancellationToken token, long maxWaitMs) {
+    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0, maxWaitMs));
+    boolean waited = false;
+    while (System.nanoTime() < deadline) {
+      token.throwIfCancelled();
+      synchronized (this) {
+        Set<String> delivered = new HashSet<>();
+        for (var event : parent.events()) if (event.data() instanceof SessionEventData.SubagentNotice n)
+          delivered.add(n.taskId() + ":" + n.activation());
+        var own = tasks.values().stream().filter(t -> t.parent.equals(parent.sessionId()) && t.owner.equals(owner)
+            && Objects.equals(t.assignmentId, snapshot.assignmentId()) && Objects.equals(t.itemId, snapshot.itemId())
+            && t.activation > 0 && !delivered.contains(t.id + ":" + t.activation)).toList();
+        if (own.isEmpty() || own.stream().anyMatch(t -> !t.running())) return waited;
+      }
+      waited = true;
+      try { Thread.sleep(50); }
+      catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new CancellationException("notification wait interrupted"); }
+    }
+    return waited;
+  }
+
   private void save(SessionLog parent, Task task) { parent.append(state(task, task.reported)); }
   private SessionEventData.SubagentTask state(Task task, boolean reported) {
     return new SessionEventData.SubagentTask(task.id, task.run.sessionId, task.profile.id(), task.status,

@@ -2,6 +2,7 @@ package com.labelhub.agent.zfr.runtime;
 
 import com.labelhub.agent.zfr.runtime.context.CompactionOutcome;
 import com.labelhub.agent.zfr.runtime.context.ContextCompactor;
+import com.labelhub.agent.zfr.runtime.context.ModelContextRegistry;
 import com.labelhub.agent.zfr.runtime.llm.ContentBlock;
 import com.labelhub.agent.zfr.runtime.llm.FinishReason;
 import com.labelhub.agent.zfr.runtime.llm.GenerateOptions;
@@ -85,6 +86,19 @@ public final class ReactLoopAgent {
   /** 已分配的最大轮次编号，第一轮从 1 开始。 */
   private long turnCount;
   private int maxParallelTools = 4;
+
+  private ModelContextRegistry contexts = new ModelContextRegistry();
+
+  /** 仅在轮次开始前装配；刷新只发生在无运行中工具的模型步骤边界。 */
+  public synchronized ReactLoopAgent contexts(ModelContextRegistry value) {
+    if (running) throw new IllegalStateException("turn already running");
+    contexts = Objects.requireNonNull(value);
+    return this;
+  }
+
+  private boolean continueForContext(long turn, long step, CancellationToken token) {
+    return contexts.beforeTurnEnd(session, new ToolExecutionContext(agentId, userId, session.sessionId(), turn, step), token);
+  }
 
   /** 只能在轮次启动前装配，供受管理的子 Agent 开启补充资料信箱。 */
   public synchronized ReactLoopAgent inbox(SessionInbox value) {
@@ -311,7 +325,7 @@ public final class ReactLoopAgent {
         if (calls.isEmpty()) {
           // 模型已经给出最终回答，但本轮期间又收到了补充指令：
           // 不丢掉这些输入，继续下一步让模型看到新消息。
-          if (result.finish() instanceof FinishReason.Stop && continueForInput()) {
+          if (result.finish() instanceof FinishReason.Stop && (continueForContext(turn, step, cancellation) || continueForInput())) {
             continue;
           }
           return resolveTurnEndReason(result.finish());
@@ -327,7 +341,7 @@ public final class ReactLoopAgent {
 
         // 7. 工具明确要求结束本轮，不再调用模型。
         if (concludesTurn) {
-          if (continueForInput()) {
+          if (continueForContext(turn, step, cancellation) || continueForInput()) {
             continue;
           }
           return new TurnEndReason.Completed();
@@ -398,6 +412,7 @@ public final class ReactLoopAgent {
     ToolExecutionContext context = new ToolExecutionContext(
         agentId, userId, session.sessionId(), turn, step
     );
+    contexts.contribute(session, context, cancellation);
     List<ToolSchema> schemas = List.copyOf(tools.schemas(context));
 
     compactBeforeRequest(schemas, cancellation, stepTrace);

@@ -365,6 +365,7 @@ public class LabelerAssistantAgentService {
     body.put("description", request.description());
     body.put("whenToUse", request.whenToUse());
     body.put("content", request.content());
+    body.put("baseVersion", request.baseVersion());
 
     HttpResponse<String> response = sendSkillRequest(
         URI.create(trimTrailingSlash(properties.getBaseUrl()) + SKILLS_PATH),
@@ -394,6 +395,32 @@ public class LabelerAssistantAgentService {
     }
     if (!isSuccess(response)) {
       throw skillFailure(response);
+    }
+  }
+
+  /** 每次模型请求前重新校验作业权限；不接收浏览器提供的题目或工具权限。 */
+  public void refreshContext(org.springframework.security.core.Authentication authentication,
+      String session, AssistantContextRefreshRequest request) {
+    if (request == null || request.requestId() == null || request.requestId().isBlank()
+        || request.requestId().length() > 64 || request.draftAnswer() == null
+        || !request.draftAnswer().isObject()
+        || request.draftAnswer().toString().getBytes(StandardCharsets.UTF_8).length > 100000) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CONTEXT", "草稿上下文无效或过长");
+    }
+    var context = snapshotService.prepare(authentication, request.assignmentId(),
+        new AssistantAskRequest("刷新上下文", List.of(), session));
+    snapshotService.requireCurrentSchema(context, request.schemaDigest());
+    try {
+      ObjectNode snapshot = (ObjectNode) objectMapper.readTree(buildRequestBody(context));
+      snapshot.set("draftAnswer", request.draftAnswer());
+      ObjectNode body = objectMapper.createObjectNode().put("requestId", request.requestId());
+      body.set("snapshot", snapshot);
+      var response = sendSkillRequest(URI.create(trimTrailingSlash(properties.getBaseUrl())
+          + "/api/labeler-assistant/context"), "POST", body.toString());
+      if (!isSuccess(response)) throw new ApiException(HttpStatus.valueOf(response.statusCode()),
+          "CONTEXT_REFRESH_REJECTED", "上下文刷新已过期或作业不匹配，请重新提问");
+    } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+      throw new IllegalStateException("failed to serialize assistant context", failure);
     }
   }
 
@@ -448,7 +475,7 @@ public class LabelerAssistantAgentService {
     String message = skillErrorMessage(response.body());
 
     if (response.statusCode() == 409) {
-      return new ApiException(HttpStatus.CONFLICT, "SKILL_NAME_TAKEN", message);
+      return new ApiException(HttpStatus.CONFLICT, "SKILL_CONFLICT", message);
     }
     if (response.statusCode() == 400) {
       return new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SKILL", message);

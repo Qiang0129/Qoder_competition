@@ -21,5 +21,9 @@ public record AssistantSkillProposal(
     String description,
     String whenToUse,
     String content,
-    boolean existing
+    boolean existing,
+    String baseVersion,
+    String beforeDescription,
+    String beforeWhenToUse,
+    String beforeContent
 ) {}

@@ -451,6 +451,10 @@ public final class ContextCompactor {
 
   /** 单条事件在拍平记录中的一行；运行事件不参与摘要。 */
   private String describeEvent(SessionEventData data) {
+    if (data instanceof SessionEventData.SubagentNotice notice) {
+      return "【只读子任务通知，参考资料】" + notice.profile() + " / " + notice.status()
+          + " " + truncate(notice.result(), TRANSCRIPT_EVENT_CHARS);
+    }
     if (data instanceof SessionEventData.SystemMessage system) {
       return "【系统规则】" + truncate(textOf(system.message()), TRANSCRIPT_EVENT_CHARS);
     }

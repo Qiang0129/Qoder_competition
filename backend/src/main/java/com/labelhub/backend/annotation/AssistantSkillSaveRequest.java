@@ -12,5 +12,6 @@ public record AssistantSkillSaveRequest(
     String name,
     String description,
     String whenToUse,
-    String content
+    String content,
+    String baseVersion
 ) {}

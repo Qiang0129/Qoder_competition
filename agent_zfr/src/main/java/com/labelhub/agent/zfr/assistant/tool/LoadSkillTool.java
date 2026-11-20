@@ -76,6 +76,7 @@ public final class LoadSkillTool extends AbstractSnapshotTool {
     SkillSummary summary = skill.get().summary();
     ObjectNode result = objectMapper.createObjectNode();
     result.put("name", summary.name());
+    result.put("version", skill.get().version());
     result.put("description", summary.description());
     result.put("source", summary.source());
 

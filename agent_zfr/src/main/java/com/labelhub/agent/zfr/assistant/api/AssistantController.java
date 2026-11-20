@@ -42,15 +42,27 @@ public class AssistantController {
   private final LabelerAssistantReActService service;
   private final AgentZfrProperties properties;
   private final AssistantSkillCatalog skillCatalog;
+  private final com.labelhub.agent.zfr.assistant.context.AssistantContextRefresh contextRefresh;
 
   public AssistantController(
       LabelerAssistantReActService service,
       AgentZfrProperties properties,
-      AssistantSkillCatalog skillCatalog
+      AssistantSkillCatalog skillCatalog,
+      com.labelhub.agent.zfr.assistant.context.AssistantContextRefresh contextRefresh
   ) {
     this.service = service;
     this.properties = properties;
     this.skillCatalog = skillCatalog;
+    this.contextRefresh = contextRefresh;
+  }
+
+  @PostMapping("/context")
+  public ResponseEntity<Void> refreshContext(
+      @RequestHeader(name = INTERNAL_TOKEN_HEADER, required = false) String token,
+      @RequestBody com.labelhub.agent.zfr.assistant.context.AssistantContextRefresh.Answer answer) {
+    if (!tokenMatches(token)) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+    return contextRefresh.answer(answer) ? ResponseEntity.noContent().build()
+        : ResponseEntity.status(HttpStatus.CONFLICT).build();
   }
 
   @PostMapping(path = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -173,7 +185,7 @@ public class AssistantController {
         request.name(),
         request.description(),
         request.whenToUse(),
-        request.content());
+        request.content(), request.baseVersion());
     return ResponseEntity.ok(saved);
   }
 
@@ -255,7 +267,7 @@ public class AssistantController {
         summary.description(),
         summary.whenToUse(),
         skill.body(),
-        summary.source());
+        summary.source(), skill.version());
   }
 
   /** 规范详情，字段与 backend 的 AssistantSkillDetail 对齐。 */
@@ -264,7 +276,8 @@ public class AssistantController {
       String description,
       String whenToUse,
       String content,
-      String source
+      String source,
+      String version
   ) {}
 
   /** backend 确认标注员身份后转发的保存请求。 */
@@ -273,6 +286,7 @@ public class AssistantController {
       String name,
       String description,
       String whenToUse,
-      String content
+      String content,
+      String baseVersion
   ) {}
 }

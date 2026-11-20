@@ -114,11 +114,16 @@ public final class ProposeSkillTool extends AbstractSnapshotTool {
     String description = arguments.path("description").asText("").trim();
     String whenToUse = arguments.path("whenToUse").asText("").trim();
     String content = arguments.path("content").asText("").trim();
-    boolean existing = catalog.ownsPersonal(name, ownerId);
+    var before = catalog.load(name, ownerId).filter(skill -> AssistantSkillCatalog.SOURCE_PERSONAL.equals(skill.summary().source()));
+    boolean existing = before.isPresent();
 
     String proposalId = UUID.randomUUID().toString();
     bridge.propose(new AssistantSkillProposal(
-        proposalId, callId, name, description, whenToUse, content, existing));
+        proposalId, callId, name, description, whenToUse, content, existing,
+        before.map(AssistantSkillCatalog.LoadedSkill::version).orElse("missing"),
+        before.map(skill -> skill.summary().description()).orElse(""),
+        before.map(skill -> skill.summary().whenToUse()).orElse(""),
+        before.map(AssistantSkillCatalog.LoadedSkill::body).orElse("")));
 
     return "已向界面提交规范草稿（proposalId=" + proposalId + "，名称=" + name + "）。"
         + "系统不会自动保存，标注员需要在卡片上确认后才会写入规范库；"

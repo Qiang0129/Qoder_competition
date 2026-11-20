@@ -131,7 +131,7 @@ public class AssistantSkillCatalog {
   }
 
   /**
-   * 保存（新建或覆盖）一条个人规范。
+   * 基于读取时的版本保存个人规范；比较与替换在同一文件锁内完成。
    *
    * 正文超过 load_skill 的上限时直接拒绝，而不是悄悄截断：
    * 截断后的规范会让模型按半份口径作答，比保存失败更危险。
@@ -141,7 +141,8 @@ public class AssistantSkillCatalog {
       String name,
       String description,
       String whenToUse,
-      String content
+      String content,
+      String baseVersion
   ) {
     String owner = requireOwner(ownerId);
     String normalized = requireName(name);
@@ -178,18 +179,28 @@ public class AssistantSkillCatalog {
           "content 最多 " + MAX_BODY_LENGTH + " 个字符，请精简规范正文");
     }
 
-    Path dir = ownerDirectory(owner, true).resolve(normalized);
+    return locked(owner, normalized, () -> {
+      if (ownsBuiltinName(normalized)) throw AssistantSkillException.conflict("团队规范不可覆盖");
+      Path dir = ownerDirectory(owner, true).resolve(normalized);
+      Path file = dir.resolve(SKILL_FILE);
+      try {
+        safePath(file);
+        String actual = Files.exists(file) ? sha256(Files.readAllBytes(file)) : "missing";
+        if (baseVersion == null || !actual.equals(baseVersion))
+          throw AssistantSkillException.conflict("规范已变更或缺少基础版本，请重新加载并生成草稿后再保存");
+        safePath(dir);
+        Files.createDirectories(dir);
+        writeAtomically(file, render(normalized, normalizedDescription, normalizedWhenToUse, body));
+      } catch (IOException failure) {
+        throw AssistantSkillException.failed("保存规范失败", failure);
+      }
+      return new SkillSummary(normalized, normalizedDescription, normalizedWhenToUse, SOURCE_PERSONAL);
+    });
+  }
 
-    try {
-      Files.createDirectories(dir);
-      writeAtomically(dir.resolve(SKILL_FILE), render(
-          normalized, normalizedDescription, normalizedWhenToUse, body));
-    } catch (IOException failure) {
-      throw AssistantSkillException.failed("保存规范失败", failure);
-    }
-
-    return new SkillSummary(
-        normalized, normalizedDescription, normalizedWhenToUse, SOURCE_PERSONAL);
+  @Deprecated
+  public SkillSummary save(String owner, String name, String description, String whenToUse, String content) {
+    return save(owner, name, description, whenToUse, content, null);
   }
 
   /**
@@ -201,26 +212,30 @@ public class AssistantSkillCatalog {
   public SkillSummary delete(String ownerId, String name) {
     String owner = requireOwner(ownerId);
     String normalized = requireName(name);
-    Path dir = ownerDirectory(owner, false).resolve(normalized);
+    return locked(owner, normalized, () -> {
+      Path dir = ownerDirectory(owner, false).resolve(normalized);
+      safePath(dir.resolve(SKILL_FILE));
 
-    if (!Files.isRegularFile(dir.resolve(SKILL_FILE))) {
-      throw AssistantSkillException.invalid("我的规范库里没有 " + normalized);
-    }
+      if (!Files.isRegularFile(dir.resolve(SKILL_FILE))) {
+        throw AssistantSkillException.invalid("我的规范库里没有 " + normalized);
+      }
 
-    SkillSummary summary = load(normalized, owner)
-        .map(LoadedSkill::summary)
-        .orElse(new SkillSummary(normalized, "", "", SOURCE_PERSONAL));
+      SkillSummary summary = load(normalized, owner)
+          .map(LoadedSkill::summary)
+          .orElse(new SkillSummary(normalized, "", "", SOURCE_PERSONAL));
 
-    try {
-      Path trash = skillsRoot().resolve(TRASH_DIR);
-      Files.createDirectories(trash);
-      move(dir, trash.resolve(
-          owner + "-" + normalized + "-" + System.currentTimeMillis()));
-    } catch (IOException failure) {
-      throw AssistantSkillException.failed("删除规范失败", failure);
-    }
+      try {
+        Path trash = skillsRoot().resolve(TRASH_DIR);
+        safePath(trash);
+        Files.createDirectories(trash);
+        move(dir, trash.resolve(
+            owner + "-" + normalized + "-" + UUID.randomUUID()));
+      } catch (IOException failure) {
+        throw AssistantSkillException.failed("删除规范失败", failure);
+      }
 
-    return summary;
+      return summary;
+    });
   }
 
   /**
@@ -276,7 +291,7 @@ public class AssistantSkillCatalog {
   private Path skillsRoot() {
     String configured = properties.getZfr().getSkillsDir();
     String dir = configured == null || configured.isBlank() ? "agent_zfr/skills" : configured;
-    return Paths.get(dir);
+    return Paths.get(dir).toAbsolutePath().normalize();
   }
 
   /**
@@ -303,6 +318,7 @@ public class AssistantSkillCatalog {
 
     if (create) {
       try {
+        safePath(dir);
         Files.createDirectories(dir);
       } catch (IOException failure) {
         throw AssistantSkillException.failed("创建规范目录失败", failure);
@@ -370,8 +386,10 @@ public class AssistantSkillCatalog {
     }
 
     try {
-      Parsed parsed = parse(directoryName, Files.readString(file, StandardCharsets.UTF_8), source);
-      return Optional.of(new LoadedSkill(parsed.summary(), parsed.body()));
+      safePath(file);
+      byte[] bytes = Files.readAllBytes(file);
+      Parsed parsed = parse(directoryName, new String(bytes, StandardCharsets.UTF_8), source);
+      return Optional.of(new LoadedSkill(parsed.summary(), parsed.body(), sha256(bytes)));
     } catch (IOException failure) {
       LOG.log(System.Logger.Level.WARNING,
           "failed to read skill " + file + ": " + failure.getMessage());
@@ -503,6 +521,7 @@ public class AssistantSkillCatalog {
   private static void writeAtomically(Path file, String content) throws IOException {
     Path dir = file.getParent();
     Path temp = dir.resolve(SKILL_FILE + ".tmp-" + UUID.randomUUID());
+    // 不退化成普通覆盖：不支持原子替换时让调用方明确看到失败。
 
     try {
       Files.writeString(
@@ -511,7 +530,7 @@ public class AssistantSkillCatalog {
           StandardCharsets.UTF_8,
           StandardOpenOption.CREATE,
           StandardOpenOption.TRUNCATE_EXISTING);
-      move(temp, file);
+      Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     } finally {
       Files.deleteIfExists(temp);
     }
@@ -524,6 +543,55 @@ public class AssistantSkillCatalog {
       // 原子替换语义由文件系统决定：不支持或目标已存在时退回普通覆盖。
       Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
     }
+  }
+
+  private <T> T locked(String owner, String name, java.util.function.Supplier<T> action) {
+    Path lockDir = skillsRoot().resolve(".locks");
+    Path lockFile = lockDir.resolve(owner + "--" + name + ".lock");
+    try {
+      safePath(lockFile);
+      Files.createDirectories(lockDir);
+      try (var channel = java.nio.channels.FileChannel.open(lockFile,
+          StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+        while (true) {
+          java.nio.channels.FileLock lock = null;
+          try { lock = channel.tryLock(); }
+          catch (java.nio.channels.OverlappingFileLockException busy) { /* 另一个 Catalog 实例持锁。 */ }
+          if (lock != null) {
+            try { return action.get(); } finally { lock.release(); }
+          }
+          if (System.nanoTime() >= deadline) throw AssistantSkillException.conflict("规范正在被修改，请稍后重试");
+          try { Thread.sleep(25); }
+          catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw AssistantSkillException.conflict("规范保存已中断");
+          }
+        }
+      }
+    } catch (IOException failure) { throw AssistantSkillException.failed("规范文件锁失败", failure); }
+  }
+
+  /** 拒绝通过软链接或目录联接访问其他用户目录。部署根目录是唯一受信任锚点。 */
+  private void safePath(Path path) {
+    Path root = skillsRoot();
+    Path absolute = path.toAbsolutePath().normalize();
+    if (!absolute.startsWith(root)) throw AssistantSkillException.invalid("规范路径越界");
+    Path current = root;
+    for (Path part : root.relativize(absolute)) {
+      current = current.resolve(part);
+      if (Files.exists(current, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        try {
+          if (Files.isSymbolicLink(current) || !current.toRealPath().equals(root.toRealPath().resolve(root.relativize(current))))
+            throw AssistantSkillException.invalid("规范路径不允许链接或目录联接");
+        } catch (IOException failure) { throw AssistantSkillException.failed("规范路径校验失败", failure); }
+      }
+    }
+  }
+
+  private static String sha256(byte[] bytes) {
+    try { return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)); }
+    catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
   }
 
   private static String firstLine(String body) {
@@ -560,7 +628,7 @@ public class AssistantSkillCatalog {
   ) {}
 
   /** 规范全文。 */
-  public record LoadedSkill(SkillSummary summary, String body) {}
+  public record LoadedSkill(SkillSummary summary, String body, String version) {}
 
   private record Parsed(SkillSummary summary, String body) {}
 }

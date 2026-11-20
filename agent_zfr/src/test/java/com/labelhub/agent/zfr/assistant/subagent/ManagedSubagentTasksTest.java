@@ -129,6 +129,56 @@ class ManagedSubagentTasksTest {
     assertThat(codec.decode(saved.type(), codec.encode(saved))).isEqualTo(saved);
   }
 
+  @Test void completionNoticesAreDurableDeduplicatedAndScopedPerActivation() {
+    var runner = mock(AssistantSubagentService.class); var config = new AgentZfrProperties();
+    when(runner.runManaged(any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(i ->
+        SubagentResult.failed(SubagentProfile.SPEC, "incomplete", "CHECKED", "review result", 1));
+    var parent = new SessionLog("parent"); var snapshot = snapshot("1"); var token = new CancellationSource().token();
+    try (var manager = new TasksClose(new ManagedSubagentTasks(runner, config))) {
+      var budget = new SubagentBudget(config.getZfr().getSubagents());
+      var task = manager.tasks.spawn(parent, "7", snapshot, scope(), SubagentProfile.SPEC, "check", null, budget, token, position());
+      manager.tasks.waitFor(parent, "7", snapshot, scope(), task.taskId(), 2000, token, position());
+      assertThat(manager.tasks.drainNotices(parent, "7", snapshot("99"), scope(), position())).isEmpty();
+      assertThat(manager.tasks.drainNotices(parent, "8", snapshot, scope(), position())).isEmpty();
+      var notices = manager.tasks.drainNotices(parent, "7", snapshot, scope(), position());
+      assertThat(notices).hasSize(1);
+      assertThat(manager.tasks.drainNotices(parent, "7", snapshot, scope(), position())).isEmpty();
+      var notice = notices.get(0);
+      var codec = new com.labelhub.agent.zfr.infrastructure.session.SessionEventCodec(new com.fasterxml.jackson.databind.ObjectMapper());
+      assertThat(codec.decode(notice.type(), codec.encode(notice))).isEqualTo(notice);
+      assertThat(SessionLog.deriveMessage(notice)).isInstanceOf(Message.User.class);
+      manager.tasks.send(parent, "7", snapshot, scope(), task.taskId(), "continue", budget, token, position());
+      manager.tasks.waitFor(parent, "7", snapshot, scope(), task.taskId(), 2000, token, position());
+      assertThat(manager.tasks.drainNotices(parent, "7", snapshot, scope(), position())).singleElement()
+          .extracting(SessionEventData.SubagentNotice::activation).isEqualTo(2);
+    }
+    try (var restored = new TasksClose(new ManagedSubagentTasks(runner, config))) {
+      assertThat(restored.tasks.drainNotices(parent, "7", snapshot, scope(), position())).isEmpty();
+    }
+  }
+
+  @Test void deliveredTaskDoesNotPreventBoundedWaitForAnotherRunningTask() throws Exception {
+    var runner = mock(AssistantSubagentService.class); var config = new AgentZfrProperties();
+    var entered = new java.util.concurrent.CountDownLatch(1); var release = new java.util.concurrent.CountDownLatch(1);
+    when(runner.runManaged(any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+      if ("slow".equals(invocation.getArgument(6))) {
+        entered.countDown(); assertThat(release.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+      }
+      return SubagentResult.failed(SubagentProfile.SPEC, "incomplete", "CHECKED", "result", 1);
+    });
+    try (var manager = new TasksClose(new ManagedSubagentTasks(runner, config))) {
+      var parent = new SessionLog("parent"); var snapshot = snapshot("1"); var token = new CancellationSource().token();
+      var budget = new SubagentBudget(config.getZfr().getSubagents());
+      var fast = manager.tasks.spawn(parent, "7", snapshot, scope(), SubagentProfile.SPEC, "fast", null, budget, token, position());
+      manager.tasks.waitFor(parent, "7", snapshot, scope(), fast.taskId(), 2000, token, position());
+      assertThat(manager.tasks.drainNotices(parent, "7", snapshot, scope(), position())).hasSize(1);
+      manager.tasks.spawn(parent, "7", snapshot, scope(), SubagentProfile.SPEC, "slow", null, budget, token, position());
+      assertThat(entered.await(2, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+      assertThat(manager.tasks.awaitNotice(parent, "7", snapshot, token, 100)).isTrue();
+      assertThat(manager.tasks.drainNotices(parent, "7", snapshot, scope(), position())).isEmpty();
+    } finally { release.countDown(); }
+  }
+
   private static class TasksClose implements AutoCloseable {
     final ManagedSubagentTasks tasks;
     TasksClose(ManagedSubagentTasks tasks) { this.tasks=tasks; }

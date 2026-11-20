@@ -27,10 +27,15 @@ public final class ManagedSubagentTool implements RuntimeTool {
   private final ToolSchema schema;
   public ManagedSubagentTool(ManagedSubagentTasks tasks, SessionLog parent, AssignmentSnapshot snapshot,
       String owner, AssistantToolScope scope, SubagentBudget budget, ObjectMapper mapper, boolean fork, CancellationToken parentCancellation) {
+    this(tasks, parent, snapshot, owner, scope, budget, mapper, fork, parentCancellation, CompletedTurnSeed.capture(parent));
+  }
+  public ManagedSubagentTool(ManagedSubagentTasks tasks, SessionLog parent, AssignmentSnapshot snapshot,
+      String owner, AssistantToolScope scope, SubagentBudget budget, ObjectMapper mapper, boolean fork,
+      CancellationToken parentCancellation, CompletedTurnSeed seed) {
     this.tasks=tasks; this.parent=parent; this.snapshot=snapshot; this.owner=owner;
     this.scope=scope; this.budget=budget; this.mapper=mapper; this.fork=fork;
     this.parentCancellation = Objects.requireNonNull(parentCancellation);
-    seed = CompletedTurnSeed.capture(parent);
+    this.seed = seed;
     ObjectNode params = mapper.createObjectNode().put("type", "object").put("additionalProperties", false);
     var props = params.putObject("properties");
     props.putObject("profile").put("type", "string").putArray("enum").add("spec").add("field").add("evidence");

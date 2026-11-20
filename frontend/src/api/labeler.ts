@@ -13,6 +13,8 @@ import type {
   Annotation,
   Assignment,
   AssistantAnswerRequest,
+  AssistantContextRequest,
+  AssistantSubagentNotice,
   AssistantAskRequest,
   AssistantConversation,
   AssistantConversationSummary,
@@ -44,6 +46,9 @@ import type {
 } from '../types/labeler';
 
 export interface AssistantStreamHandlers {
+  onContextRequest?: (event: AssistantContextRequest) => void;
+  onContextRefreshed?: () => void;
+  onSubagentNotice?: (event: AssistantSubagentNotice) => void;
   onDelta: (delta: string) => void;
   /** 工具执行开始 / 结束；前端按 callId 合并成一张卡片 */
   onTool?: (event: AssistantToolEvent) => void;
@@ -137,6 +142,10 @@ function toReturnedItemsQueryString(query?: {
 }
 
 export const labelerApi = {
+  refreshAssistantContext(payload: { requestId: string; sessionKey: string; assignmentId: string;
+    draftAnswer: Record<string, unknown>; schemaDigest?: string }, signal?: AbortSignal): Promise<void> {
+    return apiRequest<void>('/labeler/assistant/context', { method: 'POST', body: JSON.stringify(payload), signal });
+  },
   /** 任务市场:浏览已发布且未结束的任务 */
   listMarketTasks(query?: MarketTasksQuery): Promise<PageResult<MarketTask>> {
     return apiRequest<PageResult<MarketTask>>(`/market/tasks${toQueryString(query)}`);
@@ -395,6 +404,12 @@ export const labelerApi = {
           handlers.onUsage?.(JSON.parse(parsed.data) as AssistantUsageEvent);
         } else if (parsed.event === 'inbox') {
           handlers.onInbox?.(JSON.parse(parsed.data) as AssistantInboxEvent);
+        } else if (parsed.event === 'context_request') {
+          handlers.onContextRequest?.(JSON.parse(parsed.data) as AssistantContextRequest);
+        } else if (parsed.event === 'context_refreshed') {
+          handlers.onContextRefreshed?.();
+        } else if (parsed.event === 'subagent_notice') {
+          handlers.onSubagentNotice?.(JSON.parse(parsed.data) as AssistantSubagentNotice);
         } else if (parsed.event === 'done') {
           doneEventReceived = true;
           handlers.onDone?.();
@@ -433,6 +448,10 @@ export const labelerApi = {
       if (parsed?.event === 'inbox') {
         handlers.onInbox?.(JSON.parse(parsed.data) as AssistantInboxEvent);
       }
+      if (parsed?.event === 'context_request') handlers.onContextRequest?.(JSON.parse(parsed.data) as AssistantContextRequest);
+      if (parsed?.event === 'context_refreshed') handlers.onContextRefreshed?.();
+      if (parsed?.event === 'subagent_notice') handlers.onSubagentNotice?.(JSON.parse(parsed.data) as AssistantSubagentNotice);
+      if (parsed?.event === 'patch') handlers.onPatch?.(JSON.parse(parsed.data) as AssistantPatchEvent);
       if (parsed?.event === 'done') {
         doneEventReceived = true;
         handlers.onDone?.();

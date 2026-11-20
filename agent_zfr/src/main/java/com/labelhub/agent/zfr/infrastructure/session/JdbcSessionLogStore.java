@@ -411,6 +411,7 @@ public class JdbcSessionLogStore implements ISessionLogStore {
     if (data instanceof SessionEventData.ModelUsage event) {
       return (int) event.turn();
     }
+    if (data instanceof SessionEventData.SubagentNotice event) return (int) event.turn();
     if (data instanceof SessionEventData.SubagentUsage event) {
       return (int) event.turn();
     }
@@ -443,6 +444,7 @@ public class JdbcSessionLogStore implements ISessionLogStore {
     if (data instanceof SessionEventData.ModelUsage event) {
       return (int) event.step();
     }
+    if (data instanceof SessionEventData.SubagentNotice event) return (int) event.step();
     if (data instanceof SessionEventData.SubagentUsage event) {
       return (int) event.step();
     }

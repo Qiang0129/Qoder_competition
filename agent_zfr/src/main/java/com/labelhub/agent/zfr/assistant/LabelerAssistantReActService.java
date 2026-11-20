@@ -1,6 +1,18 @@
 package com.labelhub.agent.zfr.assistant;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.labelhub.agent.zfr.assistant.context.AssistantContextRefresh;
+import com.labelhub.agent.zfr.assistant.context.SkillContextRefresh;
+import com.labelhub.agent.zfr.assistant.subagent.CompletedTurnSeed;
+import com.labelhub.agent.zfr.runtime.CancellationToken;
+import com.labelhub.agent.zfr.runtime.context.ModelContextRegistry;
+import com.labelhub.agent.zfr.runtime.context.ModelContextContributor;
+import com.labelhub.agent.zfr.runtime.tool.RefreshingToolRuntime;
+import com.labelhub.agent.zfr.runtime.tool.ToolExecutionContext;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.agent.zfr.assistant.api.AssistantAnswerRequest;
@@ -122,6 +134,7 @@ public class LabelerAssistantReActService {
   private final AssistantSubagentService subagentService;
   private final com.labelhub.agent.zfr.assistant.subagent.ManagedSubagentTasks managedTasks;
   private final AssistantSteerRegistry steers;
+  private final AssistantContextRefresh contextRefresh;
   private final IRuntimeTelemetry telemetry;
 
   /** 未配置会话存储时为 null，此时每轮新建内存日志。 */
@@ -144,6 +157,7 @@ public class LabelerAssistantReActService {
       com.labelhub.agent.zfr.assistant.subagent.ManagedSubagentTasks managedTasks,
       ObjectProvider<ISessionLogStore> sessionLogStores,
       AssistantSteerRegistry steers,
+      AssistantContextRefresh contextRefresh,
       ObjectProvider<IToolOutputStore> toolOutputStores
   ) {
     this.objectMapper = objectMapper;
@@ -160,6 +174,7 @@ public class LabelerAssistantReActService {
     this.managedTasks = managedTasks;
     this.sessionLogStore = sessionLogStores.getIfAvailable();
     this.steers = steers;
+    this.contextRefresh = contextRefresh;
     this.telemetry = runtimeServices.telemetry();
     this.toolOutputStore = toolOutputStores.getIfAvailable();
   }
@@ -281,8 +296,11 @@ public class LabelerAssistantReActService {
       }
     };
 
-    IToolRuntimePort tools = withResultBudget(AssistantTools.createRuntime(
-        snapshot,
+    // 预算与 Fork 历史属于本轮，重建快照工具时不能重置。
+    SubagentBudget sharedBudget = new SubagentBudget(properties.getZfr().getSubagents());
+    var forkSeed = CompletedTurnSeed.capture(session);
+    Function<AssignmentSnapshot, IToolRuntimePort> toolFactory = fresh -> withResultBudget(AssistantTools.createRuntime(
+        fresh,
         objectMapper,
         answerValidator,
         skillCatalog,
@@ -295,9 +313,14 @@ public class LabelerAssistantReActService {
         historyClient,
         request.labelerId(),
         session.sessionId(),
-        extraTools(scope, snapshot, request.labelerId(), session, cancellation.token()),
+        extraTools(scope, fresh, request.labelerId(), session, cancellation.token(), sharedBudget, forkSeed),
         properties.getZfr().getEnabledPlugins()
     ));
+
+    var tools = new RefreshingToolRuntime(toolFactory.apply(snapshot));
+    var currentSnapshot = new AtomicReference<>(snapshot);
+    var skillRefresh = new SkillContextRefresh(skillCatalog, objectMapper,
+        request.labelerId(), invocation.skill());
 
     // 补充指令信箱：关闭时不创建，/steer 一律按「没有运行中的一轮」处理。
     SessionInbox inbox = openInbox(session, sink);
@@ -315,6 +338,59 @@ public class LabelerAssistantReActService {
     );
 
     // 只在本轮执行期间可被 /steer 命中；注销以对象身份为准。
+    agent.contexts(new ModelContextRegistry()
+        .add(new ModelContextContributor() {
+          private long waitRemainingMs = 30000;
+          private boolean notices(ToolExecutionContext context) {
+            var notices = managedTasks.drainNotices(session, request.labelerId(), currentSnapshot.get(), scope,
+                new com.labelhub.agent.zfr.assistant.subagent.ManagedSubagentTasks.ToolPosition(context.turn(), context.step()));
+            for (var notice : notices) sink.event("subagent_notice", objectMapper.valueToTree(notice).toString());
+            return !notices.isEmpty();
+          }
+          private boolean refreshSnapshot(CancellationToken token) {
+            var reply = contextRefresh.refresh(session.sessionId(), request.labelerId(), currentSnapshot.get(),
+                event -> sink.event("context_request", objectMapper.valueToTree(event).toString()), token);
+            // 权限撤销时停止；新增权限也不能突破本轮最初的作用域。
+            var latestPermissions = reply.permissions() == null ? java.util.Set.<String>of()
+                : reply.permissions().stream().filter(java.util.Objects::nonNull)
+                    .map(value -> value.trim().toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
+            for (String permission : List.of("read", "interact", "propose", "history", "skill", "review")) {
+              if (permissions.grants(permission) && !latestPermissions.contains(permission))
+                throw new IllegalStateException("CONTEXT_PERMISSION_REVOKED");
+            }
+            AssignmentSnapshot fresh = AssignmentSnapshot.from(reply);
+            boolean changed = !fresh.equals(currentSnapshot.get());
+            if (changed) {
+              tools.replace(toolFactory.apply(fresh));
+              currentSnapshot.set(fresh);
+              appendTurnContext(session, fresh);
+              sink.event("context_refreshed", "{\"changed\":true}");
+            }
+            return changed;
+          }
+          public void contribute(SessionLog log, ToolExecutionContext context,
+              CancellationToken token) {
+            refreshSnapshot(token);
+            appendSkillCatalog(session, request.labelerId());
+            skillRefresh.contribute(log, context, token);
+            notices(context);
+          }
+          public boolean beforeTurnEnd(SessionLog log, ToolExecutionContext context,
+              CancellationToken token) {
+            boolean changed = refreshSnapshot(token);
+            appendSkillCatalog(session, request.labelerId());
+            changed |= skillRefresh.refresh(log, token);
+            if (notices(context) || changed) return true;
+            long started = System.nanoTime();
+            boolean waited = managedTasks.awaitNotice(session, request.labelerId(), currentSnapshot.get(), token, waitRemainingMs);
+            waitRemainingMs = Math.max(0, waitRemainingMs - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+            boolean delivered = notices(context);
+            // 等待期间也可能发生人工编辑；接受最终答案前再核对一次。
+            if (waited)
+              delivered |= refreshSnapshot(token) | skillRefresh.refresh(log, token);
+            return delivered;
+          }
+        }));
     agent.maxParallelTools(properties.getZfr().getMaxParallelTools());
     steers.register(session.sessionId(), agent);
 
@@ -359,9 +435,7 @@ public class LabelerAssistantReActService {
     } finally {
       // 先注销入口再收尾：本轮已经不会再领取新的补充指令。
       steers.unregister(session.sessionId(), agent);
-      if (tools instanceof AutoCloseable resource) {
-        try { resource.close(); } catch (Exception failure) { LOG.log(System.Logger.Level.WARNING, "Tool plugins cleanup failed", failure); }
-      }
+      try { tools.close(); } catch (Exception failure) { LOG.log(System.Logger.Level.WARNING, "Tool plugins cleanup failed", failure); }
     }
 
     commitSessionState(session, reason);
@@ -433,9 +507,7 @@ public class LabelerAssistantReActService {
   private void appendSkillCatalog(SessionLog session, String labelerId) {
     String index = skillCatalog.renderIndex(labelerId);
 
-    if (index.isBlank()) {
-      return;
-    }
+    if (index.isBlank()) index = "## 可用标注规范（Skills）\n当前没有可用规范，历史已删除的规范不得继续作为有效口径。";
 
     String messageId = "skill-catalog-"
         + Integer.toHexString(index.hashCode())
@@ -443,15 +515,12 @@ public class LabelerAssistantReActService {
         + index.length();
     int visibleFrom = session.visibleFromIndex();
 
+    String latestCatalog = null;
     for (var event : session.events()) {
-      if (event.seq() < visibleFrom) {
-        continue;
-      }
-      if (event.data() instanceof SessionEventData.SystemMessage system
-          && messageId.equals(system.message().id())) {
-        return;
-      }
+      if (event.seq() >= visibleFrom && event.data() instanceof SessionEventData.SystemMessage system
+          && system.message().id().startsWith("skill-catalog-")) latestCatalog = system.message().id();
     }
+    if (messageId.equals(latestCatalog)) return;
 
     session.append(new SessionEventData.SystemMessage(new Message.System(
         messageId,
@@ -626,12 +695,12 @@ public class LabelerAssistantReActService {
     return new SkillInvocation(rest.isBlank() ? DEFAULT_SKILL_QUESTION : rest, skill.get());
   }
 
-  /** 规范全文以开发者消息注入，明确它不是用户输入而是团队口径。 */
+  /** 显式选择的规范以开发者消息注入；ID 保留版本供恢复后刷新。 */
   private void appendSkillContext(SessionLog session, LoadedSkill skill) {
     String name = skill.summary().name();
 
     session.append(new SessionEventData.DeveloperMessage(new Message.Developer(
-        "skill-" + name + "-" + UUID.randomUUID(),
+        "skill-live:" + name + ":" + skill.version(),
         List.of(new TextBlock(
             "标注规范 " + name + " 全文（标注员本轮用 /" + name
                 + " 显式指定，须优先遵循本规范）：\n\n" + skill.body())),
@@ -727,6 +796,10 @@ public class LabelerAssistantReActService {
     node.put("whenToUse", proposal.whenToUse());
     node.put("content", proposal.content());
     node.put("existing", proposal.existing());
+    node.put("baseVersion", proposal.baseVersion());
+    node.put("beforeDescription", proposal.beforeDescription());
+    node.put("beforeWhenToUse", proposal.beforeWhenToUse());
+    node.put("beforeContent", proposal.beforeContent());
     return node.toString();
   }
 
@@ -906,7 +979,9 @@ public class LabelerAssistantReActService {
       AssignmentSnapshot snapshot,
       String labelerId,
       SessionLog session,
-      com.labelhub.agent.zfr.runtime.CancellationToken parentCancellation
+      CancellationToken parentCancellation,
+      SubagentBudget budget,
+      CompletedTurnSeed forkSeed
   ) {
     List<RuntimeTool> tools = new ArrayList<>();
     AgentZfrProperties.ToolOutput output = properties.getZfr().getToolOutput();
@@ -920,11 +995,10 @@ public class LabelerAssistantReActService {
 
     if (properties.getZfr().getSubagents().isEnabled()
         && scope.permissions().grants(AssistantPermissionPolicy.REVIEW)) {
-      SubagentBudget budget = new SubagentBudget(properties.getZfr().getSubagents());
       tools.add(new DelegateReviewTool(
           snapshot, objectMapper, subagentService, scope, budget, labelerId, session));
-      tools.add(new com.labelhub.agent.zfr.assistant.tool.ManagedSubagentTool(managedTasks, session, snapshot, labelerId, scope, budget, objectMapper, false, parentCancellation));
-      tools.add(new com.labelhub.agent.zfr.assistant.tool.ManagedSubagentTool(managedTasks, session, snapshot, labelerId, scope, budget, objectMapper, true, parentCancellation));
+      tools.add(new com.labelhub.agent.zfr.assistant.tool.ManagedSubagentTool(managedTasks, session, snapshot, labelerId, scope, budget, objectMapper, false, parentCancellation, forkSeed));
+      tools.add(new com.labelhub.agent.zfr.assistant.tool.ManagedSubagentTool(managedTasks, session, snapshot, labelerId, scope, budget, objectMapper, true, parentCancellation, forkSeed));
     }
 
     return List.copyOf(tools);

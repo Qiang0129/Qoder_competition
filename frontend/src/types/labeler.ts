@@ -499,12 +499,14 @@ export interface AssistantSkillSummary {
 
 /** 规范详情：点开规范库条目时加载的全文，只用于界面预览 */
 export interface AssistantSkillDetail extends AssistantSkillSummary {
+  version: string;
   content: string;
   source: AssistantSkillSource;
 }
 
 /** 保存个人规范的请求体；assignmentId 与 sessionKey 只用于归属校验和审计 */
 export interface AssistantSkillSaveRequest {
+  baseVersion: string;
   assignmentId: string;
   sessionKey: string;
   name: string;
@@ -520,6 +522,10 @@ export interface AssistantSkillSaveRequest {
  * 已有同名个人规范，确认后会覆盖。
  */
 export interface AssistantSkillProposalEvent {
+  baseVersion?: string;
+  beforeDescription?: string;
+  beforeWhenToUse?: string;
+  beforeContent?: string;
   proposalId: string;
   callId?: string;
   name: string;
@@ -615,4 +621,20 @@ export interface ReportIssueResponse {
   description: string;
   status: 'open' | string;
   createdAt: string;
+}
+
+/** Agent 发起的一次性上下文校验；只向后端回传当前表单草稿。 */
+export interface AssistantContextRequest {
+  requestId: string;
+  sessionKey: string;
+  assignmentId: string;
+  itemId: string;
+  taskId: string;
+}
+export interface AssistantSubagentNotice {
+  taskId: string;
+  activation: number;
+  profile: string;
+  status: string;
+  result: string;
 }

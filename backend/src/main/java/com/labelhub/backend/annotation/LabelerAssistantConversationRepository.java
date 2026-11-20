@@ -94,7 +94,7 @@ public class LabelerAssistantConversationRepository {
         FROM (SELECT seq, event_type, payload_json, created_at
                 FROM agent_session_events
                WHERE session_id = ?
-                 AND event_type IN ('user/message', 'assistant/message', 'tool/call', 'tool/result')
+                 AND event_type IN ('user/message', 'assistant/message', 'tool/call', 'tool/result', 'subagent/notice')
                  AND seq >= ?
                ORDER BY seq DESC
                LIMIT ?) AS recent
@@ -237,6 +237,12 @@ public class LabelerAssistantConversationRepository {
       String payload,
       LocalDateTime createdAt
   ) {
+    if ("subagent/notice".equals(eventType)) {
+      JsonNode notice = readTree(payload);
+      return new ConversationMessage("assistant", "子任务通知 · " + notice.path("profile").asText()
+          + " · " + notice.path("status").asText() + "\n" + notice.path("result").asText(),
+          createdAt, null, null, false);
+    }
     if ("tool/call".equals(eventType)) {
       JsonNode call = readTree(payload).path("call");
       return new ConversationMessage(
