@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -74,7 +76,7 @@ class AiReviewEvalExecutorTest {
 
     verify(evalRepository).markItemSuccess(
         eq(1L), eq("PASS"), eq(88.5), any(), any(), any(), any(), any(),
-        eq(10), eq(20), eq(30), eq(123));
+        eq(10), eq(20), eq(30), eq(123), isNull());
     verify(evalRepository).advanceRun(RUN_ID, false);
     verify(evalRepository).finishRun(eq(RUN_ID), eq("completed"), anyString(), isNull());
   }
@@ -112,6 +114,44 @@ class AiReviewEvalExecutorTest {
 
     verify(evalRepository).failInterruptedItems();
     verify(evalRepository).failInterruptedRuns();
+  }
+
+  @Test
+  void savesExecutionSnapshotFromTheActualEvaluationPayload() throws Exception {
+    when(previewClient.preview(any())).thenAnswer(invocation -> {
+      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      ObjectNode response = previewResponse();
+      ObjectNode parsed = (ObjectNode) response.get("parsed");
+      AiReviewExecutionSnapshots snapshots = new AiReviewExecutionSnapshots(objectMapper);
+      ObjectNode snapshot = AiReviewExecutionSnapshotFixtures.create(objectMapper,
+          snapshots.input(payload.path("taskTitle").asText(), payload.get("rawPayload"),
+              payload.get("answerJson"), payload.get("schemaSnapshot")),
+          payload.get("ruleSnapshot"), "preview");
+      parsed.set("executionSnapshot", snapshot);
+      parsed.put("modelName", "model");
+      parsed.set("rawResponse", snapshot.path("attempts").get(0).get("rawResponse"));
+      return response;
+    });
+
+    executor.execute(RUN_ID);
+
+    ArgumentCaptor<String> snapshot = ArgumentCaptor.forClass(String.class);
+    verify(evalRepository).markItemSuccess(eq(1L), eq("PASS"), eq(88.5), any(), any(), any(), any(),
+        any(), eq(10), eq(20), eq(30), eq(123), snapshot.capture());
+    assertThat(objectMapper.readTree(snapshot.getValue()).path("input").path("taskTitle").asText()).isEqualTo("任务");
+  }
+
+  @Test
+  void mismatchedSnapshotFailsOnlyTheCurrentEvaluationItem() {
+    ObjectNode response = previewResponse();
+    ((ObjectNode) response.get("parsed")).putObject("executionSnapshot").put("schemaVersion", 99);
+    when(previewClient.preview(any())).thenReturn(response);
+
+    executor.execute(RUN_ID);
+
+    verify(evalRepository).markItemFailed(eq(1L), contains("INVALID_AI_REVIEW_SNAPSHOT"));
+    verify(evalRepository).advanceRun(RUN_ID, true);
+    verify(evalRepository).finishRun(eq(RUN_ID), eq("completed"), anyString(), isNull());
   }
 
   private ObjectNode previewResponse() {

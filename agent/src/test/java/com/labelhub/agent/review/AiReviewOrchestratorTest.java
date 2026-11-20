@@ -101,6 +101,11 @@ class AiReviewOrchestratorTest {
     assertThat(result.totalScore()).isEqualTo(88.0);
     assertThat(result.modelName()).isEqualTo("gpt-backend");
     assertThat(result.latencyMs()).isEqualTo(42);
+    assertThat(result.executionSnapshot().path("source").asText()).isEqualTo("job");
+    assertThat(result.executionSnapshot().path("prompt").path("user").asText())
+        .isEqualTo(captured.get().userPrompt());
+    assertThat(result.executionSnapshot().path("model").path("model").asText()).isEqualTo("gpt-backend");
+    assertThat(result.executionSnapshot().toString()).doesNotContain("sk-backend");
   }
 
   @Test
@@ -296,6 +301,13 @@ class AiReviewOrchestratorTest {
 
     assertThat(calls).hasValue(2);
     assertThat(result.decision()).isEqualTo("PASS");
+    assertThat(result.executionSnapshot().path("attempts").size()).isEqualTo(2);
+    assertThat(result.executionSnapshot().path("attempts").get(0).path("errorCode").asText())
+        .isEqualTo(AgentRuntimeException.OUTPUT_INVALID);
+    assertThat(result.executionSnapshot().path("attempts").get(0).path("rawResponse").isObject()).isTrue();
+    assertThat(result.executionSnapshot().path("attempts").get(1).path("userPrompt").asText())
+        .isEqualTo(requests.get(1).userPrompt());
+    assertThat(result.executionSnapshot().path("attempts").get(1).path("success").asBoolean()).isTrue();
     assertThat(result.totalScore()).isEqualTo(85.0);
     assertThat(result.usage()).isEqualTo(new AgentUsage(150, 30, 180));
     assertThat(result.latencyMs()).isEqualTo(50);
@@ -393,6 +405,8 @@ class AiReviewOrchestratorTest {
 
     assertThat(calls).hasValue(2);
     assertThat(response.parsed().decision()).isEqualTo("PASS");
+    assertThat(response.parsed().executionSnapshot().path("source").asText()).isEqualTo("preview");
+    assertThat(response.parsed().executionSnapshot().path("attempts").size()).isEqualTo(2);
   }
 
   private AiReviewOrchestrator newOrchestrator(AgentRuntime runtime) {

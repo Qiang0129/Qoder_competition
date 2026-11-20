@@ -95,6 +95,7 @@ public class AiReviewOrchestrator {
         modelConfig,
         buildSystemPrompt(),
         buildPrompt(job),
+        inputSnapshot(job.taskTitle(), job.rawPayload(), job.answerJson(), job.schemaSnapshot()),
         job.schemaSnapshot(),
         job.ruleSnapshot(),
         job);
@@ -120,6 +121,7 @@ public class AiReviewOrchestrator {
         modelConfig,
         systemPrompt,
         userPrompt,
+        inputSnapshot(request.taskTitle(), request.rawPayload(), request.answerJson(), request.schemaSnapshot()),
         request.schemaSnapshot(),
         request.ruleSnapshot(),
         null);
@@ -144,14 +146,19 @@ public class AiReviewOrchestrator {
       ModelConfig modelConfig,
       String systemPrompt,
       String userPrompt,
+      JsonNode inputSnapshot,
       JsonNode schemaSnapshot,
       JsonNode ruleSnapshot,
       AiReviewJobClaimResponse job
   ) {
+    AiReviewExecutionSnapshot snapshots = new AiReviewExecutionSnapshot(objectMapper);
+    ObjectNode snapshot = snapshots.capture(modelConfig, systemPrompt, userPrompt, inputSnapshot,
+        ruleSnapshot, buildOutputSchema(ruleSnapshot), OUTPUT_SCHEMA_NAME, job);
     ReviewAttempt first = runOnce(
         modelConfig, systemPrompt, userPrompt, schemaSnapshot, ruleSnapshot);
+    snapshots.recordAttempt(snapshot, "initial", userPrompt, first.turn(), first.failure());
     if (first.success()) {
-      return finalizeAttempt(job, first);
+      return withSnapshot(finalizeAttempt(job, first), snapshot);
     }
 
     AgentRuntimeException firstFailure = first.failure();
@@ -175,9 +182,10 @@ public class AiReviewOrchestrator {
 
     ReviewAttempt second = runOnce(
         modelConfig, systemPrompt, repairPrompt, schemaSnapshot, ruleSnapshot);
+    snapshots.recordAttempt(snapshot, "repair", repairPrompt, second.turn(), second.failure());
     if (second.success()) {
       logRepairSuccess(job, firstFailure);
-      return finalizeAttempt(job, mergeAttempts(first, second));
+      return withSnapshot(finalizeAttempt(job, mergeAttempts(first, second)), snapshot);
     }
 
     logRepairFailure(job, firstFailure, second.failure());
@@ -396,6 +404,22 @@ public class AiReviewOrchestrator {
         result.modelName(),
         result.latencyMs(),
         result.usage());
+  }
+
+  private ObjectNode inputSnapshot(String taskTitle, JsonNode rawPayload,
+      JsonNode answerJson, JsonNode schemaSnapshot) {
+    ObjectNode input = objectMapper.createObjectNode();
+    input.put("taskTitle", taskTitle);
+    input.set("rawPayload", rawPayload == null ? objectMapper.nullNode() : rawPayload);
+    input.set("answerJson", answerJson == null ? objectMapper.nullNode() : answerJson);
+    input.set("schemaSnapshot", schemaSnapshot == null ? objectMapper.nullNode() : schemaSnapshot);
+    return input;
+  }
+
+  private AiReviewLlmResult withSnapshot(AiReviewLlmResult result, JsonNode snapshot) {
+    return new AiReviewLlmResult(result.scores(), result.totalScore(), result.decision(),
+        result.comment(), result.riskFlags(), result.evidence(), result.fieldIssues(),
+        result.rawResponse(), result.modelName(), result.latencyMs(), result.usage(), snapshot);
   }
 
   /** 用系统计算结果替换模型自算的 totalScore 与 decision。 */

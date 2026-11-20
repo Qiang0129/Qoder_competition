@@ -637,7 +637,8 @@ public class AiReviewRepository {
       Integer latencyMs,
       Integer inputTokens,
       Integer outputTokens,
-      Integer totalTokens) {
+      Integer totalTokens,
+      String executionSnapshotJson) {
     jdbcTemplate.update(
         """
         UPDATE ai_review_jobs
@@ -655,6 +656,7 @@ public class AiReviewRepository {
             input_tokens = ?,
             output_tokens = ?,
             total_tokens = ?,
+            execution_snapshot_json = CAST(? AS JSON),
             result_created_at = COALESCE(result_created_at, CURRENT_TIMESTAMP),
             updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
@@ -673,6 +675,7 @@ public class AiReviewRepository {
         inputTokens,
         outputTokens,
         totalTokens,
+        executionSnapshotJson,
         jobId);
   }
 
@@ -746,6 +749,7 @@ public class AiReviewRepository {
           CAST(aj.field_issues_json AS CHAR) AS field_issues_json,
           aj.prompt_snapshot,
           CAST(aj.response_json AS CHAR) AS response_json,
+          CAST(aj.execution_snapshot_json AS CHAR) AS execution_snapshot_json,
           aj.model_name,
           aj.latency_ms,
           aj.input_tokens,
@@ -1127,7 +1131,8 @@ public class AiReviewRepository {
         toInteger(rs.getObject("latency_ms")),
         toInteger(rs.getObject("input_tokens")),
         toInteger(rs.getObject("output_tokens")),
-        toInteger(rs.getObject("total_tokens")));
+        toInteger(rs.getObject("total_tokens")),
+        rs.getString("execution_snapshot_json"));
   }
 
   private LocalDateTime toLocalDateTime(Timestamp timestamp) {
@@ -1233,7 +1238,8 @@ public class AiReviewRepository {
       Integer latencyMs,
       Integer inputTokens,
       Integer outputTokens,
-      Integer totalTokens) {}
+      Integer totalTokens,
+      String executionSnapshotJson) {}
 
   public record DashboardKpiRecord(
       long totalJobs,

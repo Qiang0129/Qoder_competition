@@ -130,6 +130,50 @@ export interface AiReviewFieldIssue {
   evidence?: string;
 }
 
+/** 当次执行条件；由 Agent 捕获、后端验证，历史结果不会补造此对象。 */
+export interface AiReviewExecutionSnapshot {
+  schemaVersion: 1;
+  capturedAt: string;
+  source: 'job' | 'preview';
+  identity: { taskId?: string; annotationId?: string; jobId?: string };
+  input: { taskTitle: string | null; rawPayload: unknown; answerJson: unknown; schemaSnapshot: unknown };
+  rule: { ruleId?: string; version?: number; [key: string]: unknown };
+  prompt: {
+    system: string;
+    user: string;
+    outputSchema: Record<string, unknown>;
+    outputSchemaName: string;
+    strictOutputSchema: boolean;
+    maxTurns: number;
+  };
+  model: {
+    endpoint: string;
+    useFullUrl: boolean;
+    model: string;
+    reasoningEffort: string | null;
+    wireApi: string;
+    timeoutMs: number;
+  };
+  scoring: {
+    policyVersion: string;
+    roundingDecimals: number;
+    dimensionMaxScore: number;
+    defaultPassThreshold: number;
+    defaultNeedHumanThreshold: number;
+  };
+  hashes: Record<'input' | 'rule' | 'prompt' | 'model' | 'scoring', string>;
+  attempts: Array<{
+    phase: 'initial' | 'repair';
+    userPrompt: string;
+    userPromptHash: string;
+    success: boolean;
+    errorCode?: string;
+    rawResponse?: unknown;
+    usage?: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null };
+    latencyMs?: number;
+  }>;
+}
+
 export interface AiReviewResult {
   scores: {
     relevance?: number;
@@ -149,6 +193,7 @@ export interface AiReviewResult {
   modelName?: string;
   /** Agent 完成本轮审核时使用的规则快照,AI Reviewer 详情页展示用 */
   promptSnapshot?: string;
+  executionSnapshot?: AiReviewExecutionSnapshot | null;
 }
 
 /** 提交审核结论的请求体 */

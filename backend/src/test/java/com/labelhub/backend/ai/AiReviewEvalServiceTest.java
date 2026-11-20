@@ -145,6 +145,7 @@ class AiReviewEvalServiceTest {
     assertThat(detail.items()).hasSize(1);
     assertThat(detail.items().get(0).humanDecision()).isEqualTo("approve");
     assertThat(detail.items().get(0).decision()).isEqualTo("PASS");
+    assertThat(detail.items().get(0).executionSnapshot().path("schemaVersion").asInt()).isEqualTo(1);
   }
 
   private static AiReviewRepository.AiReviewRuleVersionRecord version(int version) {
@@ -204,7 +205,8 @@ class AiReviewEvalServiceTest {
         20,
         30,
         100,
-        null);
+        null,
+        "{\"schemaVersion\":1}");
   }
 
   private static UsernamePasswordAuthenticationToken ownerAuth() {

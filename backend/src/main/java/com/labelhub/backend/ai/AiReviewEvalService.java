@@ -216,7 +216,8 @@ public class AiReviewEvalService {
         item.totalTokens(),
         item.latencyMs(),
         item.errorSummary(),
-        humanDecision);
+        humanDecision,
+        item.executionSnapshotJson() == null ? null : readJsonOrNull(item.executionSnapshotJson()));
   }
 
   private JsonNode readJsonOrNull(String json) {

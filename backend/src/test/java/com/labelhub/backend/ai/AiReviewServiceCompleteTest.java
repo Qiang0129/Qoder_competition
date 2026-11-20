@@ -22,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -89,7 +90,8 @@ class AiReviewServiceCompleteTest {
         eq(10),
         eq(1),
         eq(2),
-        eq(3));
+        eq(3),
+        any());
   }
 
   @Test
@@ -98,7 +100,7 @@ class AiReviewServiceCompleteTest {
 
     verify(repository).createResult(
         eq(JOB_ID), any(), eq(85.0), eq("PASS"), any(), any(), any(), any(), any(), any(),
-        any(), any(), any(), any(), any());
+        any(), any(), any(), any(), any(), any());
   }
 
   @Test
@@ -107,7 +109,7 @@ class AiReviewServiceCompleteTest {
 
     verify(repository).createResult(
         eq(JOB_ID), any(), eq(70.0), eq("NEED_HUMAN_REVIEW"), any(), any(), any(), any(), any(),
-        any(), any(), any(), any(), any(), any());
+        any(), any(), any(), any(), any(), any(), any());
   }
 
   @Test
@@ -119,7 +121,7 @@ class AiReviewServiceCompleteTest {
             assertThat(exception.getCode()).isEqualTo("INVALID_AI_REVIEW_RESULT"));
     verify(repository, never()).createResult(
         anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-        any(), any(), any());
+        any(), any(), any(), any());
   }
 
   @Test
@@ -139,6 +141,70 @@ class AiReviewServiceCompleteTest {
     assertThatThrownBy(() -> service.complete(agentAuth(), JOB_ID, request(scores(80), 80.0, "PASS")))
         .isInstanceOfSatisfying(ApiException.class, exception ->
             assertThat(exception.getCode()).isEqualTo("INVALID_AI_REVIEW_RULE"));
+  }
+
+  @Test
+  void savesValidatedSnapshotTogetherWithAuthoritativeResult() throws Exception {
+    ObjectNode snapshot = jobSnapshot();
+    service.complete(agentAuth(), JOB_ID, withSnapshot(snapshot, RUN_TOKEN));
+
+    ArgumentCaptor<String> stored = ArgumentCaptor.forClass(String.class);
+    verify(repository).createResult(eq(JOB_ID), any(), eq(85.0), eq("PASS"), any(),
+        any(), any(), any(), any(), any(), eq("model"), any(), any(), any(), any(), stored.capture());
+    assertThat(objectMapper.readTree(stored.getValue())).isEqualTo(snapshot);
+  }
+
+  @Test
+  void staleRunIsRejectedBeforeLoadingOrValidatingSnapshot() throws Exception {
+    assertThatThrownBy(() -> service.complete(agentAuth(), JOB_ID,
+        withSnapshot(objectMapper.createObjectNode(), "stale")))
+        .isInstanceOfSatisfying(ApiException.class,
+            failure -> assertThat(failure.getCode()).isEqualTo("AI_REVIEW_RUN_STALE"));
+    verify(repository, never()).findJobPayload(anyLong());
+    verify(repository, never()).markSucceeded(anyLong());
+  }
+
+  @Test
+  void rejectsSnapshotFromAnotherJobWithoutCompleting() throws Exception {
+    ObjectNode snapshot = jobSnapshot();
+    ((ObjectNode) snapshot.get("identity")).put("jobId", "999");
+    assertThatThrownBy(() -> service.complete(agentAuth(), JOB_ID, withSnapshot(snapshot, RUN_TOKEN)))
+        .isInstanceOfSatisfying(ApiException.class,
+            failure -> assertThat(failure.getCode()).isEqualTo("INVALID_AI_REVIEW_SNAPSHOT"));
+    verify(repository, never()).markSucceeded(anyLong());
+  }
+
+  @Test
+  void readsStoredSnapshotAndKeepsLegacyNull() throws Exception {
+    for (String stored : new String[]{null, "{\"schemaVersion\":1}"}) {
+      when(repository.findResultByAnnotation(ANNOTATION_ID)).thenReturn(Optional.of(
+          new AiReviewRepository.AiReviewResultRecord(JOB_ID, ANNOTATION_ID, "{\"accuracy\":85}",
+              85.0, "PASS", "ok", "[]", "[]", "[]", "rule", "{}", "model", 10, 1, 2, 3, stored)));
+      AiReviewResultResponse response = service.getResult(new UsernamePasswordAuthenticationToken(
+          new AuthenticatedUser(1L, "owner", "Owner", List.of("owner"), List.of()), null), ANNOTATION_ID);
+      assertThat(response.executionSnapshot()).isEqualTo(stored == null ? null : objectMapper.readTree(stored));
+    }
+  }
+
+  private ObjectNode jobSnapshot() throws Exception {
+    when(repository.findJobPayload(JOB_ID)).thenReturn(Optional.of(
+        new AiReviewRepository.AiReviewJobPayloadRecord(JOB_ID, ANNOTATION_ID, 33L, "标注质量校验",
+            "{}", "text", null, null, "{}", "{}", RULE_SNAPSHOT)));
+    ObjectNode rule = (ObjectNode) objectMapper.readTree(RULE_SNAPSHOT);
+    rule.set("dimensions", objectMapper.valueToTree(List.of(new AiReviewDimension("accuracy", "准确", 1.0, 100.0))));
+    AiReviewExecutionSnapshots snapshots = new AiReviewExecutionSnapshots(objectMapper);
+    ObjectNode input = snapshots.input("标注质量校验", objectMapper.createObjectNode().put("media_type", "text"),
+        objectMapper.createObjectNode(), objectMapper.createObjectNode());
+    ObjectNode snapshot = AiReviewExecutionSnapshotFixtures.create(objectMapper, input, rule, "job");
+    ((ObjectNode) snapshot.get("identity")).put("taskId", "33").put("annotationId", "22").put("jobId", "11");
+    return snapshot;
+  }
+
+  private AiReviewCompleteRequest withSnapshot(ObjectNode snapshot, String runToken) {
+    return new AiReviewCompleteRequest(runToken, scores(85), 85.0, "PASS", "ok",
+        objectMapper.createArrayNode(), objectMapper.createArrayNode(), objectMapper.createArrayNode(),
+        "prompt", snapshot.path("attempts").isArray() ? snapshot.path("attempts").get(0).get("rawResponse") : null,
+        "model", 10, 1, 2, 3, snapshot);
   }
 
   private AiReviewCompleteRequest request(

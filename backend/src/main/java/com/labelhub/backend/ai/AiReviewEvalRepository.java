@@ -151,6 +151,7 @@ public class AiReviewEvalRepository {
           CAST(risk_flags_json AS CHAR) AS risk_flags_json,
           CAST(evidence_json AS CHAR) AS evidence_json,
           CAST(field_issues_json AS CHAR) AS field_issues_json,
+          CAST(execution_snapshot_json AS CHAR) AS execution_snapshot_json,
           input_tokens, output_tokens, total_tokens, latency_ms, error_summary
         FROM ai_review_eval_items
         WHERE run_id = ?
@@ -170,6 +171,7 @@ public class AiReviewEvalRepository {
           CAST(risk_flags_json AS CHAR) AS risk_flags_json,
           CAST(evidence_json AS CHAR) AS evidence_json,
           CAST(field_issues_json AS CHAR) AS field_issues_json,
+          CAST(execution_snapshot_json AS CHAR) AS execution_snapshot_json,
           input_tokens, output_tokens, total_tokens, latency_ms, error_summary
         FROM ai_review_eval_items
         WHERE run_id = ? AND status = 'pending'
@@ -202,7 +204,8 @@ public class AiReviewEvalRepository {
       Integer inputTokens,
       Integer outputTokens,
       Integer totalTokens,
-      Integer latencyMs) {
+      Integer latencyMs,
+      String executionSnapshotJson) {
     return jdbcTemplate.update(
         """
         UPDATE ai_review_eval_items
@@ -218,6 +221,7 @@ public class AiReviewEvalRepository {
             output_tokens = ?,
             total_tokens = ?,
             latency_ms = ?,
+            execution_snapshot_json = CAST(? AS JSON),
             error_summary = NULL
         WHERE id = ?
         """,
@@ -232,6 +236,7 @@ public class AiReviewEvalRepository {
         outputTokens,
         totalTokens,
         latencyMs,
+        executionSnapshotJson,
         itemId);
   }
 
@@ -373,7 +378,8 @@ public class AiReviewEvalRepository {
         toInteger(rs.getObject("output_tokens")),
         toInteger(rs.getObject("total_tokens")),
         toInteger(rs.getObject("latency_ms")),
-        rs.getString("error_summary"));
+        rs.getString("error_summary"),
+        rs.getString("execution_snapshot_json"));
   }
 
   private static LocalDateTime toLocalDateTime(Timestamp timestamp) {
@@ -425,5 +431,17 @@ public class AiReviewEvalRepository {
       Integer outputTokens,
       Integer totalTokens,
       Integer latencyMs,
-      String errorSummary) {}
+      String errorSummary,
+      String executionSnapshotJson) {
+
+    public EvalItemRecord(long id, long annotationId, int ruleVersion, String status,
+        String decision, Double totalScore, String scoresJson, String comment,
+        String riskFlagsJson, String evidenceJson, String fieldIssuesJson,
+        Integer inputTokens, Integer outputTokens, Integer totalTokens, Integer latencyMs,
+        String errorSummary) {
+      this(id, annotationId, ruleVersion, status, decision, totalScore, scoresJson, comment,
+          riskFlagsJson, evidenceJson, fieldIssuesJson, inputTokens, outputTokens,
+          totalTokens, latencyMs, errorSummary, null);
+    }
+  }
 }

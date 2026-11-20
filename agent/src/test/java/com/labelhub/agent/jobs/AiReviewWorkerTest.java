@@ -99,6 +99,7 @@ class AiReviewWorkerTest {
     assertThat(captor.getValue().outputTokens()).isEqualTo(45);
     assertThat(captor.getValue().totalTokens()).isEqualTo(165);
     assertThat(captor.getValue().runToken()).isEqualTo(RUN_TOKEN);
+    assertThat(captor.getValue().executionSnapshot().path("schemaVersion").asInt()).isEqualTo(1);
     assertHeartbeatStopped();
   }
 
@@ -197,7 +198,8 @@ class AiReviewWorkerTest {
         MAPPER.readTree("{}"),
         "gpt-test",
         42,
-        usage);
+        usage,
+        MAPPER.createObjectNode().put("schemaVersion", 1));
   }
 
   private static AiReviewJobClaimResponse claimed() throws Exception {

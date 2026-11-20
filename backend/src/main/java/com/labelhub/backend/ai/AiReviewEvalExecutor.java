@@ -117,12 +117,19 @@ public class AiReviewEvalExecutor {
       AiReviewRepository.AiReviewRuleVersionRecord version = aiReviewRepository
           .findRuleVersion(run.ruleId(), item.ruleVersion())
           .orElseThrow(() -> new IllegalStateException("eval rule version is unavailable"));
-      JsonNode response = previewClient.preview(buildPayload(sample, version));
+      JsonNode payload = buildPayload(sample, version);
+      JsonNode response = previewClient.preview(payload);
       JsonNode parsed = response.path("parsed");
       if (!parsed.isObject()) {
         throw new IllegalStateException("agent returned no parsed result");
       }
       JsonNode usage = response.path("usage");
+      AiReviewExecutionSnapshots snapshots = new AiReviewExecutionSnapshots(objectMapper);
+      JsonNode executionSnapshot = snapshots.validate(parsed.get("executionSnapshot"),
+          snapshots.input(sample.taskTitle(), payload.get("rawPayload"), payload.get("answerJson"),
+              payload.get("schemaSnapshot")),
+          payload.get("ruleSnapshot"), textOrNull(parsed, "modelName"), "preview");
+      snapshots.validateResponse(executionSnapshot, parsed.get("rawResponse"));
       transactionTemplate.executeWithoutResult(status -> {
         evalRepository.markItemSuccess(
             item.id(),
@@ -136,7 +143,8 @@ public class AiReviewEvalExecutor {
             intOrNull(usage, "inputTokens"),
             intOrNull(usage, "outputTokens"),
             intOrNull(usage, "totalTokens"),
-            intOrNull(response, "latencyMs"));
+            intOrNull(response, "latencyMs"),
+            jsonOrNull(executionSnapshot));
         evalRepository.advanceRun(run.id(), false);
       });
     } catch (RuntimeException exception) {

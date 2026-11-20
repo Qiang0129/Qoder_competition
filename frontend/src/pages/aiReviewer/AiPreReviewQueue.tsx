@@ -820,6 +820,70 @@ function JobDetailPanel({
               </pre>
             </Card>
 
+            {result && (
+              <Card
+                size="small"
+                title="本次执行快照"
+                bordered={false}
+                className="ai-queue-card"
+                style={{ marginTop: 12 }}
+              >
+                {result.executionSnapshot ? (
+                  <>
+                    <Space size={4} wrap style={{ marginBottom: 8 }}>
+                      <Tag>快照 v{result.executionSnapshot.schemaVersion}</Tag>
+                      <Tag>规则 v{result.executionSnapshot.rule.version ?? '未提供'}</Tag>
+                      <Tag>{result.executionSnapshot.model.model}</Tag>
+                      <Tag>{result.executionSnapshot.attempts.length === 2 ? '已记录一次修复' : '单次调用'}</Tag>
+                    </Space>
+                    <Paragraph type="secondary" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
+                      捕获于 {result.executionSnapshot.capturedAt}
+                      {' · '}{result.executionSnapshot.scoring.policyVersion}
+                      {' · '}推理强度 {result.executionSnapshot.model.reasoningEffort || '供应商默认'}
+                    </Paragraph>
+                    <Collapse
+                      size="small"
+                      items={[
+                        {
+                          key: 'hashes',
+                          label: '输入与版本校验哈希',
+                          children: Object.entries(result.executionSnapshot.hashes).map(([name, value]) => (
+                            <Paragraph key={name} style={{ marginBottom: 8 }}>
+                              <Text type="secondary">{name}：</Text>
+                              <Text code copyable style={{ overflowWrap: 'anywhere' }}>{value}</Text>
+                            </Paragraph>
+                          )),
+                        },
+                        {
+                          key: 'prompts',
+                          label: '本次实际 Prompt（含修复轮）',
+                          children: (
+                            <>
+                              <Text strong>System</Text>
+                              <pre className="ai-queue-prompt">{result.executionSnapshot.prompt.system}</pre>
+                              {result.executionSnapshot.attempts.map((attempt, index) => (
+                                <div key={attempt.phase}>
+                                  <Text strong>第 {index + 1} 次 · {attempt.phase === 'repair' ? '修复' : '初始'}调用</Text>
+                                  <pre className="ai-queue-prompt">{attempt.userPrompt}</pre>
+                                </div>
+                              ))}
+                            </>
+                          ),
+                        },
+                        {
+                          key: 'snapshot',
+                          label: '完整执行条件与响应',
+                          children: <pre className="ai-queue-prompt">{JSON.stringify(result.executionSnapshot, null, 2)}</pre>,
+                        },
+                      ]}
+                    />
+                  </>
+                ) : (
+                  <Text type="secondary">此历史结果或旧版 Agent 未记录完整执行快照，无法还原当次完整执行条件。</Text>
+                )}
+              </Card>
+            )}
+
             {/* 处理日志 */}
             <Card
               size="small"

@@ -6,7 +6,7 @@
  *   - Phase 5 实现后端,前端先落契约
  */
 
-import type { AiDecision, AiReviewFieldIssue, AiReviewResult } from './reviewer';
+import type { AiDecision, AiReviewExecutionSnapshot, AiReviewFieldIssue, AiReviewResult } from './reviewer';
 
 export type { AiDecision, AiReviewResult };
 
@@ -337,6 +337,7 @@ export interface AiReviewEvalItem {
   latencyMs?: number | null;
   errorSummary?: string | null;
   humanDecision?: string | null;
+  executionSnapshot?: AiReviewExecutionSnapshot | null;
 }
 
 export interface AiReviewEvalDetail {

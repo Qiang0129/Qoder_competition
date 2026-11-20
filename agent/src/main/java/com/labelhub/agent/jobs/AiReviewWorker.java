@@ -165,7 +165,8 @@ public class AiReviewWorker implements ApplicationRunner, DisposableBean {
             result.latencyMs(),
             usage.inputTokens(),
             usage.outputTokens(),
-            usage.totalTokens()));
+            usage.totalTokens(),
+            result.executionSnapshot()));
         log.info("AI review worker {} completed job {} with decision {}", workerId, jobId, result.decision());
       } catch (Exception exception) {
         String summary = "BACKEND_COMPLETE_FAILED: " + describe(exception);

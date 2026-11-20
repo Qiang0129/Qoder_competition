@@ -21,4 +21,5 @@ public record AiReviewEvalItemResponse(
     Integer totalTokens,
     Integer latencyMs,
     String errorSummary,
-    String humanDecision) {}
+    String humanDecision,
+    JsonNode executionSnapshot) {}

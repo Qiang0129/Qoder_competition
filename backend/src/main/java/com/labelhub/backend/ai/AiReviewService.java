@@ -618,6 +618,20 @@ public class AiReviewService {
         needHumanThreshold);
     logModelScoringOverride(job, request, scoring);
 
+    JsonNode executionSnapshot = request == null ? null : request.executionSnapshot();
+    if (executionSnapshot != null && !executionSnapshot.isNull()) {
+      AiReviewRepository.AiReviewJobPayloadRecord payload = aiReviewRepository.findJobPayload(job.id())
+          .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND,
+              "AI_REVIEW_JOB_NOT_FOUND", "ai review job payload not found"));
+      AiReviewExecutionSnapshots snapshots = new AiReviewExecutionSnapshots(objectMapper);
+      executionSnapshot = snapshots.validate(executionSnapshot,
+          snapshots.input(payload.taskTitle(), buildRawPayload(payload), readJson(payload.answerJson()),
+              readJson(payload.schemaSnapshotJson())),
+          ruleSnapshot, request.modelName(), "job");
+      snapshots.validateIdentity(executionSnapshot, payload.taskId(), payload.annotationId(), job.id());
+      snapshots.validateResponse(executionSnapshot, request.responseJson());
+    }
+
     aiReviewRepository.createResult(
         job.id(),
         writeNullableJson(scores),
@@ -633,7 +647,8 @@ public class AiReviewService {
         request == null ? null : request.latencyMs(),
         request == null ? null : request.inputTokens(),
         request == null ? null : request.outputTokens(),
-        request == null ? null : request.totalTokens());
+        request == null ? null : request.totalTokens(),
+        writeNullableJson(executionSnapshot));
     aiReviewRepository.markSucceeded(job.id());
     int annotationUpdated = aiReviewRepository.updateAnnotationStatusIfCurrent(
         job.annotationId(), "ai_reviewing", "reviewing");
@@ -1161,7 +1176,8 @@ public class AiReviewService {
         record.latencyMs(),
         record.inputTokens(),
         record.outputTokens(),
-        record.totalTokens());
+        record.totalTokens(),
+        record.executionSnapshotJson() == null ? null : readJson(record.executionSnapshotJson()));
   }
 
   private List<AiReviewJobTimelineItem> buildTimelineItems(

@@ -17,4 +17,5 @@ public record AiReviewCompleteRequest(
     Integer latencyMs,
     Integer inputTokens,
     Integer outputTokens,
-    Integer totalTokens) {}
+    Integer totalTokens,
+    JsonNode executionSnapshot) {}
