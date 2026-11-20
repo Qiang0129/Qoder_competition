@@ -64,6 +64,7 @@ public class AiReviewService {
   private final ObjectMapper objectMapper;
   private final AiReviewProperties aiReviewProperties;
   private final AiReviewScoringPolicy scoringPolicy = new AiReviewScoringPolicy();
+  private final AiReviewVerificationPolicy verificationPolicy = new AiReviewVerificationPolicy();
 
   public AiReviewService(
       AiReviewRepository aiReviewRepository,
@@ -632,11 +633,16 @@ public class AiReviewService {
       snapshots.validateResponse(executionSnapshot, request.responseJson());
     }
 
+    // 独立判定是否必须核验，并应用核验守卫：不信任 Agent 上报的 required 与 decision。
+    String finalDecision = verificationPolicy.apply(
+        executionSnapshot, scoring.decision(), request == null ? null : request.riskFlags(),
+        request == null ? null : request.fieldIssues());
+
     aiReviewRepository.createResult(
         job.id(),
         writeNullableJson(scores),
         scoring.totalScore(),
-        scoring.decision(),
+        finalDecision,
         request == null ? null : request.comment(),
         writeNullableJson(request == null ? null : request.riskFlags()),
         writeNullableJson(request == null ? null : request.evidence()),
@@ -665,7 +671,7 @@ public class AiReviewService {
         Map.of(
             "jobId", job.id(),
             "status", "succeeded",
-            "decision", scoring.decision(),
+            "decision", finalDecision,
             "totalScore", scoring.totalScore()),
         null);
     if (annotationUpdated > 0) {
@@ -682,7 +688,7 @@ public class AiReviewService {
           Map.of(
               "annotationId", job.annotationId(),
               "status", "reviewing",
-              "decision", scoring.decision()),
+              "decision", finalDecision),
           null);
     }
     return toResponse(lockJob(job.id()));

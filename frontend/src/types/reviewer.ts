@@ -130,22 +130,59 @@ export interface AiReviewFieldIssue {
   evidence?: string;
 }
 
+/** 快照 prompt 的形状(初审与核验共用) */
+export interface AiReviewExecutionPrompt {
+  system: string;
+  user: string;
+  outputSchema: Record<string, unknown>;
+  outputSchemaName: string;
+  strictOutputSchema: boolean;
+  maxTurns: number;
+}
+
+/** 单次模型调用尝试(初审与核验共用形状;失败尝试会记录 errorCode) */
+export interface AiReviewExecutionAttempt {
+  phase: 'initial' | 'repair';
+  userPrompt: string;
+  userPromptHash: string;
+  success: boolean;
+  errorCode?: string;
+  rawResponse?: unknown;
+  usage?: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null };
+  latencyMs?: number;
+}
+
+/** 第二阶段独立核验结果(v2 快照新增;历史结果无此对象) */
+export interface AiReviewVerification {
+  /** 核验策略版本,如 evidence-verification-v1 */
+  policyVersion: string;
+  /** 系统按确定性算分/风险标记判定是否需要核验,与模型输出无关 */
+  required: boolean;
+  /** not_required = 无需核验;confirmed = 证据支持;disputed = 证据不支持;unavailable = 核验失败 */
+  status: 'not_required' | 'confirmed' | 'disputed' | 'unavailable';
+  /** 证据是否支持初审结论;not_required/unavailable 时为 null */
+  supported: boolean | null;
+  /** 模型自报置信度 [0,1];未经校准,仅供参考 */
+  confidence: number | null;
+  /** 核验理由;unavailable 时为稳定错误摘要 */
+  reason: string | null;
+  /** 引用原文片段;not_required 时为空数组 */
+  evidence: string[];
+  /** 核验 Prompt 快照;not_required/unavailable 未构造 Prompt 时为 null */
+  prompt: AiReviewExecutionPrompt | null;
+  /** 核验调用尝试记录,独立于初审 attempts */
+  attempts: AiReviewExecutionAttempt[];
+}
+
 /** 当次执行条件；由 Agent 捕获、后端验证，历史结果不会补造此对象。 */
 export interface AiReviewExecutionSnapshot {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   capturedAt: string;
   source: 'job' | 'preview';
   identity: { taskId?: string; annotationId?: string; jobId?: string };
   input: { taskTitle: string | null; rawPayload: unknown; answerJson: unknown; schemaSnapshot: unknown };
   rule: { ruleId?: string; version?: number; [key: string]: unknown };
-  prompt: {
-    system: string;
-    user: string;
-    outputSchema: Record<string, unknown>;
-    outputSchemaName: string;
-    strictOutputSchema: boolean;
-    maxTurns: number;
-  };
+  prompt: AiReviewExecutionPrompt;
   model: {
     endpoint: string;
     useFullUrl: boolean;
@@ -161,17 +198,13 @@ export interface AiReviewExecutionSnapshot {
     defaultPassThreshold: number;
     defaultNeedHumanThreshold: number;
   };
-  hashes: Record<'input' | 'rule' | 'prompt' | 'model' | 'scoring', string>;
-  attempts: Array<{
-    phase: 'initial' | 'repair';
-    userPrompt: string;
-    userPromptHash: string;
-    success: boolean;
-    errorCode?: string;
-    rawResponse?: unknown;
-    usage?: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null };
-    latencyMs?: number;
-  }>;
+  /** v1 为五类必填哈希;v2 追加可选的 verification 哈希 */
+  hashes: Record<'input' | 'rule' | 'prompt' | 'model' | 'scoring', string> & {
+    verification?: string;
+  };
+  attempts: AiReviewExecutionAttempt[];
+  /** v2 新增:第二阶段独立核验结果;旧历史结果或旧版本 Agent 缺省时为 undefined/null(v2 无须核验时也有 not_required 对象) */
+  verification?: AiReviewVerification | null;
 }
 
 export interface AiReviewResult {

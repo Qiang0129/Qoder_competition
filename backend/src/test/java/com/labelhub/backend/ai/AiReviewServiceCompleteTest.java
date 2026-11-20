@@ -186,6 +186,168 @@ class AiReviewServiceCompleteTest {
     }
   }
 
+  @Test
+  void normalPassKeepsSystemDecisionWithV2NotRequired() throws Exception {
+    ObjectNode snapshot = jobSnapshotWithVerification(
+        AiReviewExecutionSnapshotFixtures.verificationNotRequired(objectMapper));
+
+    service.complete(agentAuth(), JOB_ID, withSnapshot(snapshot, RUN_TOKEN));
+
+    // 普通 PASS 无风险不强制核验，not_required 与系统判定一致，保留系统裁决。
+    verify(repository).createResult(eq(JOB_ID), any(), eq(85.0), eq("PASS"), any(),
+        any(), any(), any(), any(), any(), eq("model"), any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void rejectWithoutRiskFlagsFallsBackToHumanWhenVerificationUnconfirmed() throws Exception {
+    ObjectNode snapshot = jobSnapshotWithVerification(
+        AiReviewExecutionSnapshotFixtures.verificationDecided(
+            objectMapper, false, 0.9, "证据与初审结论矛盾", "answer-a"));
+    // scores=40 → 系统 REJECT，必须核验；disputed → 降级人工。
+    AiReviewCompleteRequest request = withSnapshot(snapshot, RUN_TOKEN, scores(40));
+
+    service.complete(agentAuth(), JOB_ID, request);
+
+    verify(repository).createResult(eq(JOB_ID), any(), eq(40.0), eq("NEED_HUMAN_REVIEW"), any(),
+        any(), any(), any(), any(), any(), eq("model"), any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void confirmedHighConfidenceKeepsSystemReject() throws Exception {
+    ObjectNode snapshot = jobSnapshotWithVerification(
+        AiReviewExecutionSnapshotFixtures.verificationDecided(
+            objectMapper, true, 0.9, "证据与原文一致", "answer-a"));
+    AiReviewCompleteRequest request = withSnapshot(snapshot, RUN_TOKEN, scores(40));
+
+    service.complete(agentAuth(), JOB_ID, request);
+
+    verify(repository).createResult(eq(JOB_ID), any(), eq(40.0), eq("REJECT"), any(),
+        any(), any(), any(), any(), any(), eq("model"), any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void confidenceBoundary0Dot8KeepsDecisionAndBelowFallsBack() throws Exception {
+    for (double confidence : new double[]{0.7999, 0.8}) {
+      ObjectNode snapshot = jobSnapshotWithVerification(
+          AiReviewExecutionSnapshotFixtures.verificationDecided(
+              objectMapper, true, confidence, "证据与原文一致", "answer-a"));
+      AiReviewCompleteRequest request = withSnapshot(snapshot, RUN_TOKEN, scores(40));
+
+      service.complete(agentAuth(), JOB_ID, request);
+
+      String expected = confidence >= 0.8 ? "REJECT" : "NEED_HUMAN_REVIEW";
+      verify(repository).createResult(eq(JOB_ID), any(), eq(40.0), eq(expected), any(),
+          any(), any(), any(), any(), any(), eq("model"), any(), any(), any(), any(), any());
+    }
+  }
+
+  @Test
+  void unavailableVerificationFallsBackToHuman() throws Exception {
+    ObjectNode snapshot = jobSnapshotWithVerification(
+        AiReviewExecutionSnapshotFixtures.verificationUnavailable(
+            objectMapper, "verification_failed_AGENT_MODEL_UNAVAILABLE", "AGENT_TIMEOUT"));
+    AiReviewCompleteRequest request = withSnapshot(snapshot, RUN_TOKEN, scores(40));
+
+    service.complete(agentAuth(), JOB_ID, request);
+
+    verify(repository).createResult(eq(JOB_ID), any(), eq(40.0), eq("NEED_HUMAN_REVIEW"), any(),
+        any(), any(), any(), any(), any(), eq("model"), any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void forgedNotRequiredOnRequiredResultIsRejected() throws Exception {
+    // scores=40 → 系统 REJECT 必须核验，Agent 伪造 not_required 豁免必须拒绝。
+    ObjectNode snapshot = jobSnapshotWithVerification(
+        AiReviewExecutionSnapshotFixtures.verificationNotRequired(objectMapper));
+    AiReviewCompleteRequest request = withSnapshot(snapshot, RUN_TOKEN, scores(40));
+
+    assertThatThrownBy(() -> service.complete(agentAuth(), JOB_ID, request))
+        .isInstanceOfSatisfying(ApiException.class,
+            failure -> assertThat(failure.getCode()).isEqualTo("INVALID_AI_REVIEW_SNAPSHOT"));
+    verify(repository, never()).markSucceeded(anyLong());
+  }
+
+  @Test
+  void forgedRequiredOnPassiveResultIsRejected() throws Exception {
+    // 普通 PASS 不应核验，Agent 伪造 required=true 也必须拒绝。
+    ObjectNode snapshot = jobSnapshotWithVerification(
+        AiReviewExecutionSnapshotFixtures.verificationDecided(
+            objectMapper, true, 0.9, "证据与原文一致", "answer-a"));
+    AiReviewCompleteRequest request = withSnapshot(snapshot, RUN_TOKEN, scores(85));
+
+    assertThatThrownBy(() -> service.complete(agentAuth(), JOB_ID, request))
+        .isInstanceOfSatisfying(ApiException.class,
+            failure -> assertThat(failure.getCode()).isEqualTo("INVALID_AI_REVIEW_SNAPSHOT"));
+    verify(repository, never()).markSucceeded(anyLong());
+  }
+
+  @Test
+  void riskFlagsForceVerificationEvenWhenScorePasses() throws Exception {
+    // 分数 PASS 但 riskFlags 非空 → 必须核验；not_required 伪造被拒。
+    ObjectNode snapshot = jobSnapshotWithVerification(
+        AiReviewExecutionSnapshotFixtures.verificationNotRequired(objectMapper));
+    AiReviewCompleteRequest request = new AiReviewCompleteRequest(
+        RUN_TOKEN, scores(85), 85.0, "PASS", "ok",
+        objectMapper.createArrayNode().add("PROMPT_INJECTION_SUSPECTED"),
+        objectMapper.createArrayNode(), objectMapper.createArrayNode(),
+        "prompt", snapshot.path("attempts").get(0).get("rawResponse"),
+        "model", 10, 1, 2, 3, snapshot);
+
+    assertThatThrownBy(() -> service.complete(agentAuth(), JOB_ID, request))
+        .isInstanceOfSatisfying(ApiException.class,
+            failure -> assertThat(failure.getCode()).isEqualTo("INVALID_AI_REVIEW_SNAPSHOT"));
+  }
+
+  @Test
+  void highSeverityFieldIssueForcesVerificationEvenWhenScorePasses() throws Exception {
+    ObjectNode snapshot = jobSnapshotWithVerification(
+        AiReviewExecutionSnapshotFixtures.verificationDecided(
+            objectMapper, false, 0.9, "证据与初审结论矛盾", "answer-a"));
+    var fieldIssues = objectMapper.createArrayNode();
+    fieldIssues.addObject()
+        .put("fieldName", "answer").put("severity", "high")
+        .put("issueType", "MISSING").put("message", "缺失").put("suggestion", "").put("evidence", "answer-a");
+    AiReviewCompleteRequest request = new AiReviewCompleteRequest(
+        RUN_TOKEN, scores(85), 85.0, "PASS", "ok",
+        objectMapper.createArrayNode(), objectMapper.createArrayNode(), fieldIssues,
+        "prompt", snapshot.path("attempts").get(0).get("rawResponse"),
+        "model", 10, 1, 2, 3, snapshot);
+
+    service.complete(agentAuth(), JOB_ID, request);
+
+    // 高危字段问题强制核验；disputed → 降级人工，总分不变。
+    verify(repository).createResult(eq(JOB_ID), any(), eq(85.0), eq("NEED_HUMAN_REVIEW"), any(),
+        any(), any(), any(), any(), any(), eq("model"), any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void legacySnapshotWithoutVerificationKeepsSystemDecisionForReject() throws Exception {
+    // v1 快照（无核验能力的历史 Agent）遇到 REJECT 保持原行为，不强制拒绝。
+    AiReviewCompleteRequest request = withSnapshot(jobSnapshot(), RUN_TOKEN, scores(40));
+
+    service.complete(agentAuth(), JOB_ID, request);
+
+    verify(repository).createResult(eq(JOB_ID), any(), eq(40.0), eq("REJECT"), any(),
+        any(), any(), any(), any(), any(), eq("model"), any(), any(), any(), any(), any());
+  }
+
+  private ObjectNode jobSnapshotWithVerification(ObjectNode verification) throws Exception {
+    when(repository.findJobPayload(JOB_ID)).thenReturn(Optional.of(
+        new AiReviewRepository.AiReviewJobPayloadRecord(JOB_ID, ANNOTATION_ID, 33L, "标注质量校验",
+            "{\"question\":\"q\",\"answer\":\"answer-a\"}", "text", null, null,
+            "{\"answer\":\"answer-a\"}", "{}", RULE_SNAPSHOT)));
+    ObjectNode rule = (ObjectNode) objectMapper.readTree(RULE_SNAPSHOT);
+    rule.set("dimensions", objectMapper.valueToTree(List.of(new AiReviewDimension("accuracy", "准确", 1.0, 100.0))));
+    AiReviewExecutionSnapshots snapshots = new AiReviewExecutionSnapshots(objectMapper);
+    // input 必须与服务端 buildRawPayload + readJson 构造的完全一致，证据已在原文中。
+    ObjectNode input = snapshots.input("标注质量校验",
+        objectMapper.createObjectNode().put("question", "q").put("answer", "answer-a").put("media_type", "text"),
+        objectMapper.createObjectNode().put("answer", "answer-a"), objectMapper.createObjectNode());
+    ObjectNode snapshot = AiReviewExecutionSnapshotFixtures.create(objectMapper, input, rule, "job");
+    ((ObjectNode) snapshot.get("identity")).put("taskId", "33").put("annotationId", "22").put("jobId", "11");
+    return AiReviewExecutionSnapshotFixtures.withVerification(objectMapper, snapshot, input, verification);
+  }
+
   private ObjectNode jobSnapshot() throws Exception {
     when(repository.findJobPayload(JOB_ID)).thenReturn(Optional.of(
         new AiReviewRepository.AiReviewJobPayloadRecord(JOB_ID, ANNOTATION_ID, 33L, "标注质量校验",
@@ -201,7 +363,12 @@ class AiReviewServiceCompleteTest {
   }
 
   private AiReviewCompleteRequest withSnapshot(ObjectNode snapshot, String runToken) {
-    return new AiReviewCompleteRequest(runToken, scores(85), 85.0, "PASS", "ok",
+    return withSnapshot(snapshot, runToken, scores(85));
+  }
+
+  private AiReviewCompleteRequest withSnapshot(ObjectNode snapshot, String runToken,
+      ObjectNode scores) {
+    return new AiReviewCompleteRequest(runToken, scores, scores.path("accuracy").asDouble(85.0), "PASS", "ok",
         objectMapper.createArrayNode(), objectMapper.createArrayNode(), objectMapper.createArrayNode(),
         "prompt", snapshot.path("attempts").isArray() ? snapshot.path("attempts").get(0).get("rawResponse") : null,
         "model", 10, 1, 2, 3, snapshot);

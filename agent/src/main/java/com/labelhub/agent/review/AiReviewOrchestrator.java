@@ -31,6 +31,10 @@ import org.springframework.web.client.RestClientResponseException;
  * AI 预审编排：解析模型配置、拼装提示词与输出 Schema，再交给 {@link AgentRuntime} 执行。
  *
  * <p>本类不发 HTTP，也不感知 Responses 协议细节，这些全部由 runtime 层负责。
+ *
+ * <p>两阶段流程：初审（最多修复一次）→ 按需证据核验（REJECT / 风险标签 / 高危字段问题触发，
+ * 最多修复一次，见 {@link AiReviewEvidenceVerifier}）→ 最终守卫（非 confirmed 或置信度
+ * 低于阈值时降级为 NEED_HUMAN_REVIEW）。快照 schemaVersion=2，attempts 仍只记录初审。
  */
 @Component
 public class AiReviewOrchestrator {
@@ -141,6 +145,8 @@ public class AiReviewOrchestrator {
    * 调用模型并处理输出契约：解析失败或语义校验失败时，最多修复一次。
    *
    * <p>修复轮复用原始任务上下文，只追加校验错误和上一次输出；两次调用的用量合并统计。
+   * 初审成功后进入两阶段流程：按需触发独立证据核验（snapshot v2 的 verification），
+   * 并对最终裁决执行置信度守卫。
    */
   private AiReviewLlmResult runWithRepair(
       ModelConfig modelConfig,
@@ -158,7 +164,8 @@ public class AiReviewOrchestrator {
         modelConfig, systemPrompt, userPrompt, schemaSnapshot, ruleSnapshot);
     snapshots.recordAttempt(snapshot, "initial", userPrompt, first.turn(), first.failure());
     if (first.success()) {
-      return withSnapshot(finalizeAttempt(job, first), snapshot);
+      return finalizeWithVerification(
+          modelConfig, snapshots, snapshot, inputSnapshot, ruleSnapshot, job, first);
     }
 
     AgentRuntimeException firstFailure = first.failure();
@@ -185,11 +192,139 @@ public class AiReviewOrchestrator {
     snapshots.recordAttempt(snapshot, "repair", repairPrompt, second.turn(), second.failure());
     if (second.success()) {
       logRepairSuccess(job, firstFailure);
-      return withSnapshot(finalizeAttempt(job, mergeAttempts(first, second)), snapshot);
+      return finalizeWithVerification(
+          modelConfig, snapshots, snapshot, inputSnapshot, ruleSnapshot, job, mergeAttempts(first, second));
     }
 
     logRepairFailure(job, firstFailure, second.failure());
     throw second.failure();
+  }
+
+  /**
+   * 初审成功后的两阶段封装：决定是否核验、执行核验、合并用量、执行最终守卫，
+   * 最后把 verification 写入 snapshot（v2）。初审失败路径不经过这里，行为不变。
+   */
+  private AiReviewLlmResult finalizeWithVerification(
+      ModelConfig modelConfig,
+      AiReviewExecutionSnapshot snapshots,
+      ObjectNode snapshot,
+      JsonNode inputSnapshot,
+      JsonNode ruleSnapshot,
+      AiReviewJobClaimResponse job,
+      ReviewAttempt attempt
+  ) {
+    AiReviewLlmResult finalized = finalizeAttempt(job, attempt);
+    AiReviewScoringPolicy.Result scoring = attempt.scoring();
+
+    if (!verificationRequired(finalized, scoring)) {
+      snapshots.finalizeVerification(snapshot, snapshots.notRequiredVerification());
+      return withSnapshot(finalized, snapshot);
+    }
+
+    AiReviewEvidenceVerifier verifier = new AiReviewEvidenceVerifier(
+        agentRuntime, objectMapper, outputParser,
+        properties.getLlm().getPrompt().getMaxTotalChars());
+    AiReviewEvidenceVerifier.Result verification = verifier.run(
+        modelConfig,
+        inputSnapshot,
+        finalized,
+        AiReviewEvidenceVerifier.collectRawInputTexts(
+            inputSnapshot.path("rawPayload"), inputSnapshot.path("answerJson")),
+        ruleSnapshot);
+
+    AiReviewLlmResult merged = withMergedUsage(
+        finalized, verification.usage(), verification.latencyMs());
+    AiReviewLlmResult guarded = applyVerificationGuard(job, merged, verification.verdict());
+    snapshots.finalizeVerification(snapshot, verification.verification());
+    return withSnapshot(guarded, snapshot);
+  }
+
+  /**
+   * 核验触发口径（与后端独立实现保持同一约定）：
+   * 系统算分 REJECT、riskFlags 非空、或任意 fieldIssues 的 severity=high。
+   */
+  private boolean verificationRequired(AiReviewLlmResult result,
+      AiReviewScoringPolicy.Result scoring) {
+    if ("REJECT".equalsIgnoreCase(scoring.decision())) {
+      return true;
+    }
+    if (result.riskFlags() != null && result.riskFlags().isArray() && !result.riskFlags().isEmpty()) {
+      return true;
+    }
+    if (result.fieldIssues() != null && result.fieldIssues().isArray()) {
+      for (JsonNode issue : result.fieldIssues()) {
+        if (issue != null && issue.isObject()
+            && "high".equals(issue.path("severity").asText(null))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 最终守卫：核验非 confirmed（unavailable/disputed）或自报置信度低于阈值时，
+   * 只允许降级为 NEED_HUMAN_REVIEW；confirmed 且置信度达标则保留系统裁决，分数不变。
+   */
+  private AiReviewLlmResult applyVerificationGuard(
+      AiReviewJobClaimResponse job,
+      AiReviewLlmResult result,
+      AiReviewEvidenceVerifier.Verdict verdict
+  ) {
+    boolean keep = verdict != null
+        && verdict.supported()
+        && verdict.confidence() >= AiReviewEvidenceVerifier.CONFIRM_CONFIDENCE_THRESHOLD;
+
+    if (keep) {
+      log.info(
+          "AI review verification confirmed: jobId={}, annotationId={}, confidence={}",
+          jobId(job),
+          annotationId(job),
+          verdict.confidence());
+      return result;
+    }
+
+    String cause = verdict == null
+        ? "unavailable"
+        : verdict.supported() ? "low_confidence" : "disputed";
+    log.warn(
+        "AI review decision downgraded to NEED_HUMAN_REVIEW: jobId={}, annotationId={}, cause={}",
+        jobId(job),
+        annotationId(job),
+        cause);
+    return new AiReviewLlmResult(
+        result.scores(),
+        result.totalScore(),
+        "NEED_HUMAN_REVIEW",
+        result.comment(),
+        result.riskFlags(),
+        result.evidence(),
+        result.fieldIssues(),
+        result.rawResponse(),
+        result.modelName(),
+        result.latencyMs(),
+        result.usage(),
+        null);
+  }
+
+  /** 核验阶段的实际 usage/latency 累加到初审结果上；未知用量不伪造。 */
+  private AiReviewLlmResult withMergedUsage(
+      AiReviewLlmResult result, AgentUsage extraUsage, long extraLatencyMs) {
+    AgentUsage merged = mergeUsage(result.usage(), extraUsage);
+    int totalLatency = capLatency(result.latencyMs() + Math.max(extraLatencyMs, 0));
+    return new AiReviewLlmResult(
+        result.scores(),
+        result.totalScore(),
+        result.decision(),
+        result.comment(),
+        result.riskFlags(),
+        result.evidence(),
+        result.fieldIssues(),
+        result.rawResponse(),
+        result.modelName(),
+        totalLatency,
+        merged,
+        null);
   }
 
   /** 单次模型调用：成功时完成解析、字段归一化、语义校验和评分。 */

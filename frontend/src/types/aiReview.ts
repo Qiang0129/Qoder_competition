@@ -6,9 +6,9 @@
  *   - Phase 5 实现后端,前端先落契约
  */
 
-import type { AiDecision, AiReviewExecutionSnapshot, AiReviewFieldIssue, AiReviewResult } from './reviewer';
+import type { AiDecision, AiReviewExecutionSnapshot, AiReviewFieldIssue, AiReviewResult, AiReviewVerification } from './reviewer';
 
-export type { AiDecision, AiReviewResult };
+export type { AiDecision, AiReviewResult, AiReviewExecutionSnapshot, AiReviewVerification };
 
 /** 规则启停状态 */
 export type AiReviewRuleStatus = 'enabled' | 'disabled';

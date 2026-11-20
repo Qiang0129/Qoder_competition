@@ -29,7 +29,8 @@ final class AiReviewExecutionSnapshot {
       JsonNode input, JsonNode rule, JsonNode outputSchema, String schemaName,
       AiReviewJobClaimResponse job) {
     ObjectNode root = mapper.createObjectNode();
-    root.put("schemaVersion", 1);
+    // v2：在 v1 基础上增加 verification 与 hashes.verification；attempts 仍只记录初审轮次。
+    root.put("schemaVersion", 2);
     root.put("capturedAt", Instant.now().toString());
     root.put("source", job == null ? "preview" : "job");
     ObjectNode identity = root.putObject("identity");
@@ -42,13 +43,7 @@ final class AiReviewExecutionSnapshot {
     }
     root.set("input", input.deepCopy());
     root.set("rule", rule.deepCopy());
-    ObjectNode prompt = root.putObject("prompt");
-    prompt.put("system", systemPrompt);
-    prompt.put("user", userPrompt);
-    prompt.set("outputSchema", outputSchema.deepCopy());
-    prompt.put("outputSchemaName", schemaName);
-    prompt.put("strictOutputSchema", true);
-    prompt.put("maxTurns", 1);
+    root.set("prompt", promptNode(systemPrompt, userPrompt, outputSchema, schemaName));
 
     ObjectNode params = root.putObject("model");
     params.put("endpoint", safeEndpoint(model));
@@ -75,9 +70,44 @@ final class AiReviewExecutionSnapshot {
     return root;
   }
 
-  void recordAttempt(ObjectNode root, String phase, String userPrompt,
+  /** 与初审 prompt 节点相同形状，核验 prompt 也按同一结构记录。 */
+  ObjectNode promptNode(String systemPrompt, String userPrompt, JsonNode outputSchema, String schemaName) {
+    ObjectNode prompt = mapper.createObjectNode();
+    prompt.put("system", systemPrompt);
+    prompt.put("user", userPrompt);
+    prompt.set("outputSchema", outputSchema.deepCopy());
+    prompt.put("outputSchemaName", schemaName);
+    prompt.put("strictOutputSchema", true);
+    prompt.put("maxTurns", 1);
+    return prompt;
+  }
+
+  /** 不需核验的固定形态：字段齐全但无调用记录，历史数据可据此区分“未触发”与“缺失”。 */
+  ObjectNode notRequiredVerification() {
+    ObjectNode verification = mapper.createObjectNode();
+    verification.put("policyVersion", AiReviewEvidenceVerifier.POLICY_VERSION);
+    verification.put("required", false);
+    verification.put("status", "not_required");
+    verification.putNull("supported");
+    verification.putNull("confidence");
+    verification.putNull("reason");
+    verification.putArray("evidence");
+    verification.putNull("prompt");
+    verification.putArray("attempts");
+    return verification;
+  }
+
+  /** 写入最终 verification 并补齐 hashes.verification；必须在所有 attempts 记录完成后调用。 */
+  ObjectNode finalizeVerification(ObjectNode root, ObjectNode verification) {
+    root.set("verification", verification);
+    ObjectNode hashes = (ObjectNode) root.get("hashes");
+    hashes.put("verification", hash(verification));
+    return root;
+  }
+
+  void recordAttempt(ObjectNode container, String phase, String userPrompt,
       AgentTurnResult turn, AgentRuntimeException failure) {
-    ObjectNode attempt = ((ArrayNode) root.get("attempts")).addObject();
+    ObjectNode attempt = ((ArrayNode) container.get("attempts")).addObject();
     attempt.put("phase", phase);
     attempt.put("userPrompt", userPrompt);
     attempt.put("userPromptHash", hash(mapper.getNodeFactory().textNode(userPrompt)));

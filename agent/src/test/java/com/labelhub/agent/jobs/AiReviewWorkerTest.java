@@ -99,6 +99,8 @@ class AiReviewWorkerTest {
     assertThat(captor.getValue().outputTokens()).isEqualTo(45);
     assertThat(captor.getValue().totalTokens()).isEqualTo(165);
     assertThat(captor.getValue().runToken()).isEqualTo(RUN_TOKEN);
+    // 快照由 mock 的 Orchestrator 构造（v1 形态），Worker 只透传不改写。
+    // 真实 Orchestrator 现在生成 v2；v1/v2 的兼容读取由后端负责，这里不重复断言版本细节。
     assertThat(captor.getValue().executionSnapshot().path("schemaVersion").asInt()).isEqualTo(1);
     assertHeartbeatStopped();
   }

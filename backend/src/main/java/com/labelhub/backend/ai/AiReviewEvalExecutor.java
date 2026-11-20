@@ -30,6 +30,8 @@ public class AiReviewEvalExecutor {
   private final AiReviewEvalProperties properties;
   private final TransactionTemplate transactionTemplate;
   private final ThreadPoolTaskExecutor taskExecutor;
+  private final AiReviewScoringPolicy scoringPolicy = new AiReviewScoringPolicy();
+  private final AiReviewVerificationPolicy verificationPolicy = new AiReviewVerificationPolicy();
 
   public AiReviewEvalExecutor(
       AiReviewEvalRepository evalRepository,
@@ -130,11 +132,14 @@ public class AiReviewEvalExecutor {
               payload.get("schemaSnapshot")),
           payload.get("ruleSnapshot"), textOrNull(parsed, "modelName"), "preview");
       snapshots.validateResponse(executionSnapshot, parsed.get("rawResponse"));
+      // A/B 与生产 complete 同口径：按实际 rule/scores 独立重算并应用核验守卫，不保存 Agent 传的 decision。
+      ScoredDecision scored = applyVerificationGuard(executionSnapshot, payload.get("ruleSnapshot"),
+          parsed.get("scores"), parsed.get("riskFlags"), parsed.get("fieldIssues"));
       transactionTemplate.executeWithoutResult(status -> {
         evalRepository.markItemSuccess(
             item.id(),
-            textOrNull(parsed, "decision"),
-            doubleOrNull(parsed, "totalScore"),
+            scored.decision(),
+            scored.totalScore(),
             jsonOrNull(parsed.get("scores")),
             textOrNull(parsed, "comment"),
             jsonOrNull(parsed.get("riskFlags")),
@@ -160,6 +165,40 @@ public class AiReviewEvalExecutor {
         evalRepository.advanceRun(run.id(), true);
       });
     }
+  }
+
+  /** 重算得到的确定性总分与最终裁决。 */
+  private record ScoredDecision(double totalScore, String decision) {}
+
+  /**
+   * A/B 侧核验守卫：与 AiReviewService.complete 共用 AiReviewVerificationPolicy.apply。
+   *
+   * <p>评分必须由后端从实际 rule/scores 重算（校验失败按失败项处理），required 独立判定，
+   * 最终裁决只允许保留系统裁决或降级 NEED_HUMAN_REVIEW，禁止持久化 Agent 伪造放行。
+   */
+  private ScoredDecision applyVerificationGuard(
+      JsonNode executionSnapshot,
+      JsonNode ruleSnapshot,
+      JsonNode scores,
+      JsonNode riskFlags,
+      JsonNode fieldIssues
+  ) {
+    ObjectNode rule = ruleSnapshot.isObject() ? ((ObjectNode) ruleSnapshot).deepCopy() : null;
+    if (rule == null) {
+      throw new IllegalStateException("eval rule snapshot is not an object");
+    }
+    List<AiReviewDimension> dimensions = AiReviewRuleSnapshots.readDimensions(
+        objectMapper, rule.path("dimensions").toString());
+    double passThreshold = rule.path("passThreshold").asDouble(
+        AiReviewScoringPolicy.DEFAULT_PASS_THRESHOLD);
+    double needHumanThreshold = rule.path("needHumanThreshold").asDouble(
+        AiReviewScoringPolicy.DEFAULT_NEED_HUMAN_THRESHOLD);
+    AiReviewScoringPolicy.Result scoring =
+        scoringPolicy.score(scores, dimensions, passThreshold, needHumanThreshold);
+    // v1/null 快照由 apply 内部兼容，返回确定性基础裁决。
+    return new ScoredDecision(
+        scoring.totalScore(),
+        verificationPolicy.apply(executionSnapshot, scoring.decision(), riskFlags, fieldIssues));
   }
 
   private JsonNode buildPayload(
@@ -217,13 +256,6 @@ public class AiReviewEvalExecutor {
     }
     JsonNode value = node.get(field);
     return value.isTextual() ? value.asText() : value.toString();
-  }
-
-  private static Double doubleOrNull(JsonNode node, String field) {
-    if (node == null || !node.hasNonNull(field) || !node.get(field).isNumber()) {
-      return null;
-    }
-    return node.get(field).asDouble();
   }
 
   private static Integer intOrNull(JsonNode node, String field) {

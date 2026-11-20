@@ -40,6 +40,20 @@ public class AiReviewOutputParser {
 
   private JsonNode parseOutputJson(JsonNode responseJson) {
     // 文本提取逻辑归 runtime 层统一维护，本类只负责把文本解释成预审结果 JSON。
+    return parseOutputText(requireOutputText(responseJson));
+  }
+
+  /**
+   * 解析模型文本为 JSON 对象（不限于预审结果结构）。
+   *
+   * <p>供核验等其他严格 JSON 输出复用同样的平衡对象兜底；调用方自行校验业务字段。
+   * 输出为空按 {@code AGENT_EMPTY_OUTPUT}、无 JSON 对象按 {@code AGENT_OUTPUT_INVALID} 上抛。
+   */
+  public JsonNode parseObjectText(JsonNode responseJson) {
+    return parseOutputText(requireOutputText(responseJson));
+  }
+
+  private String requireOutputText(JsonNode responseJson) {
     String outputText = ModelOutputText.extract(responseJson);
     if (outputText == null || outputText.isBlank()) {
       throw new AgentRuntimeException(
@@ -48,7 +62,7 @@ public class AiReviewOutputParser {
           null,
           true);
     }
-    return parseOutputText(outputText);
+    return outputText;
   }
 
   /**

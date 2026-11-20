@@ -75,7 +75,7 @@ class AiReviewEvalExecutorTest {
     executor.execute(RUN_ID);
 
     verify(evalRepository).markItemSuccess(
-        eq(1L), eq("PASS"), eq(88.5), any(), any(), any(), any(), any(),
+        eq(1L), eq("PASS"), eq(90.0), any(), any(), any(), any(), any(),
         eq(10), eq(20), eq(30), eq(123), isNull());
     verify(evalRepository).advanceRun(RUN_ID, false);
     verify(evalRepository).finishRun(eq(RUN_ID), eq("completed"), anyString(), isNull());
@@ -136,9 +136,114 @@ class AiReviewEvalExecutorTest {
     executor.execute(RUN_ID);
 
     ArgumentCaptor<String> snapshot = ArgumentCaptor.forClass(String.class);
-    verify(evalRepository).markItemSuccess(eq(1L), eq("PASS"), eq(88.5), any(), any(), any(), any(),
+    verify(evalRepository).markItemSuccess(eq(1L), eq("PASS"), eq(90.0), any(), any(), any(), any(),
         any(), eq(10), eq(20), eq(30), eq(123), snapshot.capture());
     assertThat(objectMapper.readTree(snapshot.getValue()).path("input").path("taskTitle").asText()).isEqualTo("任务");
+  }
+
+  /** 在实际评估 payload 基础上升级为 v2：规则 80/70，scores=40 → 系统 REJECT。 */
+  private ObjectNode v2SnapshotFromPayload(
+      com.fasterxml.jackson.databind.JsonNode payload,
+      ObjectNode verification) throws Exception {
+    AiReviewExecutionSnapshots snapshots = new AiReviewExecutionSnapshots(objectMapper);
+    ObjectNode input = snapshots.input(payload.path("taskTitle").asText(),
+        payload.get("rawPayload"), payload.get("answerJson"), payload.get("schemaSnapshot"));
+    ObjectNode snapshot = AiReviewExecutionSnapshotFixtures.create(objectMapper, input,
+        payload.get("ruleSnapshot"), "preview");
+    // eval 的 payload 无法回填，注入=false；证据 "a" 已存在于 answerJson={"answer":"a"}。
+    return AiReviewExecutionSnapshotFixtures.withVerification(
+        objectMapper, snapshot, input, verification, false);
+  }
+
+  @Test
+  void recomputesDecisionFromActualRuleAndScoresInsteadOfAgentDecision() throws Exception {
+    when(previewClient.preview(any())).thenAnswer(invocation -> {
+      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      ObjectNode response = previewResponse();
+      ObjectNode parsed = (ObjectNode) response.get("parsed");
+      // Agent 伪造高分 PASS；后端必须按 scores=40 重算出 REJECT 并应用守卫。
+      parsed.put("decision", "PASS").put("totalScore", 95.0);
+      parsed.putObject("scores").put("accuracy", 40);
+      ObjectNode snapshot = v2SnapshotFromPayload(payload,
+          AiReviewExecutionSnapshotFixtures.verificationDecided(
+              objectMapper, true, 0.9, "证据与原文一致", "a"));
+      parsed.set("executionSnapshot", snapshot);
+      parsed.put("modelName", "model");
+      parsed.set("rawResponse", snapshot.path("attempts").get(0).get("rawResponse"));
+      return response;
+    });
+
+    executor.execute(RUN_ID);
+
+    // confirmed & confidence>=0.8：保留重算后的系统 REJECT，总分按重算值落库。
+    verify(evalRepository).markItemSuccess(eq(1L), eq("REJECT"), eq(40.0), any(), any(), any(),
+        any(), any(), eq(10), eq(20), eq(30), eq(123), any());
+  }
+
+  @Test
+  void lowConfidenceVerificationFallsBackToHumanWithoutForgedPass() throws Exception {
+    when(previewClient.preview(any())).thenAnswer(invocation -> {
+      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      ObjectNode response = previewResponse();
+      ObjectNode parsed = (ObjectNode) response.get("parsed");
+      parsed.put("decision", "PASS").put("totalScore", 95.0);
+      parsed.putObject("scores").put("accuracy", 40);
+      ObjectNode snapshot = v2SnapshotFromPayload(payload,
+          AiReviewExecutionSnapshotFixtures.verificationDecided(
+              objectMapper, true, 0.5, "证据与原文一致", "a"));
+      parsed.set("executionSnapshot", snapshot);
+      parsed.put("modelName", "model");
+      parsed.set("rawResponse", snapshot.path("attempts").get(0).get("rawResponse"));
+      return response;
+    });
+
+    executor.execute(RUN_ID);
+
+    verify(evalRepository).markItemSuccess(eq(1L), eq("NEED_HUMAN_REVIEW"), eq(40.0), any(), any(),
+        any(), any(), any(), eq(10), eq(20), eq(30), eq(123), any());
+  }
+
+  @Test
+  void forgedNotRequiredOnRejectSampleFailsOnlyThatItem() throws Exception {
+    when(previewClient.preview(any())).thenAnswer(invocation -> {
+      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      ObjectNode response = previewResponse();
+      ObjectNode parsed = (ObjectNode) response.get("parsed");
+      parsed.put("decision", "PASS").put("totalScore", 95.0);
+      parsed.putObject("scores").put("accuracy", 40);
+      ObjectNode snapshot = v2SnapshotFromPayload(payload,
+          AiReviewExecutionSnapshotFixtures.verificationNotRequired(objectMapper));
+      parsed.set("executionSnapshot", snapshot);
+      parsed.put("modelName", "model");
+      parsed.set("rawResponse", snapshot.path("attempts").get(0).get("rawResponse"));
+      return response;
+    });
+
+    executor.execute(RUN_ID);
+
+    verify(evalRepository).markItemFailed(eq(1L), contains("INVALID_AI_REVIEW_SNAPSHOT"));
+    verify(evalRepository).advanceRun(RUN_ID, true);
+  }
+
+  @Test
+  void normalPassWithV2NotRequiredKeepsRecomputedDecision() throws Exception {
+    when(previewClient.preview(any())).thenAnswer(invocation -> {
+      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      ObjectNode response = previewResponse();
+      ObjectNode parsed = (ObjectNode) response.get("parsed");
+      ObjectNode snapshot = v2SnapshotFromPayload(payload,
+          AiReviewExecutionSnapshotFixtures.verificationNotRequired(objectMapper));
+      parsed.set("executionSnapshot", snapshot);
+      parsed.put("modelName", "model");
+      parsed.set("rawResponse", snapshot.path("attempts").get(0).get("rawResponse"));
+      return response;
+    });
+
+    executor.execute(RUN_ID);
+
+    // scores=90 → 重算 PASS（90.0），not_required 与系统判定一致，保留。
+    verify(evalRepository).markItemSuccess(eq(1L), eq("PASS"), eq(90.0), any(), any(), any(), any(),
+        any(), eq(10), eq(20), eq(30), eq(123), any());
   }
 
   @Test

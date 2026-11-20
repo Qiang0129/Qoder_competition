@@ -37,6 +37,7 @@ import type {
   AiReviewJobStatus,
   AiReviewJobTimelineItem,
   AiReviewResult,
+  AiReviewVerification,
 } from '../../types/aiReview';
 
 /**
@@ -75,6 +76,14 @@ const fieldIssueSeverityMeta: Record<'high' | 'medium' | 'low', { color: string;
   high: { color: 'error', label: '高' },
   medium: { color: 'warning', label: '中' },
   low: { color: 'default', label: '低' },
+};
+
+/** 核验状态展示元信息;confirmed 仅表示证据支持,confidence < 0.8 时系统守卫仍转人工,此处相应降级展示 */
+const verificationStatusMeta: Record<AiReviewVerification['status'], { label: string; color: string }> = {
+  not_required: { label: '无需核验', color: 'default' },
+  confirmed: { label: '证据支持', color: 'success' },
+  disputed: { label: '核验不符', color: 'error' },
+  unavailable: { label: '核验未完成', color: 'warning' },
 };
 
 const evidenceKindMeta: Record<EvidenceKind, { label: string; color: string }> = {
@@ -841,6 +850,18 @@ function JobDetailPanel({
                       {' · '}{result.executionSnapshot.scoring.policyVersion}
                       {' · '}推理强度 {result.executionSnapshot.model.reasoningEffort || '供应商默认'}
                     </Paragraph>
+                    {/* v2 起记录第二阶段独立核验结果;v1/旧数据明确标注未记录 */}
+                    {result.executionSnapshot.schemaVersion >= 2 && result.executionSnapshot.verification ? (
+                      <VerificationPanel verification={result.executionSnapshot.verification} />
+                    ) : (
+                      <Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
+                        独立核验：未记录（
+                        {result.executionSnapshot.schemaVersion >= 2
+                          ? '本次执行未返回核验结果'
+                          : 'v1 快照无核验数据'}
+                        ）
+                      </Paragraph>
+                    )}
                     <Collapse
                       size="small"
                       items={[
@@ -976,6 +997,67 @@ function EvidencePanel({ result }: { result: AiReviewResult | null }) {
           },
         ]}
       />
+    </div>
+  );
+}
+
+/**
+ * 第二阶段独立核验展示:状态、理由、原文引用与自报置信度。
+ * 样式复用既有 ai-queue-evidence-* 类与 antd 组件,不新增样式;
+ * confidence 为模型自报,未经校准,最终裁决由系统守卫决定,此处仅作参考展示。
+ */
+function VerificationPanel({ verification }: { verification: AiReviewVerification }) {
+  const meta = verificationStatusMeta[verification.status] ?? verificationStatusMeta.unavailable;
+  const confidencePercent =
+    typeof verification.confidence === 'number' && Number.isFinite(verification.confidence)
+      ? Math.round(verification.confidence * 100)
+      : null;
+  /** confirmed 仅代表证据支持;confidence < 0.8 时系统守卫仍转人工,展示需与之一致 */
+  const lowConfidence =
+    verification.status === 'confirmed' &&
+    typeof verification.confidence === 'number' &&
+    verification.confidence < 0.8;
+
+  return (
+    <div style={{ marginBottom: 8 }}>
+      <Space size={4} wrap style={{ marginBottom: 4 }}>
+        <Tag color={lowConfidence ? 'warning' : meta.color} style={{ borderRadius: 999 }}>独立核验</Tag>
+        <Tag color={lowConfidence ? 'warning' : meta.color}>{meta.label}</Tag>
+        <Tag>{verification.policyVersion}</Tag>
+        {verification.confidence !== null && confidencePercent !== null && (
+          <Tag color={lowConfidence ? 'warning' : undefined}>
+            自报置信度 {confidencePercent}%（模型自报，未经校准{lowConfidence ? '，低置信度，转人工' : ''}）
+          </Tag>
+        )}
+      </Space>
+      {verification.status === 'not_required' ? (
+        <Paragraph type="secondary" style={{ fontSize: 12 }}>
+          本次初审结论未满足核验触发条件，无需第二阶段核验。
+        </Paragraph>
+      ) : (
+        <>
+          {verification.reason && (
+            <Paragraph style={{ fontSize: 12, marginBottom: 4, overflowWrap: 'anywhere' }}>
+              核验理由：{verification.reason}
+            </Paragraph>
+          )}
+          {verification.evidence.length > 0 && (
+            <div className="ai-queue-evidence-list">
+              {verification.evidence.map((item, index) => (
+                <div key={`${index}-${item}`} className="ai-queue-evidence-item is-evidence">
+                  <span className="ai-queue-evidence-index">{index + 1}</span>
+                  <div className="ai-queue-evidence-main">
+                    <div className="ai-queue-evidence-meta">
+                      <Tag color="default" className="ai-queue-evidence-tag is-evidence">核验引用</Tag>
+                    </div>
+                    <div className="ai-queue-evidence-text">{item}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

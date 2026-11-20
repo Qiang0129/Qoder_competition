@@ -40,7 +40,58 @@ class AiReviewExecutionSnapshotTest {
     assertThat(result.path("prompt").path("outputSchema").path("type").asText()).isEqualTo("object");
     assertThat(result.path("model").path("endpoint").asText()).isEqualTo("https://example.test/v1/responses");
     assertThat(result.toString()).doesNotContain("sk-private", "password", "secret", "#token", "apiKey");
+    // capture 阶段（初审 attempts 已记录、verification 未写入）保持 v1 的五个哈希。
+    assertThat(result.path("schemaVersion").asInt()).isEqualTo(2);
     assertThat(result.path("hashes").size()).isEqualTo(5);
+  }
+
+  @Test
+  void notRequiredVerificationHasExactShapeAndIsHashed() {
+    ObjectNode root = snapshots.capture(model("https://one.test/v1"), "system", "user",
+        mapper.createObjectNode(), mapper.createObjectNode(), mapper.createObjectNode(),
+        "labelhub_ai_review_result", null);
+    ObjectNode verification = snapshots.notRequiredVerification();
+
+    assertThat(verification.path("policyVersion").asText()).isEqualTo("evidence-verification-v1");
+    assertThat(verification.path("required").asBoolean()).isFalse();
+    assertThat(verification.path("status").asText()).isEqualTo("not_required");
+    assertThat(verification.path("supported").isNull()).isTrue();
+    assertThat(verification.path("confidence").isNull()).isTrue();
+    assertThat(verification.path("reason").isNull()).isTrue();
+    assertThat(verification.path("evidence").isEmpty()).isTrue();
+    assertThat(verification.path("prompt").isNull()).isTrue();
+    assertThat(verification.path("attempts").isEmpty()).isTrue();
+
+    snapshots.finalizeVerification(root, verification);
+    assertThat(root.path("verification")).isEqualTo(verification);
+    assertThat(root.path("hashes").path("verification").asText()).isEqualTo(snapshots.hash(verification));
+    assertThat(root.path("hashes").size()).isEqualTo(6);
+    // 变化的 verification 必须改变哈希。
+    ObjectNode other = snapshots.notRequiredVerification();
+    other.put("status", "confirmed");
+    assertThat(snapshots.hash(other)).isNotEqualTo(snapshots.hash(verification));
+  }
+
+  @Test
+  void verificationHashCoversWholeVerificationNode() {
+    ObjectNode root = snapshots.capture(model("https://one.test/v1"), "system", "user",
+        mapper.createObjectNode(), mapper.createObjectNode(), mapper.createObjectNode(),
+        "labelhub_ai_review_result", null);
+    ObjectNode verification = mapper.createObjectNode();
+    verification.put("policyVersion", "evidence-verification-v1");
+    verification.put("required", true);
+    verification.put("status", "confirmed");
+    snapshots.finalizeVerification(root, verification);
+
+    assertThat(root.path("hashes").path("verification").asText())
+        .isEqualTo(snapshots.hash(verification));
+
+    // 同一 verification 内容字段顺序不同不改变哈希（规范化排序）。
+    ObjectNode reordered = mapper.createObjectNode();
+    reordered.put("status", "confirmed");
+    reordered.put("required", true);
+    reordered.put("policyVersion", "evidence-verification-v1");
+    assertThat(snapshots.hash(reordered)).isEqualTo(snapshots.hash(verification));
   }
 
   @Test
@@ -58,6 +109,17 @@ class AiReviewExecutionSnapshotTest {
         .isNotEqualTo(capture(input, rule, "changed", "https://one.test/v1").path("hashes").path("prompt"));
     assertThat(first.path("hashes").path("model"))
         .isNotEqualTo(capture(input, rule, "user", "https://two.test/v1").path("hashes").path("model"));
+  }
+
+  @Test
+  void notRequiredVerificationHashMatchesFullNode() {
+    ObjectNode root = capture(mapper.createObjectNode(), mapper.createObjectNode(),
+        "user", "https://one.test/v1");
+    ObjectNode verification = snapshots.notRequiredVerification();
+    snapshots.finalizeVerification(root, verification);
+
+    assertThat(root.path("hashes").path("verification").asText())
+        .isEqualTo(snapshots.hash(verification));
   }
 
   @Test

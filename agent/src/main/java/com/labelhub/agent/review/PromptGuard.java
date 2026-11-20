@@ -93,10 +93,17 @@ public final class PromptGuard {
    * 把不可信数据包进隔离标签。
    *
    * <p>数据里若含标签字面量，标注员就能提前闭合标签逃出隔离区，因此先中性化再包裹。
+   * 包 static 供核验 Prompt 拼装额外的不可信字段（如初审结果）复用同一规则。
    */
+  static String wrapUntrusted(String field, String value) {
+    String safe = value == null ? "" : value;
+    return "<untrusted_data name=\"" + field + "\">\n"
+        + TAG_LITERAL.matcher(safe).replaceAll("&lt;$1untrusted_data")
+        + "\n</untrusted_data>";
+  }
+
   private String isolate(String field, String value) {
-    String neutralized = TAG_LITERAL.matcher(value).replaceAll("&lt;$1untrusted_data");
-    return "<untrusted_data name=\"" + field + "\">\n" + neutralized + "\n</untrusted_data>";
+    return wrapUntrusted(field, value);
   }
 
   /** 各字段与整体的字符数上限。 */
