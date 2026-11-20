@@ -340,6 +340,84 @@ export interface AiReviewEvalItem {
   executionSnapshot?: AiReviewExecutionSnapshot | null;
 }
 
+/* ========== 人工反馈样本库（AI 预审第5项） ========== */
+
+/** 人工反馈错误类型 */
+export type AiReviewFeedbackErrorType =
+  | 'FALSE_REJECT'
+  | 'FALSE_PASS'
+  | 'FIELD_CORRECTION'
+  | 'AGREEMENT'
+  | 'NO_AI_REFERENCE'
+  | 'UNCLASSIFIED';
+
+/** 样本用途标记：training = 训练集, gold = 金标, excluded = 排除 */
+export type AiReviewFeedbackRole = 'training' | 'gold' | 'excluded';
+
+/** 反馈样本列表查询参数 */
+export interface ListAiReviewFeedbackQuery {
+  taskId?: string;
+  errorType?: AiReviewFeedbackErrorType;
+  role?: AiReviewFeedbackRole;
+  page?: number;
+  pageSize?: number;
+}
+
+/** 反馈样本列表行（仅摘要，可空关联按后端 DTO） */
+export interface AiReviewFeedbackSampleList {
+  sampleId: string;
+  humanReviewId?: string;
+  annotationId?: string;
+  assignmentId?: string;
+  itemId?: string;
+  taskId?: string;
+  taskTitle?: string;
+  sourceJobId?: string;
+  ruleId?: string;
+  ruleVersion?: number;
+  ruleName?: string;
+  humanDecision?: string;
+  reasonSummary?: string;
+  errorTypes?: string[];
+  inputSource?: string;
+  datasetRole?: AiReviewFeedbackRole;
+  aiDecision?: string;
+  aiTotalScore?: number;
+  createdAt?: string;
+}
+
+/**
+ * 反馈样本详情（与用途变更响应共用结构）：
+ * 可变 JSON 字段使用 unknown，由前端安全序列化展示。
+ */
+export interface AiReviewFeedbackSampleDetail {
+  sampleId: string;
+  humanReviewId?: string;
+  roundNo?: number;
+  annotationId?: string;
+  assignmentId?: string;
+  itemId?: string;
+  taskId?: string;
+  taskTitle?: string;
+  sourceJobId?: string;
+  ruleId?: string;
+  ruleVersion?: number;
+  ruleName?: string;
+  humanDecision?: string;
+  reason?: string;
+  errorTypes?: string[];
+  originalAnswer?: unknown;
+  correctedAnswer?: unknown;
+  fieldChanges?: unknown;
+  inputSnapshot?: unknown;
+  aiResultSnapshot?: unknown;
+  inputSource?: string;
+  datasetRole?: AiReviewFeedbackRole;
+  reviewerName?: string;
+  labelerName?: string;
+  createdAt?: string;
+}
+
 export interface AiReviewEvalDetail {
   run: AiReviewEvalRun;
   items: AiReviewEvalItem[];

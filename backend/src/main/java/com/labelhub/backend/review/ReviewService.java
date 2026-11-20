@@ -3,6 +3,7 @@ package com.labelhub.backend.review;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.labelhub.backend.ai.AiReviewFeedbackCaptureService;
 import com.labelhub.backend.ai.AiReviewFieldIssueResponse;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -46,16 +47,19 @@ public class ReviewService {
   private final StateMachineService stateMachineService;
   private final ObjectMapper objectMapper;
   private final AnswerValidationService answerValidationService;
+  private final AiReviewFeedbackCaptureService feedbackCaptureService;
 
   public ReviewService(
       ReviewRepository reviewRepository,
       StateMachineService stateMachineService,
       ObjectMapper objectMapper,
-      AnswerValidationService answerValidationService) {
+      AnswerValidationService answerValidationService,
+      AiReviewFeedbackCaptureService feedbackCaptureService) {
     this.reviewRepository = reviewRepository;
     this.stateMachineService = stateMachineService;
     this.objectMapper = objectMapper;
     this.answerValidationService = answerValidationService;
+    this.feedbackCaptureService = feedbackCaptureService;
   }
 
   public ReviewerOverviewResponse getOverview(Authentication authentication, Integer days) {
@@ -504,6 +508,43 @@ public class ReviewService {
     }
   }
 
+  /**
+   * 统一人工审核落库 wrapper：在原 INSERT 后调用反馈样本采集。
+   * approve/return/revise 在同一事务内冻结监督样本；escalate 非最终监督信号，只跳过采集。
+   */
+  private void recordHumanReview(
+      AuthenticatedUser reviewer,
+      ReviewRepository.AnnotationStateRecord state,
+      int roundNo,
+      String decision,
+      String reason,
+      String diffJson) {
+    reviewRepository.createHumanReview(state.annotationId(), reviewer.id(), roundNo, decision, reason, diffJson);
+    if ("escalate".equals(decision)) {
+      return;
+    }
+    feedbackCaptureService.capture(
+        reviewer.id(),
+        roundNo,
+        state.annotationId(),
+        state.assignmentId(),
+        state.itemId(),
+        requireTaskId(state),
+        state.answerJson());
+  }
+
+  private long requireTaskId(ReviewRepository.AnnotationStateRecord state) {
+    // AnnotationStateRecord 不含 taskId，采集需要归属任务；用 assignment 精确反查。
+    Long taskId = reviewRepository.findTaskIdByAssignment(state.assignmentId());
+    if (taskId == null) {
+      throw new ApiException(
+          HttpStatus.CONFLICT,
+          "AI_REVIEW_FEEDBACK_TASK_CONTEXT_MISSING",
+          "assignment task is not available for feedback capture");
+    }
+    return taskId;
+  }
+
   private void approve(
       AuthenticatedUser reviewer,
       ReviewRepository.AnnotationStateRecord state,
@@ -513,7 +554,7 @@ public class ReviewService {
     reviewRepository.updateAnnotationStatus(state.annotationId(), "accepted");
     reviewRepository.updateAssignmentStatus(state.assignmentId(), "accepted");
     reviewRepository.updateItemStatus(state.itemId(), "accepted");
-    reviewRepository.createHumanReview(state.annotationId(), reviewer.id(), roundNo, "approve", reason, null);
+    recordHumanReview(reviewer, state, roundNo, "approve", reason, null);
     stateMachineService.audit(
         WorkflowEntityType.ANNOTATION,
         state.annotationId(),
@@ -558,7 +599,7 @@ public class ReviewService {
     reviewRepository.updateAnnotationStatus(state.annotationId(), "returned");
     reviewRepository.returnAssignmentForRework(state.assignmentId(), resubmitDeadline);
     reviewRepository.updateItemStatus(state.itemId(), "returned");
-    reviewRepository.createHumanReview(state.annotationId(), reviewer.id(), roundNo, "return", reason, null);
+    recordHumanReview(reviewer, state, roundNo, "return", reason, null);
     stateMachineService.audit(
         WorkflowEntityType.ANNOTATION,
         state.annotationId(),
@@ -608,13 +649,7 @@ public class ReviewService {
       throw new ApiException(HttpStatus.CONFLICT, "DISPUTE_ALREADY_OPEN", "open dispute already exists");
     }
     transitionAnnotationToReviewingIfNeeded(reviewer, state);
-    reviewRepository.createHumanReview(
-        state.annotationId(),
-        reviewer.id(),
-        roundNo,
-        "escalate",
-        reason,
-        null);
+    reviewRepository.createHumanReview(state.annotationId(), reviewer.id(), roundNo, "escalate", reason, null);
     stateMachineService.audit(
         WorkflowEntityType.ANNOTATION,
         state.annotationId(),
@@ -654,7 +689,7 @@ public class ReviewService {
     String diffJson = writeJson(buildRevisionDiff(originalAnswerJson, visibleAnswerJson));
     transitionAnnotationToReviewingIfNeeded(reviewer, state);
     reviewRepository.updateAnnotationStatus(state.annotationId(), "revised");
-    reviewRepository.createHumanReview(state.annotationId(), reviewer.id(), roundNo, "revise", reason, diffJson);
+    recordHumanReview(reviewer, state, roundNo, "revise", reason, diffJson);
     int nextRevisionNo = state.revisionNo() + 1;
     long revisedAnnotationId = reviewRepository.createAnnotation(
         state.assignmentId(),

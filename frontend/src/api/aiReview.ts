@@ -7,6 +7,10 @@ import type {
   AiReviewBatchDeleteResponse,
   AiReviewBatchEnqueueResult,
   AiReviewEvalCreateRequest,
+  AiReviewFeedbackSampleDetail,
+  AiReviewFeedbackSampleList,
+  AiReviewFeedbackRole,
+  ListAiReviewFeedbackQuery,
   AiReviewEvalDetail,
   AiReviewEvalRun,
   AiReviewJob,
@@ -303,6 +307,30 @@ export const aiReviewApi = {
     return apiRequest<AiModelModelsResponse>('/ai-review/model-config/models', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  /* ========== 人工反馈样本库（Owner 只读 + 用途标记） ========== */
+
+  listFeedbackSamples(query: ListAiReviewFeedbackQuery = {}): Promise<
+    AiReviewPageResult<AiReviewFeedbackSampleList>
+  > {
+    return apiRequest<AiReviewPageResult<AiReviewFeedbackSampleList>>(
+      `/ai-review/feedback-samples${buildQuery(query as Record<string, unknown>)}`,
+    );
+  },
+
+  getFeedbackSample(sampleId: string): Promise<AiReviewFeedbackSampleDetail> {
+    return apiRequest<AiReviewFeedbackSampleDetail>(`/ai-review/feedback-samples/${sampleId}`);
+  },
+
+  updateFeedbackSampleRole(
+    sampleId: string,
+    role: AiReviewFeedbackRole,
+  ): Promise<AiReviewFeedbackSampleDetail> {
+    return apiRequest<AiReviewFeedbackSampleDetail>(`/ai-review/feedback-samples/${sampleId}/role`, {
+      method: 'POST',
+      body: JSON.stringify({ role }),
     });
   },
 };

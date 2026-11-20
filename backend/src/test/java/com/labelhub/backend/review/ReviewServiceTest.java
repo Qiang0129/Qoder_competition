@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 
 class ReviewServiceTest {
 
-  private final ReviewService service = new ReviewService(null, null, null, null);
+  private final ReviewService service = new ReviewService(null, null, null, null, null);
 
   @Test
   void resubmitDeadlineShouldUseTaskDeadlineWhenTaskEndsBeforeDefaultWindow() {

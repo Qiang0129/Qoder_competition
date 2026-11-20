@@ -44,6 +44,7 @@ import { getApiErrorMessage } from '../../api/client';
 import { ownerApi } from '../../api/owner';
 import { ownerReviewApi } from '../../api/ownerReview';
 import { AiAssistantIcon } from '../../components/icons';
+import { AiReviewFeedbackPanel } from '../ai/AiReviewFeedbackPanel';
 import type { OwnerTask } from '../../types/owner';
 import type { OwnerReviewAnnotation } from '../../types/ownerReview';
 import type {
@@ -137,7 +138,7 @@ function toRuleRequest(values: RuleFormValues): AiReviewRuleRequest {
 }
 
 export default function OwnerAiReview() {
-  const [activeTab, setActiveTab] = useState<'rules' | 'jobs'>('rules');
+  const [activeTab, setActiveTab] = useState<'rules' | 'jobs' | 'feedback'>('rules');
 
   return (
     <Space direction="vertical" size="large" className="page-stack ai-review-page">
@@ -156,7 +157,7 @@ export default function OwnerAiReview() {
 
       <Tabs
         activeKey={activeTab}
-        onChange={(key) => setActiveTab(key as 'rules' | 'jobs')}
+        onChange={(key) => setActiveTab(key as 'rules' | 'jobs' | 'feedback')}
         items={[
           {
             key: 'rules',
@@ -167,6 +168,11 @@ export default function OwnerAiReview() {
             key: 'jobs',
             label: '执行记录',
             children: <JobsPanel />,
+          },
+          {
+            key: 'feedback',
+            label: '反馈样本',
+            children: <AiReviewFeedbackPanel />,
           },
         ]}
       />

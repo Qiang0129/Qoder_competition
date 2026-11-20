@@ -1017,6 +1017,15 @@ public class ReviewRepository {
         diffJson);
   }
 
+  /** 反馈样本采集需要任务归属；assignment 在采集事务内仍存在。 */
+  public Long findTaskIdByAssignment(long assignmentId) {
+    List<Long> ids = jdbcTemplate.query(
+        "SELECT task_id FROM assignments WHERE id = ?",
+        (rs, rowNum) -> rs.getLong("task_id"),
+        assignmentId);
+    return ids.isEmpty() ? null : ids.getFirst();
+  }
+
   public boolean hasOpenDispute(long annotationId) {
     Boolean exists = jdbcTemplate.queryForObject(
         """
