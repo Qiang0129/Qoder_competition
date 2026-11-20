@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -15,8 +15,6 @@ import {
   SearchOutlined,
   SendOutlined,
   ThunderboltFilled,
-  ToolOutlined,
-  UpOutlined,
 } from '@ant-design/icons';
 import {
   App as AntdApp,
@@ -292,6 +290,11 @@ export default function LabelerAssistantPanel({
   const followLatestRef = useRef(true);
   const idSeed = useRef(1);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const chatScrollSnapshot = useRef<{
+    top: number;
+    followLatest: boolean;
+    sessionKey: string | null;
+  } | null>(null);
   const dragStateRef = useRef<TriggerDragState | null>(null);
 
   useEffect(() => {
@@ -317,7 +320,7 @@ export default function LabelerAssistantPanel({
    * 滚动到底部。
    *
    * 默认遵守跟随模式:标注员手动上翻阅读历史时不再强行拉回;
-   * 只有主动发消息、打开面板或切换会话(force)才无条件定位到最新。
+   * 主动发消息、打开面板或切换会话(force)时无条件定位到最新。
    */
   const scrollToBottom = useCallback((force = false) => {
     if (force) {
@@ -423,6 +426,17 @@ export default function LabelerAssistantPanel({
     const frame = requestAnimationFrame(() => scrollToBottom(true));
     return () => cancelAnimationFrame(frame);
   }, [open, scrollToBottom]);
+
+  // 规范库会卸载消息容器；重新挂载后、绘制前恢复阅读位置，避免先闪到首条。
+  useLayoutEffect(() => {
+    if (view !== 'chat' || !listRef.current || !chatScrollSnapshot.current) return;
+    const snapshot = chatScrollSnapshot.current;
+    chatScrollSnapshot.current = null;
+    const follow = snapshot.sessionKey !== sessionKey || snapshot.followLatest;
+    followLatestRef.current = follow;
+    setFollowLatest(follow);
+    listRef.current.scrollTop = follow ? listRef.current.scrollHeight : snapshot.top;
+  }, [view, sessionKey]);
 
   /**
    * 运行中补充指令。
@@ -839,15 +853,19 @@ export default function LabelerAssistantPanel({
 
   /** 切到对话/规范库;进入规范库时刷新一次目录 */
   const toggleView = useCallback(() => {
-    setView((prev) => {
-      if (prev === 'library') {
-        setSkillDetailName(null);
-        return 'chat';
-      }
-      void refreshSkillLibrary();
-      return 'library';
-    });
-  }, [refreshSkillLibrary]);
+    if (view === 'library') {
+      setSkillDetailName(null);
+      setView('chat');
+      return;
+    }
+    chatScrollSnapshot.current = {
+      top: listRef.current?.scrollTop ?? 0,
+      followLatest: followLatestRef.current,
+      sessionKey,
+    };
+    void refreshSkillLibrary();
+    setView('library');
+  }, [refreshSkillLibrary, sessionKey, view]);
 
   /** 规范库分组:个人规范与团队规范分开,搜索词只匹配名称/说明/适用场景 */
   const skillGroups = useMemo(() => {
@@ -1774,65 +1792,65 @@ function toolLabel(name: string): string {
   return TOOL_LABELS[name] ?? name;
 }
 
-/** 工具执行过程:默认收起，运行中也能点开看参数 */
+/** 每次调用独立展示；callId 保持节点稳定，实时更新不会重置已展开的详情。 */
 function AssistantToolList({ tools }: { tools: AssistantToolActivity[] }) {
-  const [expanded, setExpanded] = useState(false);
-  const running = tools.some((tool) => tool.status === 'running');
-  const failed = tools.filter((tool) => tool.status === 'error').length;
-  const summary = running
-    ? `正在执行 ${tools.length} 个工具…`
-    : failed > 0
-      ? `执行 ${tools.length} 个工具，${failed} 个失败`
-      : `已执行 ${tools.length} 个工具`;
+  return (
+    <ul className="labeler-assistant-tools" aria-label="工具调用记录">
+      {tools.map((tool) => (
+        <li key={tool.callId}>
+          <AssistantToolCard tool={tool} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function AssistantToolCard({ tool }: { tool: AssistantToolActivity }) {
+  const running = tool.status === 'running';
+  const statusLabel = running ? '执行中'
+    : tool.status !== 'error' ? '完成'
+    : tool.errorCode === 'TOOL_TIMEOUT' ? '已超时'
+    : ['TOOL_OUTCOME_UNKNOWN', 'TOOL_POST_INTERCEPTOR_FAILED'].includes(tool.errorCode ?? '') ? '结果待核实'
+    : tool.errorCode?.includes('ABORT') ? '已取消' : '失败';
+  const hasResult = tool.resultPreview !== undefined;
+  const label = toolLabel(tool.name);
 
   return (
-    <div className="labeler-assistant-tools">
-      <button
-        type="button"
-        className="labeler-assistant-tools-toggle"
-        onClick={() => setExpanded((prev) => !prev)}
-      >
-        {running ? <Spin size="small" /> : <ToolOutlined />}
-        <span>{summary}</span>
-        {expanded ? <UpOutlined /> : <DownOutlined />}
-      </button>
-      {expanded ? (
-        <ul className="labeler-assistant-tools-list">
-          {tools.map((tool) => (
-            <li key={tool.callId} className={`labeler-assistant-tool is-${tool.status}`}>
-              <div className="labeler-assistant-tool-head">
-                <span className="labeler-assistant-tool-name">{toolLabel(tool.name)}</span>
-                <span className="labeler-assistant-tool-meta">
-                  {tool.status === 'running'
-                    ? '执行中'
-                    : tool.status === 'error'
-                      ? tool.errorCode === 'TOOL_TIMEOUT' ? '已超时' : ['TOOL_OUTCOME_UNKNOWN', 'TOOL_POST_INTERCEPTOR_FAILED'].includes(tool.errorCode ?? '') ? '结果待核实' : tool.errorCode?.includes('ABORT') ? '已取消' : '失败'
-                      : '完成'}
-                  {typeof tool.elapsedMs === 'number' && tool.elapsedMs > 0
-                    ? ` · ${tool.elapsedMs}ms`
-                    : ''}
-                </span>
-              </div>
-              {tool.arguments ? (
-                <div className="labeler-assistant-tool-block">
-                  <span className="labeler-assistant-tool-label">参数</span>
-                  <code>{tool.arguments}</code>
-                </div>
-              ) : null}
-              {tool.resultPreview ? (
-                <div className="labeler-assistant-tool-block">
-                  <span className="labeler-assistant-tool-label">结果</span>
-                  <code>{tool.resultPreview}</code>
-                </div>
-              ) : null}
-              {tool.errorCode ? (
-                <div className="labeler-assistant-tool-error">{tool.errorCode}</div>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
+    <details className={`labeler-assistant-tool is-${tool.status}`}>
+      <summary className="labeler-assistant-tool-head">
+        <DownOutlined className="labeler-assistant-tool-chevron" aria-hidden />
+        <span className="labeler-assistant-tool-state" aria-hidden>
+          {running ? <Spin size="small" /> : tool.status === 'error' ? <CloseOutlined /> : <CheckOutlined />}
+        </span>
+        <span className="labeler-assistant-tool-heading">
+          <span className="labeler-assistant-tool-name" title={label}>{label}</span>
+          {label !== tool.name ? <code className="labeler-assistant-tool-id" title={tool.name}>{tool.name}</code> : null}
+        </span>
+        <span className="labeler-assistant-tool-meta">
+          {statusLabel}
+          {typeof tool.elapsedMs === 'number' && tool.elapsedMs >= 0 ? ` · ${tool.elapsedMs}ms` : ''}
+        </span>
+      </summary>
+      <div className="labeler-assistant-tool-details">
+        {tool.arguments ? (
+          <div className="labeler-assistant-tool-block">
+            <span className="labeler-assistant-tool-label">调用参数</span>
+            <code>{tool.arguments}</code>
+          </div>
+        ) : null}
+        {hasResult ? (
+          <div className="labeler-assistant-tool-block">
+            <span className="labeler-assistant-tool-label">返回结果</span>
+            <code>{tool.resultPreview || '（空结果）'}</code>
+          </div>
+        ) : null}
+        {tool.errorCode ? <div className="labeler-assistant-tool-error">{tool.errorCode}</div> : null}
+        {running ? <p className="labeler-assistant-tool-hint">正在等待工具返回…</p> : null}
+        {!running && !tool.arguments && !hasResult && !tool.errorCode ? (
+          <p className="labeler-assistant-tool-hint">这条记录没有详细执行信息。</p>
+        ) : null}
+      </div>
+    </details>
   );
 }
 
