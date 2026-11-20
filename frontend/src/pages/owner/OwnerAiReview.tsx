@@ -45,6 +45,7 @@ import { ownerApi } from '../../api/owner';
 import { ownerReviewApi } from '../../api/ownerReview';
 import { AiAssistantIcon } from '../../components/icons';
 import { AiReviewFeedbackPanel } from '../ai/AiReviewFeedbackPanel';
+import AiReviewCalibrationPanel from './components/AiReviewCalibrationPanel';
 import type { OwnerTask } from '../../types/owner';
 import type { OwnerReviewAnnotation } from '../../types/ownerReview';
 import type {
@@ -505,6 +506,7 @@ export function RulesPanel() {
         open={drawerOpen}
         editing={editing}
         form={form}
+        demoMode={usingFallback}
         onSubmit={submit}
         onClose={() => setDrawerOpen(false)}
       />
@@ -558,12 +560,14 @@ function RuleEditDrawer({
   open,
   editing,
   form,
+  demoMode,
   onSubmit,
   onClose,
 }: {
   open: boolean;
   editing: AiReviewRule | null;
   form: ReturnType<typeof Form.useForm<RuleFormValues>>[0];
+  demoMode?: boolean;
   onSubmit: () => void;
   onClose: () => void;
 }) {
@@ -749,6 +753,9 @@ function RuleEditDrawer({
           <Switch checkedChildren="启用" unCheckedChildren="停用" />
         </Form.Item>
       </Form>
+
+      {editing && !demoMode && <AiReviewCalibrationPanel rule={editing} form={form} />}
+
       <RulePreviewDrawer rule={previewRule} onClose={() => setPreviewRule(null)} />
     </Drawer>
   );

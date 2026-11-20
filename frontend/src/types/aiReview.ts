@@ -450,3 +450,67 @@ export interface AiReviewEvalDetail {
   run: AiReviewEvalRun;
   items: AiReviewEvalItem[];
 }
+
+/* ========== 固定金标阈值校准 ========== */
+
+/** 阈值校准请求：基于某个任务的金标样本，为指定规则版本搜索候选阈值。 */
+export interface AiReviewCalibrationRequest {
+  taskId: string;
+  version: number;
+  /** 误杀率上限，范围 [0,1]，默认 0.05 */
+  maxFalseRejectRate?: number;
+  /** 最低覆盖率，范围 (0,1]，默认 0.5 */
+  minCoverage?: number;
+  /** 阈值搜索步长，范围 [1,10] 的整数，默认 5 */
+  thresholdStep?: number;
+}
+
+/** 后端实际采用的校准约束（可能与请求不同，如被钳制到合法范围）。 */
+export interface AiReviewCalibrationConstraints {
+  maxFalseRejectRate: number;
+  minCoverage: number;
+  thresholdStep: number;
+}
+
+/** 校准点指标：未知数字用 null 表示，前端按 null 渲染为 "-"。 */
+export interface AiReviewCalibrationMetrics {
+  falseRejectRate: number | null;
+  falsePassRate: number | null;
+  strictAgreementRate: number | null;
+  needHumanRate: number | null;
+  coverage: number | null;
+}
+
+/** 基线 / 候选 / 推荐阈值点。 */
+export interface AiReviewCalibrationPoint {
+  weights: Record<string, number>;
+  passThreshold: number | null;
+  needHumanThreshold: number | null;
+  metrics: AiReviewCalibrationMetrics;
+}
+
+/** 校准样本清单：记录本次结论基于哪些样本与规则版本，避免跨规则串用。 */
+export interface AiReviewCalibrationManifest {
+  policyVersion: string;
+  sampleIds: string[];
+  sampleHash: string;
+  eligibleCount: number;
+  excludedCount: number;
+  exclusionReasons: Record<string, number>;
+  approveCount: number;
+  rejectCount: number;
+  ruleVersion: number;
+  ruleHash: string;
+  createdAt: string;
+}
+
+export interface AiReviewCalibrationResult {
+  manifest: AiReviewCalibrationManifest;
+  constraints: AiReviewCalibrationConstraints;
+  baseline: AiReviewCalibrationPoint | null;
+  candidates: AiReviewCalibrationPoint[];
+  recommendation: AiReviewCalibrationPoint | null;
+  candidateCount: number;
+  searchTruncated: boolean;
+  warnings: string[];
+}

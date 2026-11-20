@@ -126,7 +126,8 @@ final class AiReviewScoringPolicy {
     }
   }
 
-  private String resolveDecision(
+  /** 包级可见，供校准服务按同一口径对已算出的总分重复裁决不同阈值组合。 */
+  String resolveDecision(
       double totalScore,
       double passThreshold,
       double needHumanThreshold

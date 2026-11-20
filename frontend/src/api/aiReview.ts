@@ -6,6 +6,8 @@ import type {
   AiModelModelsResponse,
   AiReviewBatchDeleteResponse,
   AiReviewBatchEnqueueResult,
+  AiReviewCalibrationRequest,
+  AiReviewCalibrationResult,
   AiReviewEvalCreateRequest,
   AiReviewFeedbackSampleDetail,
   AiReviewFeedbackSampleList,
@@ -195,6 +197,17 @@ export const aiReviewApi = {
 
   getRuleEvaluation(ruleId: string, runId: string): Promise<AiReviewEvalDetail> {
     return apiRequest<AiReviewEvalDetail>(`/ai-review/rules/${ruleId}/evaluations/${runId}`);
+  },
+
+  /** 固定金标阈值校准：按任务金标样本搜索满足约束的候选阈值，只读不落库。 */
+  calibrateRule(
+    ruleId: string,
+    payload: AiReviewCalibrationRequest,
+  ): Promise<AiReviewCalibrationResult> {
+    return apiRequest<AiReviewCalibrationResult>(`/ai-review/rules/${ruleId}/calibration`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 
   /** 规则草稿试运行：preview 只拼 Prompt，run 调用模型 */
