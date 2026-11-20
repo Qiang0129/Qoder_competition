@@ -15,6 +15,8 @@ import type {
   ListAiReviewFeedbackQuery,
   AiReviewEvalDetail,
   AiReviewEvalRun,
+  AiReviewGoldLabels,
+  AiReviewGoldLabelsRequest,
   AiReviewJob,
   AiReviewJobTimelineItem,
   AiReviewPageResult,
@@ -23,6 +25,8 @@ import type {
   AiReviewRulePreviewRequest,
   AiReviewRulePreviewResult,
   AiReviewRuleRequest,
+  AiReviewPublishRequest,
+  AiReviewReleaseResponse,
   AiReviewRuleVersionDetail,
   AiReviewRuleVersionSummary,
   AiReviewRuleStatus,
@@ -208,6 +212,32 @@ export const aiReviewApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+
+  /** 发布当前候选草稿：门禁校验失败时后端返回 409 及安全原因 */
+  publishRule(ruleId: string, payload: AiReviewPublishRequest): Promise<AiReviewReleaseResponse> {
+    return apiRequest<AiReviewReleaseResponse>(`/ai-review/rules/${ruleId}/publish`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /** 读取金标答案 */
+  getGoldLabels(sampleId: string): Promise<AiReviewGoldLabels> {
+    return apiRequest<AiReviewGoldLabels>(
+      `/ai-review/feedback-samples/${encodeURIComponent(sampleId)}/gold-labels`,
+    );
+  },
+
+  /** 保存金标答案（仅显式保存，不影响原监督答案） */
+  saveGoldLabels(sampleId: string, payload: AiReviewGoldLabelsRequest): Promise<AiReviewGoldLabels> {
+    return apiRequest<AiReviewGoldLabels>(
+      `/ai-review/feedback-samples/${encodeURIComponent(sampleId)}/gold-labels`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
   },
 
   /** 规则草稿试运行：preview 只拼 Prompt，run 调用模型 */

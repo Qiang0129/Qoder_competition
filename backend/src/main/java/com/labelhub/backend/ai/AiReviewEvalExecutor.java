@@ -5,7 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.backend.auth.ApiException;
 import jakarta.annotation.PreDestroy;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -85,15 +87,33 @@ public class AiReviewEvalExecutor {
     }
     AiReviewEvalRepository.EvalRunRecord run = found.get();
     try {
+      JsonNode context = readContext(runId);
+      boolean gold = isGoldContext(context);
       for (AiReviewEvalRepository.EvalItemRecord item : evalRepository.listPendingItems(runId)) {
-        executeItem(run, item);
+        if (gold) {
+          executeGoldItem(run, item, context);
+        } else {
+          executeItem(run, item);
+        }
       }
-      ObjectNode summary = AiReviewEvalSummaries.build(
-          objectMapper,
-          evalRepository.listItems(runId),
-          evalRepository.findLatestHumanDecisions(runId),
-          run.baselineVersion(),
-          run.candidateVersion());
+      List<AiReviewEvalRepository.EvalItemRecord> items = evalRepository.listItems(runId);
+      ObjectNode summary;
+      if (gold) {
+        summary = AiReviewEvalSummaries.build(
+            objectMapper,
+            items,
+            frozenHumanDecisionsForSummary(context),
+            run.baselineVersion(),
+            run.candidateVersion());
+        summary.set("gold", AiReviewGoldEvaluationMetrics.build(objectMapper, items, context));
+      } else {
+        summary = AiReviewEvalSummaries.build(
+            objectMapper,
+            items,
+            evalRepository.findLatestHumanDecisions(runId),
+            run.baselineVersion(),
+            run.candidateVersion());
+      }
       evalRepository.finishRun(runId, "completed", writeJson(summary), null);
       log.info(
           "ai review eval completed, runId={}, ruleId={}, versions={}/{}",
@@ -207,23 +227,9 @@ public class AiReviewEvalExecutor {
       AiReviewRepository.PreviewSampleRecord sample,
       AiReviewRepository.AiReviewRuleVersionRecord version,
       JsonNode contextSnapshot) {
-    AiReviewRepository.AiReviewRuleRecord snapshotRule = new AiReviewRepository.AiReviewRuleRecord(
-        version.ruleId(),
-        version.name(),
-        version.scopeTaskId(),
-        version.scopeTaskId() == null ? null : sample.taskTitle(),
-        version.promptTemplate(),
-        version.dimensionsJson(),
-        version.passThreshold() == null ? 0D : version.passThreshold(),
-        version.needHumanThreshold() == null ? 0D : version.needHumanThreshold(),
-        version.maxRetry(),
-        version.retryBackoffSec(),
-        version.status(),
-        version.version(),
-        version.changedByName(),
-        version.createdAt(),
-        version.createdAt());
-    String ruleSnapshot = AiReviewRuleSnapshots.write(objectMapper, snapshotRule);
+    String ruleSnapshot = AiReviewRuleSnapshots.write(
+        objectMapper,
+        AiReviewRuleSnapshots.toRuleRecord(version, sample.taskTitle()));
     ObjectNode payload = objectMapper.createObjectNode();
     payload.put("mode", "run");
     payload.put("taskTitle", sample.taskTitle());
@@ -235,6 +241,157 @@ public class AiReviewEvalExecutor {
       payload.set("contextSnapshot", contextSnapshot);
     }
     return payload;
+  }
+
+  private void executeGoldItem(
+      AiReviewEvalRepository.EvalRunRecord run,
+      AiReviewEvalRepository.EvalItemRecord item,
+      JsonNode context) {
+    try {
+      JsonNode frozen = frozenSample(context, item.annotationId())
+          .orElseThrow(() -> new IllegalStateException("gold sample context is unavailable"));
+      JsonNode frozenInput = frozen.path("input");
+      if (!frozenInput.isObject()) {
+        throw new IllegalStateException("gold sample input is unavailable");
+      }
+      JsonNode manifestContext = frozen.get("context");
+      if (manifestContext == null || !manifestContext.isObject()) {
+        throw new IllegalStateException("gold sample context is unavailable");
+      }
+      AiReviewRepository.AiReviewRuleVersionRecord version = aiReviewRepository
+          .findRuleVersion(run.ruleId(), item.ruleVersion())
+          .orElseThrow(() -> new IllegalStateException("eval rule version is unavailable"));
+      // item 冻结上下文必须与 manifest 冻结上下文 canonical hash 一致，且不可缺失。
+      AiReviewExecutionSnapshots snapshots = new AiReviewExecutionSnapshots(objectMapper);
+      JsonNode itemContext = readNullableJson(item.contextSnapshotJson());
+      if (itemContext == null || itemContext.isNull()
+          || !snapshots.hash(itemContext).equals(snapshots.hash(manifestContext))) {
+        throw new IllegalStateException("gold item context does not match frozen manifest context");
+      }
+      JsonNode payload = buildGoldPayload(frozenInput, manifestContext, version);
+      JsonNode response = previewClient.preview(payload);
+      JsonNode parsed = response.path("parsed");
+      if (!parsed.isObject()) {
+        throw new IllegalStateException("agent returned no parsed result");
+      }
+      JsonNode usage = response.path("usage");
+      JsonNode executionSnapshot = snapshots.validate(parsed.get("executionSnapshot"),
+          frozenInput, payload.get("ruleSnapshot"), manifestContext,
+          textOrNull(parsed, "modelName"), "preview");
+      snapshots.validateResponse(executionSnapshot, parsed.get("rawResponse"));
+      // gold 与 live 同口径：按实际 rule/scores 重算并应用核验守卫，不保存 Agent 自报 decision/totalScore。
+      ScoredDecision scored = applyVerificationGuard(executionSnapshot, payload.get("ruleSnapshot"),
+          parsed.get("scores"), parsed.get("riskFlags"), parsed.get("fieldIssues"));
+      transactionTemplate.executeWithoutResult(status -> {
+        evalRepository.markItemSuccess(
+            item.id(),
+            scored.decision(),
+            scored.totalScore(),
+            jsonOrNull(parsed.get("scores")),
+            textOrNull(parsed, "comment"),
+            jsonOrNull(parsed.get("riskFlags")),
+            jsonOrNull(parsed.get("evidence")),
+            jsonOrNull(parsed.get("fieldIssues")),
+            intOrNull(usage, "inputTokens"),
+            intOrNull(usage, "outputTokens"),
+            intOrNull(usage, "totalTokens"),
+            intOrNull(response, "latencyMs"),
+            jsonOrNull(executionSnapshot));
+        evalRepository.advanceRun(run.id(), false);
+      });
+    } catch (RuntimeException exception) {
+      String error = errorSummary(exception);
+      log.warn(
+          "ai review eval item failed, runId={}, itemId={}, annotationId={}, reason={}",
+          run.id(),
+          item.id(),
+          item.annotationId(),
+          error);
+      transactionTemplate.executeWithoutResult(status -> {
+        evalRepository.markItemFailed(item.id(), error);
+        evalRepository.advanceRun(run.id(), true);
+      });
+    }
+  }
+
+  private JsonNode buildGoldPayload(
+      JsonNode frozenInput,
+      JsonNode contextSnapshot,
+      AiReviewRepository.AiReviewRuleVersionRecord version) {
+    String ruleSnapshot = AiReviewRuleSnapshots.write(
+        objectMapper,
+        AiReviewRuleSnapshots.toRuleRecord(version, frozenInput.path("taskTitle").asText()));
+    ObjectNode payload = objectMapper.createObjectNode();
+    payload.put("mode", "run");
+    payload.put("taskTitle", frozenInput.path("taskTitle").asText());
+    payload.set("rawPayload", valueOrEmpty(frozenInput.get("rawPayload")));
+    payload.set("answerJson", valueOrEmpty(frozenInput.get("answerJson")));
+    payload.set("schemaSnapshot", valueOrEmpty(frozenInput.get("schemaSnapshot")));
+    payload.set("ruleSnapshot", readJson(ruleSnapshot));
+    if (contextSnapshot != null && !contextSnapshot.isNull()) {
+      payload.set("contextSnapshot", contextSnapshot);
+    }
+    return payload;
+  }
+
+  private JsonNode valueOrEmpty(JsonNode value) {
+    return value == null || value.isNull() || value.isMissingNode()
+        ? objectMapper.createObjectNode() : value;
+  }
+
+  private JsonNode readContext(long runId) {
+    String json = evalRepository.findEvaluationContext(runId).orElse(null);
+    if (json == null || json.isBlank()) {
+      return null;
+    }
+    JsonNode context;
+    try {
+      context = objectMapper.readTree(json);
+    } catch (Exception exception) {
+      throw new IllegalStateException("evaluation context is invalid", exception);
+    }
+    if (context == null || !context.isObject()
+        || !"gold-eval-v1".equals(context.path("datasetVersion").asText())) {
+      throw new IllegalStateException("evaluation context dataset version is unknown");
+    }
+    return context;
+  }
+
+  private boolean isGoldContext(JsonNode context) {
+    return context != null
+        && context.isObject()
+        && "gold-eval-v1".equals(context.path("datasetVersion").asText());
+  }
+
+  private Optional<JsonNode> frozenSample(JsonNode context, long annotationId) {
+    JsonNode samples = context.path("samples");
+    if (!samples.isArray()) {
+      return Optional.empty();
+    }
+    for (JsonNode sample : samples) {
+      if (sample.path("annotationId").asLong(-1) == annotationId) {
+        return Optional.of(sample);
+      }
+    }
+    return Optional.empty();
+  }
+
+  private Map<Long, String> frozenHumanDecisionsForSummary(JsonNode context) {
+    Map<Long, String> decisions = new HashMap<>();
+    JsonNode samples = context.path("samples");
+    if (samples.isArray()) {
+      for (JsonNode sample : samples) {
+        String human = sample.path("humanDecision").asText(null);
+        if (human == null) {
+          continue;
+        }
+        String normalized = "revise".equals(human) ? "return" : human;
+        if ("approve".equals(normalized) || "return".equals(normalized)) {
+          decisions.put(sample.path("annotationId").asLong(), normalized);
+        }
+      }
+    }
+    return decisions;
   }
 
   private JsonNode readJson(String json) {

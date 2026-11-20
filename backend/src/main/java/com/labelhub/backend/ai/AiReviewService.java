@@ -118,6 +118,7 @@ public class AiReviewService {
   public AiReviewRuleResponse createRule(Authentication authentication, AiReviewRuleRequest request) {
     AuthenticatedUser operator = requireRuleManager(authentication);
     ValidRuleInput input = validateRuleInput(request);
+    String status = resolveCreateStatus(request == null ? null : request.status());
     long ruleId = aiReviewRepository.createRule(
         input.name(),
         input.scopeTaskId(),
@@ -127,7 +128,7 @@ public class AiReviewService {
         input.needHumanThreshold(),
         input.maxRetry(),
         input.retryBackoffSec(),
-        input.status(),
+        status,
         operator.id());
     AiReviewRepository.AiReviewRuleRecord created = aiReviewRepository.findRule(ruleId)
         .orElseThrow(() -> new ApiException(
@@ -144,7 +145,9 @@ public class AiReviewService {
       long ruleId,
       AiReviewRuleRequest request) {
     AuthenticatedUser operator = requireRuleManager(authentication);
+    AiReviewRepository.AiReviewRuleRecord locked = lockRule(ruleId);
     ValidRuleInput input = validateRuleInput(request);
+    String status = resolveUpdateStatus(request == null ? null : request.status(), locked);
     int updated = aiReviewRepository.updateRule(
         ruleId,
         input.name(),
@@ -155,7 +158,7 @@ public class AiReviewService {
         input.needHumanThreshold(),
         input.maxRetry(),
         input.retryBackoffSec(),
-        input.status());
+        status);
     if (updated == 0) {
       throw new ApiException(HttpStatus.NOT_FOUND, "AI_REVIEW_RULE_NOT_FOUND", "ai review rule not found");
     }
@@ -180,7 +183,14 @@ public class AiReviewService {
       long ruleId,
       ToggleAiReviewRuleRequest request) {
     AuthenticatedUser operator = requireRuleManager(authentication);
+    AiReviewRepository.AiReviewRuleRecord locked = lockRule(ruleId);
     String status = normalizeRuleStatus(request == null ? null : request.status());
+    if ("enabled".equals(status) && locked.publishedVersion() == null) {
+      throw new ApiException(
+          HttpStatus.CONFLICT,
+          "AI_REVIEW_RULE_NOT_PUBLISHED",
+          "an unpublished rule cannot be enabled; publish after evaluation");
+    }
     int updated = aiReviewRepository.toggleRule(ruleId, status);
     if (updated == 0) {
       throw new ApiException(HttpStatus.NOT_FOUND, "AI_REVIEW_RULE_NOT_FOUND", "ai review rule not found");
@@ -242,6 +252,7 @@ public class AiReviewService {
       long ruleId,
       AiReviewRuleRollbackRequest request) {
     AuthenticatedUser operator = requireRuleManager(authentication);
+    AiReviewRepository.AiReviewRuleRecord locked = lockRule(ruleId);
     int targetVersion = request == null || request.version() == null ? 0 : request.version();
     if (targetVersion <= 0) {
       throw new ApiException(
@@ -255,6 +266,7 @@ public class AiReviewService {
             HttpStatus.NOT_FOUND,
             "AI_REVIEW_RULE_VERSION_NOT_FOUND",
             "ai review rule version not found"));
+    // 只把目标版本复制为新草稿，保留当前启用状态与已发布指针，不自动切回。
     int updated = aiReviewRepository.updateRule(
         ruleId,
         target.name(),
@@ -265,7 +277,7 @@ public class AiReviewService {
         target.needHumanThreshold() == null ? 0D : target.needHumanThreshold(),
         target.maxRetry(),
         target.retryBackoffSec(),
-        target.status());
+        locked.status());
     if (updated == 0) {
       throw new ApiException(HttpStatus.NOT_FOUND, "AI_REVIEW_RULE_NOT_FOUND", "ai review rule not found");
     }
@@ -274,9 +286,9 @@ public class AiReviewService {
             HttpStatus.NOT_FOUND,
             "AI_REVIEW_RULE_NOT_FOUND",
             "ai review rule not found"));
-    String reason = request.reason() == null || request.reason().isBlank()
-        ? "rollback to v" + targetVersion
-        : "rollback to v" + targetVersion + ": " + request.reason().trim();
+    String reason = request == null || request.reason() == null || request.reason().isBlank()
+        ? "copy v" + targetVersion + " as candidate"
+        : "copy v" + targetVersion + " as candidate: " + request.reason().trim();
     recordRuleVersion(operator, current, reason);
     return getRule(authentication, ruleId);
   }
@@ -1032,11 +1044,18 @@ public class AiReviewService {
 
   public AiReviewRepository.AiReviewRuleRecord resolveEnabledRule(Long explicitRuleId, Long taskId) {
     if (explicitRuleId != null) {
-      return aiReviewRepository.findEnabledRule(explicitRuleId)
+      AiReviewRepository.AiReviewRuleRecord rule = aiReviewRepository.findEnabledRule(explicitRuleId)
           .orElseThrow(() -> new ApiException(
               HttpStatus.CONFLICT,
               "AI_REVIEW_RULE_NOT_AVAILABLE",
               "selected ai review rule is not enabled"));
+      if (taskId != null && rule.scopeTaskId() != null && !rule.scopeTaskId().equals(taskId)) {
+        throw new ApiException(
+            HttpStatus.CONFLICT,
+            "AI_REVIEW_RULE_NOT_AVAILABLE",
+            "selected ai review rule does not match the task scope");
+      }
+      return rule;
     }
     return aiReviewRepository.findDefaultEnabledRule(taskId)
         .orElseThrow(() -> new ApiException(
@@ -1047,6 +1066,44 @@ public class AiReviewService {
 
   public String writeRuleSnapshot(AiReviewRepository.AiReviewRuleRecord rule) {
     return AiReviewRuleSnapshots.write(objectMapper, rule);
+  }
+
+  private AiReviewRepository.AiReviewRuleRecord lockRule(long ruleId) {
+    return aiReviewRepository.lockRule(ruleId)
+        .orElseThrow(() -> new ApiException(
+            HttpStatus.NOT_FOUND,
+            "AI_REVIEW_RULE_NOT_FOUND",
+            "ai review rule not found"));
+  }
+
+  /** 新规则默认 disabled；未发布规则不能请求 enabled，必须走发布门禁。 */
+  private String resolveCreateStatus(String requestedStatus) {
+    if (requestedStatus == null || requestedStatus.isBlank()) {
+      return "disabled";
+    }
+    String status = normalizeRuleStatus(requestedStatus);
+    if ("enabled".equals(status)) {
+      throw new ApiException(
+          HttpStatus.CONFLICT,
+          "AI_REVIEW_RULE_NOT_PUBLISHED",
+          "an unpublished rule cannot be enabled; publish after evaluation");
+    }
+    return status;
+  }
+
+  /** 编辑只改草稿：保留已发布指针；未发布规则不能请求 enabled；缺省沿用当前状态。 */
+  private String resolveUpdateStatus(String requestedStatus, AiReviewRepository.AiReviewRuleRecord locked) {
+    if (requestedStatus == null || requestedStatus.isBlank()) {
+      return locked.status();
+    }
+    String status = normalizeRuleStatus(requestedStatus);
+    if ("enabled".equals(status) && locked.publishedVersion() == null) {
+      throw new ApiException(
+          HttpStatus.CONFLICT,
+          "AI_REVIEW_RULE_NOT_PUBLISHED",
+          "an unpublished rule cannot be enabled; publish after evaluation");
+    }
+    return status;
   }
 
   private ValidRuleInput validateRuleInput(AiReviewRuleRequest request) {
@@ -1182,6 +1239,8 @@ public class AiReviewService {
         record.retryBackoffSec(),
         record.status(),
         record.version(),
+        record.publishedVersion(),
+        record.publishedVersion() == null || record.publishedVersion() != record.version(),
         formatDateTime(record.updatedAt()),
         normalizeDisplayText(record.createdByName()));
   }

@@ -20,4 +20,5 @@ public record AiReviewEvalRunResponse(
     String createdBy,
     String createdAt,
     String startedAt,
-    String finishedAt) {}
+    String finishedAt,
+    JsonNode evaluationContext) {}

@@ -46,13 +46,11 @@ import { ownerReviewApi } from '../../api/ownerReview';
 import { AiAssistantIcon } from '../../components/icons';
 import { AiReviewFeedbackPanel } from '../ai/AiReviewFeedbackPanel';
 import AiReviewCalibrationPanel from './components/AiReviewCalibrationPanel';
+import { RuleVersionDrawer } from './components/AiReviewRuleVersionDrawer';
 import type { OwnerTask } from '../../types/owner';
 import type { OwnerReviewAnnotation } from '../../types/ownerReview';
 import type {
   AiReviewDimension,
-  AiReviewEvalDetail,
-  AiReviewEvalItem,
-  AiReviewEvalRun,
   AiReviewJob,
   AiReviewJobStatus,
   AiReviewResult,
@@ -60,8 +58,6 @@ import type {
   AiReviewRulePreviewResult,
   AiReviewRuleRequest,
   AiReviewRuleStatus,
-  AiReviewRuleVersionDetail,
-  AiReviewRuleVersionSummary,
   AiDecision,
 } from '../../types/aiReview';
 
@@ -121,7 +117,7 @@ function validateRuleDraft(values: RuleFormValues): string | null {
   return null;
 }
 
-function toRuleRequest(values: RuleFormValues): AiReviewRuleRequest {
+function toRuleRequest(values: RuleFormValues, status: AiReviewRuleStatus): AiReviewRuleRequest {
   return {
     name: values.name,
     scopeTaskId: values.scopeTaskId,
@@ -134,7 +130,7 @@ function toRuleRequest(values: RuleFormValues): AiReviewRuleRequest {
     needHumanThreshold: values.needHumanThreshold,
     maxRetry: values.maxRetry,
     retryBackoffSec: values.retryBackoffSec,
-    status: values.enabled ? 'enabled' : 'disabled',
+    status,
   };
 }
 
@@ -187,7 +183,6 @@ export function RulesPanel() {
   const { message } = AntdApp.useApp();
   const [rules, setRules] = useState<AiReviewRule[]>([]);
   const [loading, setLoading] = useState(false);
-  const [usingFallback, setUsingFallback] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<AiReviewRule | null>(null);
   const [versionRule, setVersionRule] = useState<AiReviewRule | null>(null);
@@ -198,17 +193,8 @@ export function RulesPanel() {
     try {
       const result = await aiReviewApi.listRules({ page: 1, pageSize: 50 });
       setRules(result.items);
-      setUsingFallback(false);
-    } catch {
-      // 后端未实现时回落样例 JSON,前端继续可用,保留只读 UI 能力
-      try {
-        const res = await fetch('/sample-datasets/ai-review-rules.json');
-        const sample = (await res.json()) as { items: AiReviewRule[] };
-        setRules(sample.items);
-        setUsingFallback(true);
-      } catch {
-        message.error('AI 预审规则加载失败,且无法读取样例数据。');
-      }
+    } catch (error) {
+      message.error(getApiErrorMessage(error, 'AI 预审规则加载失败'));
     } finally {
       setLoading(false);
     }
@@ -234,7 +220,7 @@ export function RulesPanel() {
       needHumanThreshold: DEFAULT_NEED_HUMAN_THRESHOLD,
       maxRetry: 2,
       retryBackoffSec: 30,
-      enabled: true,
+      enabled: false,
     });
     setDrawerOpen(true);
   };
@@ -265,49 +251,21 @@ export function RulesPanel() {
       message.error(draftError);
       return;
     }
-    const payload = toRuleRequest(values);
+    // 保存草稿不改变生产状态：创建默认停用，更新沿用当前状态。
+    const payload = toRuleRequest(values, editing ? editing.status : 'disabled');
 
     try {
       if (editing) {
         await aiReviewApi.updateRule(editing.ruleId, payload);
-        message.success(`规则「${payload.name}」已更新`);
+        message.success(`规则「${payload.name}」草稿已保存`);
       } else {
         await aiReviewApi.createRule(payload);
-        message.success(`规则「${payload.name}」已创建`);
+        message.success(`规则「${payload.name}」已创建（默认停用，发布后可启用）`);
       }
       setDrawerOpen(false);
       await loadRules();
-    } catch {
-      // 后端未就绪:本地 mock 更新,提示演示模式
-      if (usingFallback) {
-        if (editing) {
-          setRules((prev) =>
-            prev.map((r) =>
-              r.ruleId === editing.ruleId
-                ? {
-                    ...r,
-                    ...payload,
-                    version: r.version + 1,
-                    updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
-                  }
-                : r,
-            ),
-          );
-        } else {
-          const newRule: AiReviewRule = {
-            ruleId: `rule_local_${Date.now()}`,
-            ...payload,
-            version: 1,
-            updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
-            createdBy: 'Owner Demo',
-          };
-          setRules((prev) => [newRule, ...prev]);
-        }
-        message.warning('后端未就绪,改动仅保存在演示模式中');
-        setDrawerOpen(false);
-      } else {
-        message.error('保存规则失败,请检查后端是否就绪');
-      }
+    } catch (error) {
+      message.error(getApiErrorMessage(error, editing ? '保存规则草稿失败' : '创建规则失败'));
     }
   };
 
@@ -317,15 +275,8 @@ export function RulesPanel() {
       await aiReviewApi.toggleRule(rule.ruleId, next);
       await loadRules();
       message.success(`规则已${checked ? '启用' : '停用'}`);
-    } catch {
-      if (usingFallback) {
-        setRules((prev) =>
-          prev.map((r) => (r.ruleId === rule.ruleId ? { ...r, status: next } : r)),
-        );
-        message.warning('后端未就绪,改动仅保存在演示模式中');
-      } else {
-        message.error('切换状态失败');
-      }
+    } catch (error) {
+      message.error(getApiErrorMessage(error, '切换状态失败'));
     }
   };
 
@@ -334,13 +285,8 @@ export function RulesPanel() {
       await aiReviewApi.deleteRule(rule.ruleId);
       message.success(`规则「${rule.name}」已删除`);
       await loadRules();
-    } catch {
-      if (usingFallback) {
-        setRules((prev) => prev.filter((r) => r.ruleId !== rule.ruleId));
-        message.warning('后端未就绪,改动仅保存在演示模式中');
-      } else {
-        message.error('删除规则失败');
-      }
+    } catch (error) {
+      message.error(getApiErrorMessage(error, '删除规则失败'));
     }
   };
 
@@ -348,12 +294,23 @@ export function RulesPanel() {
     {
       title: '规则名称',
       dataIndex: 'name',
-      width: 200,
+      width: 240,
       render: (_, rule) => (
         <Space direction="vertical" size={2}>
           <Text strong>{rule.name}</Text>
+          <Space size={4} wrap>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              草稿 v{rule.version}
+            </Text>
+            {rule.publishedVersion != null ? (
+              <Tag color="success" style={{ fontSize: 12 }}>已发布 v{rule.publishedVersion}</Tag>
+            ) : (
+              <Tag style={{ fontSize: 12 }}>未发布</Tag>
+            )}
+            {rule.hasUnpublishedChanges ? <Tag color="gold" style={{ fontSize: 12 }}>未发布变化</Tag> : null}
+          </Space>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            v{rule.version} · {rule.createdBy}
+            {rule.createdBy}
           </Text>
         </Space>
       ),
@@ -405,12 +362,23 @@ export function RulesPanel() {
     },
     {
       title: '状态',
-      width: 90,
+      width: 100,
       render: (_, rule) => (
-        <Switch
-          checked={rule.status === 'enabled'}
-          onChange={(checked) => void handleToggle(rule, checked)}
-        />
+        <Tooltip
+          title={
+            rule.publishedVersion == null
+              ? '未发布的规则不能直接启用，请先完成 gold 评测并发布'
+              : rule.status === 'enabled'
+                ? '停用该已发布规则'
+                : '启用该已发布规则'
+          }
+        >
+          <Switch
+            checked={rule.status === 'enabled'}
+            disabled={rule.publishedVersion == null}
+            onChange={(checked) => void handleToggle(rule, checked)}
+          />
+        </Tooltip>
       ),
     },
     {
@@ -484,7 +452,6 @@ export function RulesPanel() {
           <Button icon={<ReloadOutlined />} onClick={() => void loadRules()}>
             刷新
           </Button>
-          {usingFallback && <Tag color="gold">演示模式 · 后端未就绪</Tag>}
         </Space>
       </Card>
 
@@ -506,14 +473,14 @@ export function RulesPanel() {
         open={drawerOpen}
         editing={editing}
         form={form}
-        demoMode={usingFallback}
+        demoMode={false}
         onSubmit={submit}
         onClose={() => setDrawerOpen(false)}
       />
       <RuleVersionDrawer
         rule={versionRule}
         onClose={() => setVersionRule(null)}
-        onRolledBack={async () => {
+        onChanged={async () => {
           await loadRules();
           setVersionRule(null);
         }}
@@ -582,7 +549,7 @@ function RuleEditDrawer({
         message.error(draftError);
         return;
       }
-      setPreviewRule(toRuleRequest(values));
+      setPreviewRule(toRuleRequest(values, editing ? editing.status : 'disabled'));
     } catch {
       // antd 表单校验已展示错误
     }
@@ -749,8 +716,13 @@ function RuleEditDrawer({
           </Col>
         </Row>
 
-        <Form.Item name="enabled" label="启用状态" valuePropName="checked">
-          <Switch checkedChildren="启用" unCheckedChildren="停用" />
+        <Form.Item
+          name="enabled"
+          label="启用状态"
+          valuePropName="checked"
+          extra="新建规则默认停用；启用/停用请在规则列表通过开关操作（仅已发布规则可启用）。"
+        >
+          <Switch disabled checkedChildren="启用" unCheckedChildren="停用" />
         </Form.Item>
       </Form>
 
@@ -758,709 +730,6 @@ function RuleEditDrawer({
 
       <RulePreviewDrawer rule={previewRule} onClose={() => setPreviewRule(null)} />
     </Drawer>
-  );
-}
-
-/* ================ 规则版本历史抽屉 ================ */
-
-function RuleVersionDrawer({
-  rule,
-  onClose,
-  onRolledBack,
-}: {
-  rule: AiReviewRule | null;
-  onClose: () => void;
-  onRolledBack: () => Promise<void> | void;
-}) {
-  const { message, modal } = AntdApp.useApp();
-  const [versions, setVersions] = useState<AiReviewRuleVersionSummary[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [selected, setSelected] = useState<AiReviewRuleVersionDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [rollingBack, setRollingBack] = useState<number | null>(null);
-  const [activeTab, setActiveTab] = useState<'history' | 'evaluation'>('history');
-
-  const loadVersions = useCallback(
-    async (ruleId: string) => {
-      setLoading(true);
-      try {
-        setVersions(await aiReviewApi.listRuleVersions(ruleId));
-      } catch (error) {
-        message.error(getApiErrorMessage(error, '加载规则版本失败'));
-        setVersions([]);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [message],
-  );
-
-  useEffect(() => {
-    setSelected(null);
-    setActiveTab('history');
-    if (rule) {
-      void loadVersions(rule.ruleId);
-    } else {
-      setVersions([]);
-    }
-  }, [loadVersions, rule]);
-
-  async function compare(version: number) {
-    if (!rule) return;
-    setDetailLoading(true);
-    try {
-      setSelected(await aiReviewApi.getRuleVersion(rule.ruleId, version));
-    } catch (error) {
-      message.error(getApiErrorMessage(error, '加载版本详情失败'));
-    } finally {
-      setDetailLoading(false);
-    }
-  }
-
-  function rollback(version: number) {
-    if (!rule) return;
-    modal.confirm({
-      title: `回滚到 v${version}?`,
-      content:
-        '回滚会以该版本内容生成一个新版本，不会修改历史版本。当前规则内容会被覆盖。',
-      okText: '确认回滚',
-      okButtonProps: { danger: true },
-      onOk: async () => {
-        setRollingBack(version);
-        try {
-          await aiReviewApi.rollbackRule(rule.ruleId, version, '从版本历史回滚');
-          message.success(`已回滚到 v${version}`);
-          await loadVersions(rule.ruleId);
-          await onRolledBack();
-        } catch (error) {
-          message.error(getApiErrorMessage(error, '回滚失败'));
-        } finally {
-          setRollingBack(null);
-        }
-      },
-    });
-  }
-
-  const columns: ColumnsType<AiReviewRuleVersionSummary> = [
-    {
-      title: '版本',
-      dataIndex: 'version',
-      width: 80,
-      render: (version: number) => <Text strong>v{version}</Text>,
-    },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      width: 90,
-      render: (status: AiReviewRuleStatus) => (
-        <Tag color={status === 'enabled' ? 'success' : 'default'}>
-          {status === 'enabled' ? '启用' : '停用'}
-        </Tag>
-      ),
-    },
-    {
-      title: '变更人',
-      dataIndex: 'changedBy',
-      width: 110,
-      render: (value?: string) => <Text type="secondary">{value || '-'}</Text>,
-    },
-    {
-      title: '时间',
-      dataIndex: 'createdAt',
-      width: 150,
-      render: (value: string) => <Text type="secondary" style={{ fontSize: 12 }}>{value}</Text>,
-    },
-    {
-      title: '说明',
-      dataIndex: 'changeReason',
-      ellipsis: true,
-      render: (value?: string) => <Text type="secondary">{value || '-'}</Text>,
-    },
-    {
-      title: '操作',
-      width: 150,
-      render: (_, record) => (
-        <Space size={4}>
-          <Button
-            size="small"
-            loading={detailLoading && selected?.version === record.version}
-            onClick={() => void compare(record.version)}
-          >
-            对比当前
-          </Button>
-          <Button
-            size="small"
-            danger
-            loading={rollingBack === record.version}
-            disabled={rule?.version === record.version}
-            onClick={() => rollback(record.version)}
-          >
-            回滚
-          </Button>
-        </Space>
-      ),
-    },
-  ];
-
-  return (
-    <Drawer
-      title={rule ? `版本历史 · ${rule.name}` : '版本历史'}
-      open={rule !== null}
-      onClose={onClose}
-      width="min(860px, 100vw)"
-      footer={<div style={{ textAlign: 'right' }}><Button onClick={onClose}>关闭</Button></div>}
-    >
-      <Tabs
-        activeKey={activeTab}
-        onChange={(key) => setActiveTab(key as 'history' | 'evaluation')}
-        items={[
-          {
-            key: 'history',
-            label: '版本历史',
-            children: (
-              <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-                <Alert
-                  type="info"
-                  showIcon
-                  message="每次保存或启停规则都会生成一个不可变版本；回滚会生成新版本。"
-                />
-                <Table<AiReviewRuleVersionSummary>
-                  rowKey="version"
-                  size="small"
-                  loading={loading}
-                  columns={columns}
-                  dataSource={versions}
-                  pagination={false}
-                />
-                {selected && rule && (
-                  <RuleVersionDiff
-                    selected={selected}
-                    current={rule}
-                    loading={detailLoading}
-                  />
-                )}
-              </Space>
-            ),
-          },
-          {
-            key: 'evaluation',
-            label: '版本评估',
-            children: rule ? (
-              <RuleEvaluationPanel rule={rule} versions={versions} />
-            ) : null,
-          },
-        ]}
-      />
-    </Drawer>
-  );
-}
-
-function RuleVersionDiff({
-  selected,
-  current,
-  loading,
-}: {
-  selected: AiReviewRuleVersionDetail;
-  current: AiReviewRule;
-  loading: boolean;
-}) {
-  const promptChanged = selected.promptTemplate !== current.promptTemplate;
-  const dimensionsChanged =
-    JSON.stringify(selected.dimensions) !== JSON.stringify(current.dimensions);
-  const thresholdChanged =
-    selected.passThreshold !== current.passThreshold
-    || selected.needHumanThreshold !== current.needHumanThreshold;
-  const retryChanged =
-    selected.maxRetry !== current.maxRetry
-    || selected.retryBackoffSec !== current.retryBackoffSec;
-
-  return (
-    <Card
-      size="small"
-      title={`v${selected.version} 与当前 v${current.version}`}
-      loading={loading}
-      extra={
-        <Space size={4}>
-          <Tag color={promptChanged ? 'warning' : 'default'}>
-            Prompt {promptChanged ? '有变化' : '无变化'}
-          </Tag>
-          <Tag color={dimensionsChanged ? 'warning' : 'default'}>
-            维度 {dimensionsChanged ? '有变化' : '无变化'}
-          </Tag>
-          <Tag color={thresholdChanged || retryChanged ? 'warning' : 'default'}>
-            阈值/重试 {thresholdChanged || retryChanged ? '有变化' : '无变化'}
-          </Tag>
-        </Space>
-      }
-    >
-      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        <Row gutter={12}>
-          <Col xs={24} md={12}>
-            <Text strong>历史 v{selected.version}</Text>
-            <Input.TextArea
-              readOnly
-              value={selected.promptTemplate}
-              autoSize={{ minRows: 4, maxRows: 10 }}
-              style={{ marginTop: 6 }}
-            />
-          </Col>
-          <Col xs={24} md={12}>
-            <Text strong>当前 v{current.version}</Text>
-            <Input.TextArea
-              readOnly
-              value={current.promptTemplate}
-              autoSize={{ minRows: 4, maxRows: 10 }}
-              style={{ marginTop: 6 }}
-            />
-          </Col>
-        </Row>
-
-        <Row gutter={12}>
-          <Col xs={24} md={12}>
-            <Text strong>历史维度</Text>
-            <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>
-              {JSON.stringify(selected.dimensions, null, 2)}
-            </pre>
-          </Col>
-          <Col xs={24} md={12}>
-            <Text strong>当前维度</Text>
-            <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>
-              {JSON.stringify(current.dimensions, null, 2)}
-            </pre>
-          </Col>
-        </Row>
-
-        <Space direction="vertical" size={4}>
-          <Text>
-            阈值：PASS ≥ {selected.passThreshold} / NEED_HUMAN ≥ {selected.needHumanThreshold}
-            {'  '}→{'  '}
-            PASS ≥ {current.passThreshold} / NEED_HUMAN ≥ {current.needHumanThreshold}
-          </Text>
-          <Text>
-            重试：{selected.maxRetry} 次 / {selected.retryBackoffSec}s
-            {'  '}→{'  '}
-            {current.maxRetry} 次 / {current.retryBackoffSec}s
-          </Text>
-          <Text type="secondary">
-            变更人 {selected.changedBy || '-'} · {selected.createdAt}
-            {selected.changeReason ? ` · ${selected.changeReason}` : ''}
-          </Text>
-        </Space>
-      </Space>
-    </Card>
-  );
-}
-
-/* ================ 版本评估 ================ */
-
-const evalStatusMeta: Record<AiReviewEvalRun['status'], { label: string; color: string }> = {
-  pending: { label: '排队中', color: 'default' },
-  running: { label: '评估中', color: 'processing' },
-  completed: { label: '已完成', color: 'success' },
-  failed: { label: '失败', color: 'error' },
-  cancelled: { label: '已取消', color: 'default' },
-};
-
-const humanDecisionMeta: Record<string, { label: string; color: string }> = {
-  approve: { label: '通过', color: 'success' },
-  return: { label: '打回', color: 'error' },
-  revise: { label: '修订', color: 'warning' },
-  escalate: { label: '升级', color: 'purple' },
-};
-
-function percent(value?: number) {
-  return `${((value ?? 0) * 100).toFixed(1)}%`;
-}
-
-function EvalResultCell({ item }: { item?: AiReviewEvalItem }) {
-  if (!item) return <Text type="secondary">等待中</Text>;
-  if (item.status === 'failed') {
-    return <Tag color="error">失败</Tag>;
-  }
-  if (item.status !== 'success' || !item.decision) {
-    return <Text type="secondary">{item.status === 'running' ? '评估中' : '等待中'}</Text>;
-  }
-  return (
-    <Space size={4} wrap>
-      <Tag color={decisionMeta[item.decision].color}>{item.decision}</Tag>
-      <Text>{item.totalScore == null ? '-' : item.totalScore.toFixed(2)}</Text>
-    </Space>
-  );
-}
-
-function RuleEvaluationPanel({
-  rule,
-  versions,
-}: {
-  rule: AiReviewRule;
-  versions: AiReviewRuleVersionSummary[];
-}) {
-  const { message, modal } = AntdApp.useApp();
-  const [tasks, setTasks] = useState<OwnerTask[]>([]);
-  const [taskLoading, setTaskLoading] = useState(false);
-  const [taskId, setTaskId] = useState('');
-  const [baselineVersion, setBaselineVersion] = useState<number>();
-  const [candidateVersion, setCandidateVersion] = useState<number>();
-  const [sampleLimit, setSampleLimit] = useState(20);
-  const [creating, setCreating] = useState(false);
-  const [detail, setDetail] = useState<AiReviewEvalDetail | null>(null);
-  const [pollError, setPollError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setTaskId(rule.scopeTaskId ?? '');
-    setDetail(null);
-    setPollError(null);
-    if (versions.length >= 2) {
-      setCandidateVersion(versions[0].version);
-      setBaselineVersion(versions[1].version);
-    } else {
-      setCandidateVersion(undefined);
-      setBaselineVersion(undefined);
-    }
-  }, [rule.ruleId, rule.scopeTaskId, versions]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setTaskLoading(true);
-    ownerApi
-      .listTasks()
-      .then((response) => {
-        if (!cancelled) setTasks(response.items ?? []);
-      })
-      .catch((error) => {
-        if (!cancelled) message.error(getApiErrorMessage(error, '任务列表加载失败'));
-      })
-      .finally(() => {
-        if (!cancelled) setTaskLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [message]);
-
-  useEffect(() => {
-    const run = detail?.run;
-    if (!run || (run.status !== 'pending' && run.status !== 'running')) {
-      return;
-    }
-    let cancelled = false;
-    let timer: number | undefined;
-    const tick = async () => {
-      try {
-        const next = await aiReviewApi.getRuleEvaluation(rule.ruleId, run.runId);
-        if (cancelled) return;
-        setDetail(next);
-        setPollError(null);
-        if (next.run.status === 'pending' || next.run.status === 'running') {
-          timer = window.setTimeout(tick, 2000);
-        }
-      } catch (error) {
-        if (cancelled) return;
-        setPollError(getApiErrorMessage(error, '评估进度刷新失败'));
-        timer = window.setTimeout(tick, 4000);
-      }
-    };
-    timer = window.setTimeout(tick, 1500);
-    return () => {
-      cancelled = true;
-      if (timer) window.clearTimeout(timer);
-    };
-  }, [detail?.run.runId, detail?.run.status, rule.ruleId]);
-
-  const compareRows = useMemo(() => {
-    if (!detail) return [];
-    const grouped = new Map<string, {
-      annotationId: string;
-      baseline?: AiReviewEvalItem;
-      candidate?: AiReviewEvalItem;
-      humanDecision?: string;
-    }>();
-    for (const item of detail.items) {
-      const row = grouped.get(item.annotationId) ?? { annotationId: item.annotationId };
-      if (item.ruleVersion === detail.run.baselineVersion) row.baseline = item;
-      if (item.ruleVersion === detail.run.candidateVersion) row.candidate = item;
-      if (item.humanDecision) row.humanDecision = item.humanDecision;
-      grouped.set(item.annotationId, row);
-    }
-    return Array.from(grouped.values()).sort((a, b) =>
-      a.annotationId.localeCompare(b.annotationId, undefined, { numeric: true }));
-  }, [detail]);
-
-  function confirmCreate() {
-    if (!baselineVersion || !candidateVersion) {
-      message.warning('请选择基线和候选版本');
-      return;
-    }
-    if (baselineVersion === candidateVersion) {
-      message.warning('基线版本和候选版本不能相同');
-      return;
-    }
-    if (!taskId) {
-      message.warning('请选择评估任务');
-      return;
-    }
-    modal.confirm({
-      title: '发起离线 A/B 评估',
-      content: (
-        <Space direction="vertical" size={4}>
-          <Text>
-            对比 v{baselineVersion} → v{candidateVersion}，最多 {sampleLimit} 条样本。
-          </Text>
-          <Text type="secondary">
-            预计最多 {sampleLimit * 2} 次模型调用；结果只写评估表，不影响生产任务和人工裁决。
-          </Text>
-        </Space>
-      ),
-      okText: '开始评估',
-      onOk: async () => {
-        setCreating(true);
-        setDetail(null);
-        setPollError(null);
-        try {
-          const run = await aiReviewApi.createRuleEvaluation(rule.ruleId, {
-            baselineVersion,
-            candidateVersion,
-            taskId,
-            sampleLimit,
-          });
-          setDetail({ run, items: [] });
-        } catch (error) {
-          message.error(getApiErrorMessage(error, '发起评估失败'));
-        } finally {
-          setCreating(false);
-        }
-      },
-    });
-  }
-
-  if (versions.length < 2) {
-    return (
-      <Alert
-        type="warning"
-        showIcon
-        message="至少需要两个规则版本"
-        description="先保存一次规则或回滚到历史版本，生成第二个版本后再进行 A/B 评估。"
-      />
-    );
-  }
-
-  const run = detail?.run;
-  const progress = run && run.totalItems > 0
-    ? Math.round((run.completedItems / run.totalItems) * 100)
-    : 0;
-  const statsRows = run?.summary
-    ? [
-        {
-          key: 'baseline',
-          version: `v${run.baselineVersion}`,
-          ...run.summary.baseline,
-        },
-        {
-          key: 'candidate',
-          version: `v${run.candidateVersion}`,
-          ...run.summary.candidate,
-        },
-      ]
-    : [];
-
-  return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <Alert
-        type="info"
-        showIcon
-        message="离线评估与生产队列隔离：同一批样本分别用两个规则版本各跑一次。"
-      />
-      <Card size="small" title="发起评估">
-        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-          <Row gutter={12}>
-            <Col xs={24} md={12}>
-              <Text type="secondary">基线版本</Text>
-              <Select
-                style={{ width: '100%', marginTop: 4 }}
-                value={baselineVersion}
-                onChange={setBaselineVersion}
-                options={versions.map((version) => ({
-                  value: version.version,
-                  label: `v${version.version} · ${version.changeReason || version.status}`,
-                }))}
-              />
-            </Col>
-            <Col xs={24} md={12}>
-              <Text type="secondary">候选版本</Text>
-              <Select
-                style={{ width: '100%', marginTop: 4 }}
-                value={candidateVersion}
-                onChange={setCandidateVersion}
-                options={versions.map((version) => ({
-                  value: version.version,
-                  label: `v${version.version} · ${version.changeReason || version.status}`,
-                }))}
-              />
-            </Col>
-          </Row>
-          <Row gutter={12}>
-            <Col xs={24} md={16}>
-              <Text type="secondary">评估任务</Text>
-              <Select
-                style={{ width: '100%', marginTop: 4 }}
-                placeholder="选择任务"
-                showSearch
-                optionFilterProp="label"
-                loading={taskLoading}
-                value={taskId || undefined}
-                onChange={setTaskId}
-                options={tasks.map((task) => ({
-                  value: task.taskId,
-                  label: `${task.title}（ID: ${task.taskId}）`,
-                }))}
-                notFoundContent="暂无任务"
-              />
-            </Col>
-            <Col xs={24} md={8}>
-              <Text type="secondary">样本上限</Text>
-              <InputNumber
-                style={{ width: '100%', marginTop: 4 }}
-                min={1}
-                max={50}
-                precision={0}
-                value={sampleLimit}
-                onChange={(value) => setSampleLimit(value ?? 20)}
-              />
-            </Col>
-          </Row>
-          <Button type="primary" loading={creating} onClick={confirmCreate}>
-            发起评估（预计最多 {sampleLimit * 2} 次调用）
-          </Button>
-        </Space>
-      </Card>
-
-      {pollError && <Alert type="warning" showIcon message={pollError} />}
-
-      {run && (
-        <Card
-          size="small"
-          title={
-            <Space wrap>
-              <span>评估结果</span>
-              <Tag color={evalStatusMeta[run.status].color}>{evalStatusMeta[run.status].label}</Tag>
-              <Text type="secondary">
-                v{run.baselineVersion} → v{run.candidateVersion}
-                {run.taskTitle ? ` · ${run.taskTitle}` : ''}
-              </Text>
-            </Space>
-          }
-        >
-          <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-            <div>
-              <Progress percent={progress} status={run.status === 'failed' ? 'exception' : undefined} />
-              <Text type="secondary">
-                已处理 {run.completedItems}/{run.totalItems} 条，失败 {run.failedItems} 条
-                {run.createdAt ? ` · 创建于 ${run.createdAt}` : ''}
-              </Text>
-            </div>
-
-            {run.errorSummary && <Alert type="error" showIcon message={run.errorSummary} />}
-
-            {run.summary && (
-              <>
-                <Row gutter={[12, 12]}>
-                  {[
-                    { label: '对比样本', value: run.summary.sampleCount },
-                    { label: '决策变化', value: run.summary.decisionChangedCount },
-                    { label: '平均分差', value: run.summary.avgScoreDelta.toFixed(2) },
-                    { label: '人工参考样本', value: run.summary.humanReviewedCount },
-                    {
-                      label: 'Token（基线/候选）',
-                      value: `${run.summary.baselineTokens} / ${run.summary.candidateTokens}`,
-                    },
-                  ].map((metric) => (
-                    <Col xs={12} md={8} key={metric.label}>
-                      <div className="eval-metric">
-                        <span className="eval-metric-value">{metric.value}</span>
-                        <span className="eval-metric-label">{metric.label}</span>
-                      </div>
-                    </Col>
-                  ))}
-                </Row>
-
-                <Table
-                  rowKey="key"
-                  size="small"
-                  pagination={false}
-                  dataSource={statsRows}
-                  columns={[
-                    { title: '版本', dataIndex: 'version', width: 80 },
-                    { title: '成功样本', dataIndex: 'successCount', width: 90 },
-                    { title: '严格一致率', render: (_, row) => percent(row.agreementRate) },
-                    { title: '误杀率', render: (_, row) => percent(row.falseReturnRate) },
-                    { title: '漏检率', render: (_, row) => percent(row.missRate) },
-                    { title: 'Token', dataIndex: 'totalTokens', width: 90 },
-                  ]}
-                />
-                <Text type="secondary">
-                  人工参考只统计 approve / return；正值分差、误杀差、漏检差表示候选版本更优。
-                </Text>
-              </>
-            )}
-
-            <Table
-              rowKey="annotationId"
-              size="small"
-              pagination={{ defaultPageSize: 10, showTotal: (total) => `共 ${total} 条样本` }}
-              dataSource={compareRows}
-              columns={[
-                { title: '标注', dataIndex: 'annotationId', width: 100 },
-                {
-                  title: `基线 v${run.baselineVersion}`,
-                  width: 180,
-                  render: (_, row) => <EvalResultCell item={row.baseline} />,
-                },
-                {
-                  title: `候选 v${run.candidateVersion}`,
-                  width: 180,
-                  render: (_, row) => <EvalResultCell item={row.candidate} />,
-                },
-                {
-                  title: '分数差',
-                  width: 90,
-                  render: (_, row) => {
-                    const before = row.baseline?.totalScore;
-                    const after = row.candidate?.totalScore;
-                    if (before == null || after == null) return '-';
-                    const delta = after - before;
-                    return (
-                      <Text type={delta > 0 ? 'success' : delta < 0 ? 'danger' : 'secondary'}>
-                        {delta > 0 ? '+' : ''}{delta.toFixed(2)}
-                      </Text>
-                    );
-                  },
-                },
-                {
-                  title: '人工参考',
-                  width: 90,
-                  render: (_, row) => {
-                    const meta = row.humanDecision ? humanDecisionMeta[row.humanDecision] : undefined;
-                    return meta
-                      ? <Tag color={meta.color}>{meta.label}</Tag>
-                      : <Text type="secondary">未复核</Text>;
-                  },
-                },
-                {
-                  title: '错误',
-                  render: (_, row) => {
-                    const errors = [row.baseline?.errorSummary, row.candidate?.errorSummary]
-                      .filter((value): value is string => Boolean(value));
-                    return errors.length > 0
-                      ? <Text type="danger" style={{ fontSize: 12 }}>{errors.join(' / ')}</Text>
-                      : '-';
-                  },
-                },
-              ]}
-            />
-          </Space>
-        </Card>
-      )}
-    </Space>
   );
 }
 

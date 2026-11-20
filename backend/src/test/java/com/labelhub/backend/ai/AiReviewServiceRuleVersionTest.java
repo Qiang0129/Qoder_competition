@@ -3,6 +3,7 @@ package com.labelhub.backend.ai;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -37,6 +38,7 @@ class AiReviewServiceRuleVersionTest {
 
   private static final long RULE_ID = 7L;
   private static final long OWNER_ID = 1L;
+  private static final long TASK_ID = 9L;
   private static final String DIMENSIONS =
       "[{\"key\":\"accuracy\",\"label\":\"准确性\",\"weight\":1.0,\"maxScore\":100.0}]";
 
@@ -74,29 +76,42 @@ class AiReviewServiceRuleVersionTest {
   }
 
   @Test
-  void createRuleWritesInitialVersion() {
+  void createRuleDefaultsToDisabled() {
     when(repository.createRule(
         eq("规则"), isNull(), eq("请审核 {{answer}}"), anyString(),
-        eq(80.0), eq(70.0), eq(2), eq(30), eq("enabled"), eq(OWNER_ID)))
+        eq(80.0), eq(70.0), eq(2), eq(30), eq("disabled"), eq(OWNER_ID)))
         .thenReturn(RULE_ID);
-    when(repository.findRule(RULE_ID)).thenReturn(Optional.of(rule(1)));
+    when(repository.findRule(RULE_ID)).thenReturn(Optional.of(rule(1, "disabled", null)));
 
-    service.createRule(ownerAuth(), request());
+    service.createRule(ownerAuth(), request(null));
 
     verify(repository).insertRuleVersion(
         eq(RULE_ID), eq(1), eq("规则"), isNull(), eq("请审核 {{answer}}"),
-        anyString(), eq(80.0), eq(70.0), eq(2), eq(30), eq("enabled"),
+        anyString(), eq(80.0), eq(70.0), eq(2), eq(30), eq("disabled"),
         eq(OWNER_ID), eq("created"));
   }
 
   @Test
-  void updateRuleWritesNextVersion() {
+  void createRuleRejectsEnabledBeforePublish() {
+    assertThatThrownBy(() -> service.createRule(ownerAuth(), request("enabled")))
+        .isInstanceOfSatisfying(ApiException.class, exception -> {
+          assertThat(exception.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+          assertThat(exception.getCode()).isEqualTo("AI_REVIEW_RULE_NOT_PUBLISHED");
+        });
+    verify(repository, never()).createRule(
+        anyString(), any(), anyString(), anyString(), anyDouble(), anyDouble(),
+        anyInt(), anyInt(), anyString(), anyLong());
+  }
+
+  @Test
+  void updatePublishedRuleKeepsEnabled() {
+    when(repository.lockRule(RULE_ID)).thenReturn(Optional.of(rule(1, "enabled", 1)));
     when(repository.updateRule(
         eq(RULE_ID), anyString(), isNull(), anyString(), anyString(),
         eq(80.0), eq(70.0), eq(2), eq(30), eq("enabled"))).thenReturn(1);
-    when(repository.findRule(RULE_ID)).thenReturn(Optional.of(rule(2)));
+    when(repository.findRule(RULE_ID)).thenReturn(Optional.of(rule(2, "enabled", 1)));
 
-    service.updateRule(ownerAuth(), RULE_ID, request());
+    service.updateRule(ownerAuth(), RULE_ID, request("enabled"));
 
     verify(repository).insertRuleVersion(
         eq(RULE_ID), eq(2), eq("规则"), isNull(), eq("请审核 {{answer}}"),
@@ -105,25 +120,83 @@ class AiReviewServiceRuleVersionTest {
   }
 
   @Test
-  void toggleRuleWritesStatusVersion() {
+  void updateUnpublishedRuleRejectsEnabled() {
+    when(repository.lockRule(RULE_ID)).thenReturn(Optional.of(rule(1, "disabled", null)));
+
+    assertThatThrownBy(() -> service.updateRule(ownerAuth(), RULE_ID, request("enabled")))
+        .isInstanceOfSatisfying(ApiException.class, exception -> {
+          assertThat(exception.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+          assertThat(exception.getCode()).isEqualTo("AI_REVIEW_RULE_NOT_PUBLISHED");
+        });
+    verify(repository, never()).updateRule(
+        eq(RULE_ID), anyString(), any(), anyString(), anyString(), anyDouble(), anyDouble(),
+        anyInt(), anyInt(), anyString());
+  }
+
+  @Test
+  void updateUnpublishedDraftKeepsDisabledByDefault() {
+    when(repository.lockRule(RULE_ID)).thenReturn(Optional.of(rule(1, "disabled", null)));
+    when(repository.updateRule(
+        eq(RULE_ID), anyString(), isNull(), anyString(), anyString(),
+        eq(80.0), eq(70.0), eq(2), eq(30), eq("disabled"))).thenReturn(1);
+    when(repository.findRule(RULE_ID)).thenReturn(Optional.of(rule(2, "disabled", null)));
+
+    service.updateRule(ownerAuth(), RULE_ID, request(null));
+
+    verify(repository).insertRuleVersion(
+        eq(RULE_ID), eq(2), eq("规则"), isNull(), eq("请审核 {{answer}}"),
+        anyString(), eq(80.0), eq(70.0), eq(2), eq(30), eq("disabled"),
+        eq(OWNER_ID), eq("updated"));
+  }
+
+  @Test
+  void toggleUnpublishedRejectsEnable() {
+    when(repository.lockRule(RULE_ID)).thenReturn(Optional.of(rule(1, "disabled", null)));
+
+    assertThatThrownBy(() -> service.toggleRule(ownerAuth(), RULE_ID, new ToggleAiReviewRuleRequest("enabled")))
+        .isInstanceOfSatisfying(ApiException.class, exception -> {
+          assertThat(exception.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+          assertThat(exception.getCode()).isEqualTo("AI_REVIEW_RULE_NOT_PUBLISHED");
+        });
+    verify(repository, never()).toggleRule(eq(RULE_ID), eq("enabled"));
+  }
+
+  @Test
+  void togglePublishedRestoresEnabled() {
+    when(repository.lockRule(RULE_ID)).thenReturn(Optional.of(rule(2, "disabled", 2)));
+    when(repository.toggleRule(RULE_ID, "enabled")).thenReturn(1);
+    when(repository.findRule(RULE_ID)).thenReturn(Optional.of(rule(3, "enabled", 2)));
+
+    service.toggleRule(ownerAuth(), RULE_ID, new ToggleAiReviewRuleRequest("enabled"));
+
+    verify(repository).insertRuleVersion(
+        eq(RULE_ID), eq(3), eq("规则"), isNull(), eq("请审核 {{answer}}"),
+        anyString(), eq(80.0), eq(70.0), eq(2), eq(30), eq("enabled"),
+        eq(OWNER_ID), eq("status changed to enabled"));
+  }
+
+  @Test
+  void toggleDisableAlwaysAllowed() {
+    when(repository.lockRule(RULE_ID)).thenReturn(Optional.of(rule(1, "enabled", null)));
     when(repository.toggleRule(RULE_ID, "disabled")).thenReturn(1);
-    when(repository.findRule(RULE_ID)).thenReturn(Optional.of(rule(3, "disabled")));
+    when(repository.findRule(RULE_ID)).thenReturn(Optional.of(rule(2, "disabled", null)));
 
     service.toggleRule(ownerAuth(), RULE_ID, new ToggleAiReviewRuleRequest("disabled"));
 
     verify(repository).insertRuleVersion(
-        eq(RULE_ID), eq(3), eq("规则"), isNull(), eq("请审核 {{answer}}"),
+        eq(RULE_ID), eq(2), eq("规则"), isNull(), eq("请审核 {{answer}}"),
         anyString(), eq(80.0), eq(70.0), eq(2), eq(30), eq("disabled"),
         eq(OWNER_ID), eq("status changed to disabled"));
   }
 
   @Test
-  void rollbackCopiesTargetVersionAndCreatesNewVersion() {
+  void rollbackCopiesTargetAsCandidateAndKeepsCurrentStatusAndPointer() {
+    when(repository.lockRule(RULE_ID)).thenReturn(Optional.of(rule(3, "disabled", 3)));
     when(repository.findRuleVersion(RULE_ID, 1)).thenReturn(Optional.of(version(1)));
     when(repository.updateRule(
         eq(RULE_ID), eq("规则"), isNull(), eq("请审核 {{answer}}"), anyString(),
-        eq(80.0), eq(70.0), eq(2), eq(30), eq("enabled"))).thenReturn(1);
-    when(repository.findRule(RULE_ID)).thenReturn(Optional.of(rule(4)));
+        eq(80.0), eq(70.0), eq(2), eq(30), eq("disabled"))).thenReturn(1);
+    when(repository.findRule(RULE_ID)).thenReturn(Optional.of(rule(4, "disabled", 3)));
 
     service.rollbackRule(
         ownerAuth(),
@@ -132,11 +205,23 @@ class AiReviewServiceRuleVersionTest {
 
     verify(repository).updateRule(
         eq(RULE_ID), eq("规则"), isNull(), eq("请审核 {{answer}}"), anyString(),
-        eq(80.0), eq(70.0), eq(2), eq(30), eq("enabled"));
+        eq(80.0), eq(70.0), eq(2), eq(30), eq("disabled"));
     verify(repository).insertRuleVersion(
         eq(RULE_ID), eq(4), eq("规则"), isNull(), eq("请审核 {{answer}}"),
-        anyString(), eq(80.0), eq(70.0), eq(2), eq(30), eq("enabled"),
-        eq(OWNER_ID), eq("rollback to v1: 恢复旧提示词"));
+        anyString(), eq(80.0), eq(70.0), eq(2), eq(30), eq("disabled"),
+        eq(OWNER_ID), eq("copy v1 as candidate: 恢复旧提示词"));
+  }
+
+  @Test
+  void resolveEnabledRuleRejectsScopeMismatch() {
+    when(repository.findEnabledRule(RULE_ID))
+        .thenReturn(Optional.of(scopedRule(1, "enabled", 1, TASK_ID)));
+
+    assertThatThrownBy(() -> service.resolveEnabledRule(RULE_ID, TASK_ID + 1))
+        .isInstanceOfSatisfying(ApiException.class, exception -> {
+          assertThat(exception.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+          assertThat(exception.getCode()).isEqualTo("AI_REVIEW_RULE_NOT_AVAILABLE");
+        });
   }
 
   @Test
@@ -162,7 +247,7 @@ class AiReviewServiceRuleVersionTest {
     verifyNoInteractions(repository);
   }
 
-  private static AiReviewRuleRequest request() {
+  private static AiReviewRuleRequest request(String status) {
     return new AiReviewRuleRequest(
         "规则",
         null,
@@ -172,19 +257,26 @@ class AiReviewServiceRuleVersionTest {
         70,
         2,
         30,
-        "enabled");
+        status);
   }
 
-  private static AiReviewRepository.AiReviewRuleRecord rule(int version) {
-    return rule(version, "enabled");
+  private static AiReviewRepository.AiReviewRuleRecord rule(
+      int version, String status, Integer publishedVersion) {
+    return rule(version, status, publishedVersion, null);
   }
 
-  private static AiReviewRepository.AiReviewRuleRecord rule(int version, String status) {
+  private static AiReviewRepository.AiReviewRuleRecord scopedRule(
+      int version, String status, Integer publishedVersion, Long scopeTaskId) {
+    return rule(version, status, publishedVersion, scopeTaskId);
+  }
+
+  private static AiReviewRepository.AiReviewRuleRecord rule(
+      int version, String status, Integer publishedVersion, Long scopeTaskId) {
     return new AiReviewRepository.AiReviewRuleRecord(
         RULE_ID,
         "规则",
-        null,
-        null,
+        scopeTaskId,
+        scopeTaskId == null ? null : "任务",
         "请审核 {{answer}}",
         DIMENSIONS,
         80,
@@ -193,6 +285,7 @@ class AiReviewServiceRuleVersionTest {
         30,
         status,
         version,
+        publishedVersion,
         "owner",
         LocalDateTime.of(2026, 11, 13, 10, 0),
         LocalDateTime.of(2026, 11, 13, 10, 0));

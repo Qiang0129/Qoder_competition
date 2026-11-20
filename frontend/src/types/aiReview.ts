@@ -73,6 +73,10 @@ export interface AiReviewRule {
   status: AiReviewRuleStatus;
   /** 当前版本号(乐观锁,更新时后端校验) */
   version: number;
+  /** 已发布的生产版本号；null 表示从未发布过 */
+  publishedVersion?: number | null;
+  /** 当前草稿相对已发布版本是否存在未发布变化 */
+  hasUnpublishedChanges?: boolean;
   updatedAt: string;
   createdBy: string;
 }
@@ -289,12 +293,105 @@ export interface AiReviewRulePreviewResult {
 
 export type AiReviewEvalStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
 
+export type AiReviewEvalDataset = 'live' | 'gold';
+
 export interface AiReviewEvalCreateRequest {
   baselineVersion: number;
   candidateVersion: number;
   taskId: string;
   sampleLimit?: number;
   reason?: string;
+  /** 数据集来源，缺省 live */
+  dataset?: AiReviewEvalDataset;
+  /** gold 固定样本 ID；可选，支持逗号分隔输入后由前端拆分为数组 */
+  sampleIds?: string[];
+}
+
+/** 金标固定样本在评估上下文里的冻结快照 */
+export interface AiReviewGoldSample {
+  sampleId?: string;
+  annotationId?: string;
+  expectedDecision?: string;
+  expectedScores?: Record<string, number> | null;
+  expectedFieldPaths?: string[] | null;
+}
+
+/** 评估上下文冻结快照，来自 detail/run 的 evaluationContext 字段 */
+export interface AiReviewEvalContext {
+  datasetVersion?: string | null;
+  bootstrap?: boolean;
+  samples?: AiReviewGoldSample[] | null;
+  environmentHash?: string | null;
+  manifestHash?: string | null;
+  baselineVersion?: number;
+  candidateVersion?: number;
+  [key: string]: unknown;
+}
+
+/** 金标评测每版本指标；缺失指标为 null，由 UI 显示为 “—” */
+export interface AiReviewGoldVersionStats {
+  successCount?: number | null;
+  completionRate?: number | null;
+  falseRejectRate?: number | null;
+  falsePassRate?: number | null;
+  strictAgreementRate?: number | null;
+  coverage?: number | null;
+  needHumanRate?: number | null;
+  avgTotalTokens?: number | null;
+  avgLatencyMs?: number | null;
+  fieldIssuePrecision?: number | null;
+  fieldIssueRecall?: number | null;
+  fieldTruePositive?: number | null;
+  fieldFalsePositive?: number | null;
+  fieldFalseNegative?: number | null;
+  fieldLabeledSamples?: number | null;
+  scoreMAE?: number | null;
+  comparedDimensions?: number | null;
+  confidenceECE?: number | null;
+  confidenceSamples?: number | null;
+  confidenceBuckets?: Array<{
+    count: number;
+    avgConfidence?: number | null;
+    accuracy?: number | null;
+  }> | null;
+}
+
+/** summary.gold：金标评测汇总 */
+export interface AiReviewEvalGoldSummary {
+  bootstrap?: boolean;
+  sampleCount?: number;
+  approveCount?: number;
+  rejectCount?: number;
+  baseline?: AiReviewGoldVersionStats | null;
+  candidate?: AiReviewGoldVersionStats | null;
+}
+
+/** 发布当前候选草稿的请求体 */
+export interface AiReviewPublishRequest {
+  evaluationRunId: string;
+  expectedVersion: number;
+}
+
+/** 发布成功后的精简响应；管理端完整字段见 get rule。 */
+export interface AiReviewReleaseResponse {
+  ruleId: string;
+  publishedVersion: number | null;
+  version: number;
+  status: AiReviewRuleStatus;
+  hasUnpublishedChanges: boolean;
+}
+
+/** gold 标签（金标答案）读写契约 */
+export interface AiReviewGoldLabels {
+  sampleId: string;
+  expectedScores: Record<string, number> | null;
+  expectedFieldPaths: string[] | null;
+  labelsHash: string | null;
+}
+
+export interface AiReviewGoldLabelsRequest {
+  expectedScores: Record<string, number> | null;
+  expectedFieldPaths: string[] | null;
 }
 
 export interface AiReviewEvalVersionStats {
@@ -313,18 +410,20 @@ export interface AiReviewEvalVersionStats {
 }
 
 export interface AiReviewEvalSummary {
-  sampleCount: number;
-  humanReviewedCount: number;
-  decisionChangedCount: number;
-  scoreComparedCount: number;
-  avgScoreDelta: number;
-  baselineTokens: number;
-  candidateTokens: number;
-  baseline: AiReviewEvalVersionStats;
-  candidate: AiReviewEvalVersionStats;
-  falseReturnDelta: number;
-  missDelta: number;
-  agreementRateDelta: number;
+  sampleCount?: number;
+  humanReviewedCount?: number;
+  decisionChangedCount?: number;
+  scoreComparedCount?: number;
+  avgScoreDelta?: number;
+  baselineTokens?: number;
+  candidateTokens?: number;
+  baseline?: AiReviewEvalVersionStats | null;
+  candidate?: AiReviewEvalVersionStats | null;
+  falseReturnDelta?: number;
+  missDelta?: number;
+  agreementRateDelta?: number;
+  /** 金标评测汇总；live A/B 评测时为 undefined */
+  gold?: AiReviewEvalGoldSummary | null;
 }
 
 export interface AiReviewEvalRun {
@@ -340,6 +439,8 @@ export interface AiReviewEvalRun {
   completedItems: number;
   failedItems: number;
   summary?: AiReviewEvalSummary | null;
+  /** 评估上下文冻结快照（gold 固定样本、哈希等），可能在 run 或 detail 上返回 */
+  evaluationContext?: AiReviewEvalContext | null;
   errorSummary?: string | null;
   createdBy?: string | null;
   createdAt: string;
@@ -449,6 +550,8 @@ export interface AiReviewFeedbackSampleDetail {
 export interface AiReviewEvalDetail {
   run: AiReviewEvalRun;
   items: AiReviewEvalItem[];
+  /** 兼容后端把评估上下文挂在 detail 上返回的情况 */
+  evaluationContext?: AiReviewEvalContext | null;
 }
 
 /* ========== 固定金标阈值校准 ========== */

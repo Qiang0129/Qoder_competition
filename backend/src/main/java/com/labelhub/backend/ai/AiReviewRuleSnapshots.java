@@ -32,6 +32,28 @@ final class AiReviewRuleSnapshots {
     return writeJson(objectMapper, node);
   }
 
+  /** 从版本历史构造与 payload 原 rule 同口径的规则快照记录。 */
+  static AiReviewRepository.AiReviewRuleRecord toRuleRecord(
+      AiReviewRepository.AiReviewRuleVersionRecord version,
+      String scopeTaskTitle) {
+    return new AiReviewRepository.AiReviewRuleRecord(
+        version.ruleId(),
+        version.name(),
+        version.scopeTaskId(),
+        version.scopeTaskId() == null ? null : scopeTaskTitle,
+        version.promptTemplate(),
+        version.dimensionsJson(),
+        version.passThreshold() == null ? 0D : version.passThreshold(),
+        version.needHumanThreshold() == null ? 0D : version.needHumanThreshold(),
+        version.maxRetry(),
+        version.retryBackoffSec(),
+        version.status(),
+        version.version(),
+        version.changedByName(),
+        version.createdAt(),
+        version.createdAt());
+  }
+
   static List<AiReviewDimension> readDimensions(ObjectMapper objectMapper, String json) {
     if (json == null || json.isBlank()) {
       return List.of();

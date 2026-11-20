@@ -15,5 +15,7 @@ public record AiReviewRuleResponse(
     int retryBackoffSec,
     String status,
     int version,
+    Integer publishedVersion,
+    boolean hasUnpublishedChanges,
     String updatedAt,
     String createdBy) {}

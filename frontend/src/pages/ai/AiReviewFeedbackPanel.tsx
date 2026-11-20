@@ -20,6 +20,7 @@ import type { ColumnsType } from 'antd/es/table';
 import { aiReviewApi } from '../../api/aiReview';
 import { getApiErrorMessage } from '../../api/client';
 import { ownerApi } from '../../api/owner';
+import { AiReviewGoldLabelsEditor } from '../owner/components/AiReviewGoldLabelsEditor';
 import type { OwnerTask } from '../../types/owner';
 import type {
   AiReviewFeedbackSampleDetail,
@@ -542,6 +543,17 @@ export function AiReviewFeedbackPanel() {
                 },
               ]}
             />
+
+            {isRole(detail.datasetRole) && detail.datasetRole === 'gold' ? (
+              <AiReviewGoldLabelsEditor key={detail.sampleId} sampleId={detail.sampleId} />
+            ) : (
+              <Alert
+                type="info"
+                showIcon
+                message="金标标签编辑"
+                description="该样本当前未标记为金标（gold）。如需编辑金标答案，请先在上方将用途改为「金标」；金标标签仅用于 gold 评测，不会覆盖样本的原始监督答案。"
+              />
+            )}
           </Space>
         ) : (
           <Empty description="暂无样本数据" />

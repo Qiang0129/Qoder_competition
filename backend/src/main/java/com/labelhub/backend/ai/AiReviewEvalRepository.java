@@ -353,6 +353,106 @@ public class AiReviewEvalRepository {
     return decisions;
   }
 
+  /** 读取规则已发布版本指针；null 表示尚未发布。 */
+  public Integer findRulePublishedVersion(long ruleId) {
+    List<Integer> versions = jdbcTemplate.query(
+        """
+        SELECT published_version
+        FROM ai_review_rules
+        WHERE id = ? AND deleted_at IS NULL
+        """,
+        (rs, rowNum) -> toInteger(rs.getObject("published_version")),
+        ruleId);
+    return versions.isEmpty() ? null : versions.get(0);
+  }
+
+  public Optional<String> findEvaluationContext(long runId) {
+    return jdbcTemplate.query(
+        """
+        SELECT CAST(evaluation_context_json AS CHAR) AS evaluation_context_json
+        FROM ai_review_eval_runs
+        WHERE id = ?
+        """,
+        (rs, rowNum) -> rs.getString("evaluation_context_json"),
+        runId)
+        .stream()
+        .findFirst();
+  }
+
+  public void writeEvaluationContext(long runId, String contextJson) {
+    jdbcTemplate.update(
+        """
+        UPDATE ai_review_eval_runs
+        SET evaluation_context_json = CAST(? AS JSON)
+        WHERE id = ?
+        """,
+        contextJson,
+        runId);
+  }
+
+  /** 金标样本：同 task、role=gold、同一 item 跨轮次只保留最新一例，按 id 稳定限额。 */
+  public List<GoldSampleRecord> listGoldSamples(long taskId, int limit) {
+    return jdbcTemplate.query(
+        """
+        SELECT
+          s.id AS sample_id,
+          s.annotation_id,
+          s.item_id,
+          s.human_decision,
+          CAST(s.field_changes_json AS CHAR) AS field_changes_json,
+          CAST(s.input_snapshot_json AS CHAR) AS input_snapshot_json,
+          CAST(s.gold_labels_json AS CHAR) AS gold_labels_json
+        FROM ai_review_feedback_samples s
+        WHERE s.task_id = ?
+          AND s.dataset_role = 'gold'
+          AND s.id = (
+            SELECT MAX(g.id)
+            FROM ai_review_feedback_samples g
+            WHERE g.task_id = s.task_id
+              AND g.item_id = s.item_id
+              AND g.dataset_role = 'gold'
+          )
+        ORDER BY s.id
+        LIMIT ?
+        """,
+        this::mapGoldSample,
+        taskId,
+        limit);
+  }
+
+  public Optional<GoldSampleRecord> findGoldSample(long sampleId, long taskId) {
+    return jdbcTemplate.query(
+        """
+        SELECT
+          s.id AS sample_id,
+          s.annotation_id,
+          s.item_id,
+          s.human_decision,
+          CAST(s.field_changes_json AS CHAR) AS field_changes_json,
+          CAST(s.input_snapshot_json AS CHAR) AS input_snapshot_json,
+          CAST(s.gold_labels_json AS CHAR) AS gold_labels_json
+        FROM ai_review_feedback_samples s
+        WHERE s.id = ? AND s.task_id = ? AND s.dataset_role = 'gold'
+        """,
+        this::mapGoldSample,
+        sampleId,
+        taskId)
+        .stream()
+        .findFirst();
+  }
+
+  private GoldSampleRecord mapGoldSample(java.sql.ResultSet rs, int rowNum)
+      throws java.sql.SQLException {
+    return new GoldSampleRecord(
+        rs.getLong("sample_id"),
+        rs.getLong("annotation_id"),
+        rs.getLong("item_id"),
+        rs.getString("human_decision"),
+        rs.getString("field_changes_json"),
+        rs.getString("input_snapshot_json"),
+        rs.getString("gold_labels_json"));
+  }
+
   private EvalRunRecord mapRun(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
     return new EvalRunRecord(
         rs.getLong("id"),
@@ -474,4 +574,13 @@ public class AiReviewEvalRepository {
           totalTokens, latencyMs, errorSummary, null, null);
     }
   }
+
+  public record GoldSampleRecord(
+      long sampleId,
+      long annotationId,
+      long itemId,
+      String humanDecision,
+      String fieldChangesJson,
+      String inputSnapshotJson,
+      String goldLabelsJson) {}
 }

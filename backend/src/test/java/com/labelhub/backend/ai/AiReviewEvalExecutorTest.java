@@ -1,14 +1,17 @@
 package com.labelhub.backend.ai;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.backend.auth.ApiException;
@@ -36,6 +39,8 @@ class AiReviewEvalExecutorTest {
 
   private static final long RUN_ID = 99L;
   private static final long RULE_ID = 7L;
+  private static final String GOLD_CONTEXT =
+      "{\"retrievalVersion\":\"lexical-few-shot-v1\",\"examples\":[]}";
 
   @Mock
   private AiReviewEvalRepository evalRepository;
@@ -63,7 +68,7 @@ class AiReviewEvalExecutorTest {
     when(evalRepository.markRunRunning(RUN_ID)).thenReturn(1);
     when(evalRepository.listPendingItems(RUN_ID)).thenReturn(List.of(pendingItem()));
     when(aiReviewRepository.findPreviewSample(10L)).thenReturn(Optional.of(sample()));
-    when(aiReviewRepository.findRuleVersion(RULE_ID, 1)).thenReturn(Optional.of(version()));
+    when(aiReviewRepository.findRuleVersion(RULE_ID, 1)).thenReturn(Optional.of(version(1)));
     when(evalRepository.listItems(RUN_ID)).thenReturn(List.of(successItem()));
     when(evalRepository.findLatestHumanDecisions(RUN_ID)).thenReturn(Map.of());
   }
@@ -119,7 +124,7 @@ class AiReviewEvalExecutorTest {
   @Test
   void savesExecutionSnapshotFromTheActualEvaluationPayload() throws Exception {
     when(previewClient.preview(any())).thenAnswer(invocation -> {
-      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      JsonNode payload = invocation.getArgument(0);
       ObjectNode response = previewResponse();
       ObjectNode parsed = (ObjectNode) response.get("parsed");
       AiReviewExecutionSnapshots snapshots = new AiReviewExecutionSnapshots(objectMapper);
@@ -143,7 +148,7 @@ class AiReviewEvalExecutorTest {
 
   /** 在实际评估 payload 基础上升级为 v2：规则 80/70，scores=40 → 系统 REJECT。 */
   private ObjectNode v2SnapshotFromPayload(
-      com.fasterxml.jackson.databind.JsonNode payload,
+      JsonNode payload,
       ObjectNode verification) throws Exception {
     AiReviewExecutionSnapshots snapshots = new AiReviewExecutionSnapshots(objectMapper);
     ObjectNode input = snapshots.input(payload.path("taskTitle").asText(),
@@ -158,7 +163,7 @@ class AiReviewEvalExecutorTest {
   @Test
   void recomputesDecisionFromActualRuleAndScoresInsteadOfAgentDecision() throws Exception {
     when(previewClient.preview(any())).thenAnswer(invocation -> {
-      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      JsonNode payload = invocation.getArgument(0);
       ObjectNode response = previewResponse();
       ObjectNode parsed = (ObjectNode) response.get("parsed");
       // Agent 伪造高分 PASS；后端必须按 scores=40 重算出 REJECT 并应用守卫。
@@ -183,7 +188,7 @@ class AiReviewEvalExecutorTest {
   @Test
   void lowConfidenceVerificationFallsBackToHumanWithoutForgedPass() throws Exception {
     when(previewClient.preview(any())).thenAnswer(invocation -> {
-      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      JsonNode payload = invocation.getArgument(0);
       ObjectNode response = previewResponse();
       ObjectNode parsed = (ObjectNode) response.get("parsed");
       parsed.put("decision", "PASS").put("totalScore", 95.0);
@@ -206,7 +211,7 @@ class AiReviewEvalExecutorTest {
   @Test
   void forgedNotRequiredOnRejectSampleFailsOnlyThatItem() throws Exception {
     when(previewClient.preview(any())).thenAnswer(invocation -> {
-      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      JsonNode payload = invocation.getArgument(0);
       ObjectNode response = previewResponse();
       ObjectNode parsed = (ObjectNode) response.get("parsed");
       parsed.put("decision", "PASS").put("totalScore", 95.0);
@@ -228,7 +233,7 @@ class AiReviewEvalExecutorTest {
   @Test
   void normalPassWithV2NotRequiredKeepsRecomputedDecision() throws Exception {
     when(previewClient.preview(any())).thenAnswer(invocation -> {
-      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      JsonNode payload = invocation.getArgument(0);
       ObjectNode response = previewResponse();
       ObjectNode parsed = (ObjectNode) response.get("parsed");
       ObjectNode snapshot = v2SnapshotFromPayload(payload,
@@ -263,7 +268,7 @@ class AiReviewEvalExecutorTest {
   void contextItemSnapshotCarriesContextIntoStoredResult() throws Exception {
     when(evalRepository.listPendingItems(RUN_ID)).thenReturn(List.of(pendingItemWithContext()));
     when(previewClient.preview(any())).thenAnswer(invocation -> {
-      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      JsonNode payload = invocation.getArgument(0);
       ObjectNode response = previewResponse();
       ObjectNode parsed = (ObjectNode) response.get("parsed");
       ObjectNode snapshot = v2SnapshotFromPayload(payload,
@@ -278,8 +283,8 @@ class AiReviewEvalExecutorTest {
 
     executor.execute(RUN_ID);
 
-    ArgumentCaptor<com.fasterxml.jackson.databind.JsonNode> sentPayload =
-        ArgumentCaptor.forClass(com.fasterxml.jackson.databind.JsonNode.class);
+    ArgumentCaptor<JsonNode> sentPayload =
+        ArgumentCaptor.forClass(JsonNode.class);
     verify(previewClient).preview(sentPayload.capture());
     assertThat(sentPayload.getValue().path("contextSnapshot").path("retrievalVersion").asText())
         .isEqualTo("lexical-few-shot-v1");
@@ -295,7 +300,7 @@ class AiReviewEvalExecutorTest {
   void contextItemFailsWhenAgentOmitsContextFromSnapshot() throws Exception {
     when(evalRepository.listPendingItems(RUN_ID)).thenReturn(List.of(pendingItemWithContext()));
     when(previewClient.preview(any())).thenAnswer(invocation -> {
-      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      JsonNode payload = invocation.getArgument(0);
       ObjectNode response = previewResponse();
       ObjectNode parsed = (ObjectNode) response.get("parsed");
       // 快照合法但不携带上下文；item 已冻结上下文，缺失按当前 item 失败。
@@ -311,6 +316,87 @@ class AiReviewEvalExecutorTest {
 
     verify(evalRepository).markItemFailed(eq(1L), contains("INVALID_AI_REVIEW_SNAPSHOT"));
     verify(evalRepository).advanceRun(RUN_ID, true);
+  }
+
+  @Test
+  void goldExecutionUsesFrozenInputContextAndRecomputesDecision() throws Exception {
+    when(evalRepository.findEvaluationContext(RUN_ID)).thenReturn(Optional.of(goldManifest(GOLD_CONTEXT)));
+    when(evalRepository.listPendingItems(RUN_ID)).thenReturn(List.of(goldPendingItem(GOLD_CONTEXT)));
+    when(aiReviewRepository.findRuleVersion(RULE_ID, 2)).thenReturn(Optional.of(version(2)));
+    when(evalRepository.listItems(RUN_ID)).thenReturn(List.of(goldSuccessItem()));
+    when(previewClient.preview(any())).thenAnswer(invocation -> {
+      JsonNode payload = invocation.getArgument(0);
+      ObjectNode response = previewResponse();
+      ObjectNode parsed = (ObjectNode) response.get("parsed");
+      parsed.put("decision", "PASS").put("totalScore", 95.0);
+      parsed.putObject("scores").put("accuracy", 40);
+      AiReviewExecutionSnapshots snapshots = new AiReviewExecutionSnapshots(objectMapper);
+      ObjectNode input = snapshots.input(payload.path("taskTitle").asText(),
+          payload.get("rawPayload"), payload.get("answerJson"), payload.get("schemaSnapshot"));
+      ObjectNode snapshot = AiReviewExecutionSnapshotFixtures.create(objectMapper, input,
+          payload.get("ruleSnapshot"), "preview");
+      snapshot = AiReviewExecutionSnapshotFixtures.withVerification(objectMapper, snapshot, input,
+          AiReviewExecutionSnapshotFixtures.verificationDecided(
+              objectMapper, true, 0.9, "证据与原文一致", "a"), false);
+      snapshot = AiReviewExecutionSnapshotFixtures.withContext(
+          objectMapper, snapshot, payload.get("contextSnapshot"));
+      parsed.set("executionSnapshot", snapshot);
+      parsed.put("modelName", "model");
+      parsed.set("rawResponse", snapshot.path("attempts").get(0).get("rawResponse"));
+      return response;
+    });
+
+    executor.execute(RUN_ID);
+
+    verify(evalRepository).markItemSuccess(eq(1L), eq("REJECT"), eq(40.0), any(), any(), any(), any(),
+        any(), eq(10), eq(20), eq(30), eq(123), any());
+    verify(aiReviewRepository, never()).findPreviewSample(anyLong());
+    verify(evalRepository, never()).findLatestHumanDecisions(anyLong());
+    ArgumentCaptor<String> summary = ArgumentCaptor.forClass(String.class);
+    verify(evalRepository).finishRun(eq(RUN_ID), eq("completed"), summary.capture(), isNull());
+    assertThat(objectMapper.readTree(summary.getValue()).has("gold")).isTrue();
+    assertThat(objectMapper.readTree(summary.getValue()).path("gold").path("sampleCount").asInt())
+        .isEqualTo(1);
+  }
+
+  @Test
+  void goldItemContextMismatchFailsOnlyThatItem() {
+    String mismatchedContext = "{\"retrievalVersion\":\"lexical-few-shot-v1\",\"examples\":[{\"x\":1}]}";
+    when(evalRepository.findEvaluationContext(RUN_ID)).thenReturn(Optional.of(goldManifest(GOLD_CONTEXT)));
+    when(evalRepository.listPendingItems(RUN_ID)).thenReturn(List.of(goldPendingItem(mismatchedContext)));
+    when(aiReviewRepository.findRuleVersion(RULE_ID, 2)).thenReturn(Optional.of(version(2)));
+    when(evalRepository.listItems(RUN_ID)).thenReturn(List.of(goldSuccessItem()));
+
+    executor.execute(RUN_ID);
+
+    verify(evalRepository).markItemFailed(
+        eq(1L), contains("gold item context does not match frozen manifest context"));
+    verify(evalRepository).advanceRun(RUN_ID, true);
+    verify(evalRepository).finishRun(eq(RUN_ID), eq("completed"), anyString(), isNull());
+  }
+
+  @Test
+  void goldCorruptedManifestFailsRunInsteadOfFallingBackToLive() {
+    when(evalRepository.findEvaluationContext(RUN_ID)).thenReturn(Optional.of("{not-json"));
+
+    executor.execute(RUN_ID);
+
+    verify(aiReviewRepository, never()).findPreviewSample(anyLong());
+    verify(evalRepository).failUnfinishedItems(eq(RUN_ID), eq("EVAL_INTERRUPTED"));
+    verify(evalRepository).finishRun(
+        eq(RUN_ID), eq("failed"), isNull(), contains("evaluation context is invalid"));
+  }
+
+  @Test
+  void goldUnknownDatasetVersionFailsRunInsteadOfFallingBackToLive() {
+    when(evalRepository.findEvaluationContext(RUN_ID))
+        .thenReturn(Optional.of("{\"datasetVersion\":\"other-v1\",\"samples\":[]}"));
+
+    executor.execute(RUN_ID);
+
+    verify(aiReviewRepository, never()).findPreviewSample(anyLong());
+    verify(evalRepository).finishRun(
+        eq(RUN_ID), eq("failed"), isNull(), contains("dataset version is unknown"));
   }
 
   private ObjectNode previewResponse() {
@@ -355,14 +441,36 @@ class AiReviewEvalExecutorTest {
         "[]", "[]", "[]", 10, 20, 30, 123, null);
   }
 
+  private static AiReviewEvalRepository.EvalItemRecord goldPendingItem(String contextJson) {
+    return new AiReviewEvalRepository.EvalItemRecord(
+        1L, 10L, 2, "pending", null, null, null, null, null, null, null,
+        null, null, null, null, null, contextJson, null);
+  }
+
+  private static AiReviewEvalRepository.EvalItemRecord goldSuccessItem() {
+    return new AiReviewEvalRepository.EvalItemRecord(
+        1L, 10L, 2, "success", "REJECT", 40.0, "{\"accuracy\":40}", "ok",
+        "[]", "[]", "[]", 10, 20, 30, 123, null, GOLD_CONTEXT, null);
+  }
+
+  private static String goldManifest(String contextJson) {
+    return """
+        {"datasetVersion":"gold-eval-v1","bootstrap":false,"baselineVersion":1,"candidateVersion":2,
+         "samples":[{"sampleId":"1","annotationId":"10","itemId":"100","humanDecision":"approve",
+           "expectedDecision":"PASS","expectedScores":null,"expectedFieldPaths":null,
+           "input":{"taskTitle":"任务","rawPayload":{"question":"q"},"answerJson":{"answer":"a"},"schemaSnapshot":{}},
+           "context":%s}]}
+        """.formatted(contextJson);
+  }
+
   private static AiReviewRepository.PreviewSampleRecord sample() {
     return new AiReviewRepository.PreviewSampleRecord(
         10L, 9L, "任务", "{\"question\":\"q\"}", "{\"answer\":\"a\"}", "{}");
   }
 
-  private static AiReviewRepository.AiReviewRuleVersionRecord version() {
+  private static AiReviewRepository.AiReviewRuleVersionRecord version(int version) {
     return new AiReviewRepository.AiReviewRuleVersionRecord(
-        RULE_ID, 1, "规则", null, "请审核 {{answer}}",
+        RULE_ID, version, "规则", null, "请审核 {{answer}}",
         "[{\"key\":\"accuracy\",\"label\":\"准确性\",\"weight\":1.0,\"maxScore\":100.0}]",
         80.0, 70.0, 2, 30, "enabled", "owner", "test", LocalDateTime.now());
   }

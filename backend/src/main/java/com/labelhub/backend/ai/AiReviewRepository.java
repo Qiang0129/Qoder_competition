@@ -247,8 +247,12 @@ public class AiReviewRepository {
         .findFirst();
   }
 
+  /**
+   * 生产解析：已发布规则按不可变版本历史还原，避免读取仍在编辑的草稿内容。
+   * 只有 published_version 指向的历史版本参与运行，草稿字段不作为生产依据。
+   */
   public Optional<AiReviewRuleRecord> findEnabledRule(long ruleId) {
-    return queryRules(
+    return queryPublishedRules(
         "WHERE r.id = ? AND r.status = 'enabled' AND r.deleted_at IS NULL",
         List.of(ruleId),
         "")
@@ -265,16 +269,42 @@ public class AiReviewRepository {
       where = """
           WHERE r.status = 'enabled'
             AND r.deleted_at IS NULL
-            AND (r.scope_task_id = ? OR r.scope_task_id IS NULL)
+            AND (v.scope_task_id = ? OR v.scope_task_id IS NULL)
           """;
       args.add(taskId);
     }
-    return queryRules(
+    return queryPublishedRules(
         where,
         args,
-        "ORDER BY CASE WHEN r.scope_task_id IS NULL THEN 1 ELSE 0 END, r.updated_at DESC, r.id DESC LIMIT 1")
+        "ORDER BY CASE WHEN v.scope_task_id IS NULL THEN 1 ELSE 0 END, r.updated_at DESC, r.id DESC LIMIT 1")
         .stream()
         .findFirst();
+  }
+
+  /** 在事务内锁定规则行，避免并发的发布/编辑/切换串行化。 */
+  public Optional<AiReviewRuleRecord> lockRule(long ruleId) {
+    List<Long> ids = jdbcTemplate.query(
+        "SELECT id FROM ai_review_rules WHERE id = ? AND deleted_at IS NULL FOR UPDATE",
+        (rs, rowNum) -> rs.getLong("id"),
+        ruleId);
+    if (ids.isEmpty()) {
+      return Optional.empty();
+    }
+    return findRule(ruleId);
+  }
+
+  /** 原子移动发布指针并启用；只改指针/状态，不改草稿内容。 */
+  public int publishRule(long ruleId, int publishedVersion) {
+    return jdbcTemplate.update(
+        """
+        UPDATE ai_review_rules
+        SET published_version = ?,
+            status = 'enabled',
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND deleted_at IS NULL
+        """,
+        publishedVersion,
+        ruleId);
   }
 
   public List<AiReviewRuleRecord> listRules(String status, Long taskId, int limit, int offset) {
@@ -1038,11 +1068,39 @@ public class AiReviewRepository {
           r.retry_backoff_sec,
           r.status,
           r.version,
+          r.published_version,
           u.name AS created_by_name,
           r.created_at,
           r.updated_at
         FROM ai_review_rules r
         LEFT JOIN tasks t ON t.id = r.scope_task_id
+        LEFT JOIN users u ON u.id = r.created_by
+        """ + whereClause + " " + suffix;
+    return jdbcTemplate.query(sql, this::mapRule, args.toArray());
+  }
+
+  private List<AiReviewRuleRecord> queryPublishedRules(String whereClause, List<Object> args, String suffix) {
+    String sql = """
+        SELECT
+          r.id,
+          v.name,
+          v.scope_task_id,
+          t.title AS scope_task_title,
+          v.prompt_template,
+          CAST(v.dimensions_json AS CHAR) AS dimensions_json,
+          v.pass_threshold,
+          v.need_human_threshold,
+          v.max_retry,
+          v.retry_backoff_sec,
+          r.status,
+          v.version,
+          r.published_version,
+          u.name AS created_by_name,
+          r.created_at,
+          r.updated_at
+        FROM ai_review_rules r
+        JOIN ai_review_rule_versions v ON v.rule_id = r.id AND v.version = r.published_version
+        LEFT JOIN tasks t ON t.id = v.scope_task_id
         LEFT JOIN users u ON u.id = r.created_by
         """ + whereClause + " " + suffix;
     return jdbcTemplate.query(sql, this::mapRule, args.toArray());
@@ -1114,6 +1172,7 @@ public class AiReviewRepository {
         rs.getInt("retry_backoff_sec"),
         rs.getString("status"),
         rs.getInt("version"),
+        toInteger(rs.getObject("published_version")),
         rs.getString("created_by_name"),
         toLocalDateTime(rs.getTimestamp("created_at")),
         toLocalDateTime(rs.getTimestamp("updated_at")));
@@ -1215,9 +1274,33 @@ public class AiReviewRepository {
       int retryBackoffSec,
       String status,
       int version,
+      Integer publishedVersion,
       String createdByName,
       LocalDateTime createdAt,
-      LocalDateTime updatedAt) {}
+      LocalDateTime updatedAt) {
+
+    /** 兼容旧构造调用：未迁移数据视为尚无发布指针。 */
+    public AiReviewRuleRecord(
+        long id,
+        String name,
+        Long scopeTaskId,
+        String scopeTaskTitle,
+        String promptTemplate,
+        String dimensionsJson,
+        double passThreshold,
+        double needHumanThreshold,
+        int maxRetry,
+        int retryBackoffSec,
+        String status,
+        int version,
+        String createdByName,
+        LocalDateTime createdAt,
+        LocalDateTime updatedAt) {
+      this(id, name, scopeTaskId, scopeTaskTitle, promptTemplate, dimensionsJson, passThreshold,
+          needHumanThreshold, maxRetry, retryBackoffSec, status, version, null, createdByName,
+          createdAt, updatedAt);
+    }
+  }
 
   public record AiReviewJobRecord(
       long id,
