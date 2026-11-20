@@ -28,6 +28,12 @@ final class AiReviewExecutionSnapshot {
   ObjectNode capture(ModelConfig model, String systemPrompt, String userPrompt,
       JsonNode input, JsonNode rule, JsonNode outputSchema, String schemaName,
       AiReviewJobClaimResponse job) {
+    return capture(model, systemPrompt, userPrompt, input, rule, outputSchema, schemaName, job, null);
+  }
+
+  ObjectNode capture(ModelConfig model, String systemPrompt, String userPrompt,
+      JsonNode input, JsonNode rule, JsonNode outputSchema, String schemaName,
+      AiReviewJobClaimResponse job, JsonNode contextSnapshot) {
     ObjectNode root = mapper.createObjectNode();
     // v2：在 v1 基础上增加 verification 与 hashes.verification；attempts 仍只记录初审轮次。
     root.put("schemaVersion", 2);
@@ -66,6 +72,10 @@ final class AiReviewExecutionSnapshot {
     scoringBasis.set("policy", scoring);
     scoringBasis.set("rule", root.get("rule"));
     hashes.put("scoring", hash(scoringBasis));
+    if (contextSnapshot != null && !contextSnapshot.isNull()) {
+      root.set("context", contextSnapshot.deepCopy());
+      hashes.put("context", hash(root.get("context")));
+    }
     root.putArray("attempts");
     return root;
   }

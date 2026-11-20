@@ -56,6 +56,9 @@ class AiReviewServiceLeaseTest {
   @Mock
   private StateMachineService stateMachineService;
 
+  @Mock
+  private AiReviewFewShotRetriever fewShotRetriever;
+
   private AiReviewProperties properties;
   private AiReviewService service;
 
@@ -69,7 +72,8 @@ class AiReviewServiceLeaseTest {
         previewClient,
         stateMachineService,
         new ObjectMapper(),
-        properties);
+        properties,
+        fewShotRetriever);
     when(repository.lockJob(JOB_ID)).thenReturn(Optional.of(job("running", RUN_TOKEN, 0, 0)));
   }
 

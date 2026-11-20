@@ -8,4 +8,16 @@ public record AiReviewPreviewRequest(
     JsonNode rawPayload,
     JsonNode answerJson,
     JsonNode schemaSnapshot,
-    JsonNode ruleSnapshot) {}
+    JsonNode ruleSnapshot,
+    JsonNode contextSnapshot) {
+
+  public AiReviewPreviewRequest(
+      String mode,
+      String taskTitle,
+      JsonNode rawPayload,
+      JsonNode answerJson,
+      JsonNode schemaSnapshot,
+      JsonNode ruleSnapshot) {
+    this(mode, taskTitle, rawPayload, answerJson, schemaSnapshot, ruleSnapshot, null);
+  }
+}

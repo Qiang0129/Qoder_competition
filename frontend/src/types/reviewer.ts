@@ -7,6 +7,7 @@
  */
 
 import type { SchemaField, SchemaTab } from './schema';
+import type { AiReviewRetrievalContext } from './aiReview';
 
 export type ReviewDecision = 'APPROVE' | 'RETURN' | 'REVISE' | 'ESCALATE';
 
@@ -198,13 +199,16 @@ export interface AiReviewExecutionSnapshot {
     defaultPassThreshold: number;
     defaultNeedHumanThreshold: number;
   };
-  /** v1 为五类必填哈希;v2 追加可选的 verification 哈希 */
+  /** v1 为五类必填哈希;v2 追加可选的 verification 哈希,冻结检索上下文追加 context 哈希 */
   hashes: Record<'input' | 'rule' | 'prompt' | 'model' | 'scoring', string> & {
     verification?: string;
+    context?: string;
   };
   attempts: AiReviewExecutionAttempt[];
   /** v2 新增:第二阶段独立核验结果;旧历史结果或旧版本 Agent 缺省时为 undefined/null(v2 无须核验时也有 not_required 对象) */
   verification?: AiReviewVerification | null;
+  /** 冻结的 few-shot 检索上下文;旧历史结果或未启用检索时为 undefined/null */
+  context?: AiReviewRetrievalContext | null;
 }
 
 export interface AiReviewResult {

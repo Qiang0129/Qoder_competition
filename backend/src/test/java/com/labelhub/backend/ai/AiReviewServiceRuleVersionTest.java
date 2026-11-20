@@ -55,6 +55,9 @@ class AiReviewServiceRuleVersionTest {
   @Mock
   private StateMachineService stateMachineService;
 
+  @Mock
+  private AiReviewFewShotRetriever fewShotRetriever;
+
   private AiReviewService service;
 
   @BeforeEach
@@ -66,7 +69,8 @@ class AiReviewServiceRuleVersionTest {
         previewClient,
         stateMachineService,
         new ObjectMapper(),
-        new AiReviewProperties());
+        new AiReviewProperties(),
+        fewShotRetriever);
   }
 
   @Test

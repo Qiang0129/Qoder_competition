@@ -3,6 +3,7 @@ package com.labelhub.backend.ai;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -48,6 +49,9 @@ class AiReviewServicePreviewTest {
   @Mock
   private StateMachineService stateMachineService;
 
+  @Mock
+  private AiReviewFewShotRetriever fewShotRetriever;
+
   private AiReviewService service;
 
   @BeforeEach
@@ -59,7 +63,8 @@ class AiReviewServicePreviewTest {
         previewClient,
         stateMachineService,
         MAPPER,
-        new AiReviewProperties());
+        new AiReviewProperties(),
+        fewShotRetriever);
   }
 
   @Test
@@ -89,6 +94,58 @@ class AiReviewServicePreviewTest {
     assertThat(response.parsed()).isNotNull();
     assertThat(response.parsed().path("decision").asText()).isEqualTo("PASS");
     assertThat(response.usage().path("totalTokens").asInt()).isEqualTo(30);
+  }
+
+  @Test
+  void runModeValidatesContextBearingSnapshotAgainstPayload() throws Exception {
+    ObjectNode context = MAPPER.createObjectNode();
+    context.put("retrievalVersion", "lexical-few-shot-v1");
+    context.putArray("examples");
+    when(repository.findPreviewSample(ANNOTATION_ID)).thenReturn(Optional.of(sample()));
+    when(fewShotRetriever.retrieve(anyLong(), any(), any(), any(), any())).thenReturn(context);
+    when(previewClient.preview(any(JsonNode.class))).thenAnswer(invocation -> {
+      JsonNode payload = invocation.getArgument(0);
+      ObjectNode response = previewResponse();
+      ObjectNode parsed = (ObjectNode) response.get("parsed");
+      AiReviewExecutionSnapshots snapshots = new AiReviewExecutionSnapshots(MAPPER);
+      ObjectNode input = snapshots.input(payload.path("taskTitle").asText(),
+          payload.get("rawPayload"), payload.get("answerJson"), payload.get("schemaSnapshot"));
+      ObjectNode snapshot = AiReviewExecutionSnapshotFixtures.create(
+          MAPPER, input, payload.get("ruleSnapshot"), "preview");
+      ObjectNode v2 = AiReviewExecutionSnapshotFixtures.withVerification(
+          MAPPER, snapshot, input,
+          AiReviewExecutionSnapshotFixtures.verificationNotRequired(MAPPER));
+      ObjectNode withContext = AiReviewExecutionSnapshotFixtures.withContext(
+          MAPPER, v2, payload.get("contextSnapshot"));
+      parsed.set("executionSnapshot", withContext);
+      parsed.put("modelName", "model");
+      parsed.set("rawResponse", withContext.path("attempts").get(0).get("rawResponse"));
+      return response;
+    });
+
+    AiReviewRulePreviewResponse response = service.previewRule(ownerAuth(), request("run"));
+
+    assertThat(response.parsed()).isNotNull();
+    assertThat(response.parsed().path("decision").asText()).isEqualTo("PASS");
+    assertThat(response.parsed().path("executionSnapshot").path("context")
+        .path("retrievalVersion").asText()).isEqualTo("lexical-few-shot-v1");
+  }
+
+  @Test
+  void runModeLeavesLegacySnapshotWithoutContextUntouched() {
+    ObjectNode context = MAPPER.createObjectNode();
+    context.put("retrievalVersion", "lexical-few-shot-v1");
+    context.putArray("examples");
+    when(repository.findPreviewSample(ANNOTATION_ID)).thenReturn(Optional.of(sample()));
+    when(fewShotRetriever.retrieve(anyLong(), any(), any(), any(), any())).thenReturn(context);
+    ObjectNode response = previewResponse();
+    ((ObjectNode) response.get("parsed")).putObject("executionSnapshot").put("schemaVersion", 1);
+    when(previewClient.preview(any(JsonNode.class))).thenReturn(response);
+
+    AiReviewRulePreviewResponse result = service.previewRule(ownerAuth(), request("run"));
+
+    assertThat(result.parsed().path("executionSnapshot").path("schemaVersion").asInt()).isEqualTo(1);
+    assertThat(result.parsed().path("executionSnapshot").has("context")).isFalse();
   }
 
   @Test

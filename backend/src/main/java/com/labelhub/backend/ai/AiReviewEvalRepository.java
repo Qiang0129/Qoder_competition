@@ -25,10 +25,11 @@ public class AiReviewEvalRepository {
   public List<EvalSampleRecord> listSamples(long taskId, int limit) {
     return jdbcTemplate.query(
         """
-        SELECT s.annotation_id, s.human_decision
+        SELECT s.annotation_id, s.item_id, s.human_decision
         FROM (
           SELECT
             an.id AS annotation_id,
+            a.item_id,
             (
               SELECT hr.decision
               FROM human_reviews hr
@@ -56,6 +57,7 @@ public class AiReviewEvalRepository {
         """,
         (rs, rowNum) -> new EvalSampleRecord(
             rs.getLong("annotation_id"),
+            rs.getLong("item_id"),
             rs.getString("human_decision")),
         taskId,
         limit);
@@ -100,13 +102,22 @@ public class AiReviewEvalRepository {
   }
 
   public void createItem(long runId, long annotationId, long ruleId, int ruleVersion) {
+    createItem(runId, annotationId, ruleId, ruleVersion, null);
+  }
+
+  public void createItem(
+      long runId,
+      long annotationId,
+      long ruleId,
+      int ruleVersion,
+      String contextSnapshotJson) {
     jdbcTemplate.update(
         """
         INSERT INTO ai_review_eval_items
-          (run_id, annotation_id, rule_id, rule_version, status)
-        VALUES (?, ?, ?, ?, 'pending')
+          (run_id, annotation_id, rule_id, rule_version, status, context_snapshot_json)
+        VALUES (?, ?, ?, ?, 'pending', CAST(? AS JSON))
         """,
-        runId, annotationId, ruleId, ruleVersion);
+        runId, annotationId, ruleId, ruleVersion, contextSnapshotJson);
   }
 
   public Optional<EvalRunRecord> findRun(long runId) {
@@ -152,6 +163,7 @@ public class AiReviewEvalRepository {
           CAST(evidence_json AS CHAR) AS evidence_json,
           CAST(field_issues_json AS CHAR) AS field_issues_json,
           CAST(execution_snapshot_json AS CHAR) AS execution_snapshot_json,
+          CAST(context_snapshot_json AS CHAR) AS context_snapshot_json,
           input_tokens, output_tokens, total_tokens, latency_ms, error_summary
         FROM ai_review_eval_items
         WHERE run_id = ?
@@ -172,6 +184,7 @@ public class AiReviewEvalRepository {
           CAST(evidence_json AS CHAR) AS evidence_json,
           CAST(field_issues_json AS CHAR) AS field_issues_json,
           CAST(execution_snapshot_json AS CHAR) AS execution_snapshot_json,
+          CAST(context_snapshot_json AS CHAR) AS context_snapshot_json,
           input_tokens, output_tokens, total_tokens, latency_ms, error_summary
         FROM ai_review_eval_items
         WHERE run_id = ? AND status = 'pending'
@@ -379,6 +392,7 @@ public class AiReviewEvalRepository {
         toInteger(rs.getObject("total_tokens")),
         toInteger(rs.getObject("latency_ms")),
         rs.getString("error_summary"),
+        rs.getString("context_snapshot_json"),
         rs.getString("execution_snapshot_json"));
   }
 
@@ -394,7 +408,12 @@ public class AiReviewEvalRepository {
     return value == null ? null : ((Number) value).intValue();
   }
 
-  public record EvalSampleRecord(long annotationId, String humanDecision) {}
+  public record EvalSampleRecord(long annotationId, long itemId, String humanDecision) {
+
+    public EvalSampleRecord(long annotationId, String humanDecision) {
+      this(annotationId, 0L, humanDecision);
+    }
+  }
 
   public record EvalRunRecord(
       long id,
@@ -432,7 +451,18 @@ public class AiReviewEvalRepository {
       Integer totalTokens,
       Integer latencyMs,
       String errorSummary,
+      String contextSnapshotJson,
       String executionSnapshotJson) {
+
+    public EvalItemRecord(long id, long annotationId, int ruleVersion, String status,
+        String decision, Double totalScore, String scoresJson, String comment,
+        String riskFlagsJson, String evidenceJson, String fieldIssuesJson,
+        Integer inputTokens, Integer outputTokens, Integer totalTokens, Integer latencyMs,
+        String errorSummary, String executionSnapshotJson) {
+      this(id, annotationId, ruleVersion, status, decision, totalScore, scoresJson, comment,
+          riskFlagsJson, evidenceJson, fieldIssuesJson, inputTokens, outputTokens,
+          totalTokens, latencyMs, errorSummary, null, executionSnapshotJson);
+    }
 
     public EvalItemRecord(long id, long annotationId, int ruleVersion, String status,
         String decision, Double totalScore, String scoresJson, String comment,
@@ -441,7 +471,7 @@ public class AiReviewEvalRepository {
         String errorSummary) {
       this(id, annotationId, ruleVersion, status, decision, totalScore, scoresJson, comment,
           riskFlagsJson, evidenceJson, fieldIssuesJson, inputTokens, outputTokens,
-          totalTokens, latencyMs, errorSummary, null);
+          totalTokens, latencyMs, errorSummary, null, null);
     }
   }
 }

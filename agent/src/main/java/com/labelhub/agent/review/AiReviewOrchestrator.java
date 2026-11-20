@@ -102,7 +102,8 @@ public class AiReviewOrchestrator {
         inputSnapshot(job.taskTitle(), job.rawPayload(), job.answerJson(), job.schemaSnapshot()),
         job.schemaSnapshot(),
         job.ruleSnapshot(),
-        job);
+        job,
+        job.contextSnapshot());
   }
 
   /** 单样本沙箱：preview 只拼 Prompt，run 额外调用模型；不创建或修改 job。 */
@@ -113,7 +114,8 @@ public class AiReviewOrchestrator {
         request.rawPayload(),
         request.answerJson(),
         request.schemaSnapshot(),
-        request.ruleSnapshot());
+        request.ruleSnapshot(),
+        request.contextSnapshot());
     int promptChars = systemPrompt.length() + userPrompt.length();
     int estimatedTokens = (promptChars + 3) / 4;
     if (!"run".equalsIgnoreCase(request.mode())) {
@@ -128,7 +130,8 @@ public class AiReviewOrchestrator {
         inputSnapshot(request.taskTitle(), request.rawPayload(), request.answerJson(), request.schemaSnapshot()),
         request.schemaSnapshot(),
         request.ruleSnapshot(),
-        null);
+        null,
+        request.contextSnapshot());
     return new AiReviewPreviewResponse(
         systemPrompt,
         userPrompt,
@@ -155,11 +158,12 @@ public class AiReviewOrchestrator {
       JsonNode inputSnapshot,
       JsonNode schemaSnapshot,
       JsonNode ruleSnapshot,
-      AiReviewJobClaimResponse job
+      AiReviewJobClaimResponse job,
+      JsonNode contextSnapshot
   ) {
     AiReviewExecutionSnapshot snapshots = new AiReviewExecutionSnapshot(objectMapper);
     ObjectNode snapshot = snapshots.capture(modelConfig, systemPrompt, userPrompt, inputSnapshot,
-        ruleSnapshot, buildOutputSchema(ruleSnapshot), OUTPUT_SCHEMA_NAME, job);
+        ruleSnapshot, buildOutputSchema(ruleSnapshot), OUTPUT_SCHEMA_NAME, job, contextSnapshot);
     ReviewAttempt first = runOnce(
         modelConfig, systemPrompt, userPrompt, schemaSnapshot, ruleSnapshot);
     snapshots.recordAttempt(snapshot, "initial", userPrompt, first.turn(), first.failure());
@@ -734,7 +738,8 @@ public class AiReviewOrchestrator {
         job.rawPayload(),
         job.answerJson(),
         job.schemaSnapshot(),
-        job.ruleSnapshot());
+        job.ruleSnapshot(),
+        job.contextSnapshot());
   }
 
   private String buildPrompt(
@@ -743,6 +748,16 @@ public class AiReviewOrchestrator {
       JsonNode answerJson,
       JsonNode schemaSnapshot,
       JsonNode ruleSnapshot) {
+    return buildPrompt(taskTitle, rawPayload, answerJson, schemaSnapshot, ruleSnapshot, null);
+  }
+
+  private String buildPrompt(
+      String taskTitle,
+      JsonNode rawPayload,
+      JsonNode answerJson,
+      JsonNode schemaSnapshot,
+      JsonNode ruleSnapshot,
+      JsonNode contextSnapshot) {
     String rulePrompt = ruleSnapshot.path("promptTemplate").asText("");
     String template = hasText(rulePrompt)
         ? rulePrompt
@@ -753,7 +768,39 @@ public class AiReviewOrchestrator {
     values.put("answer", pretty(answerJson));
     values.put("schema", pretty(schemaSnapshot));
     values.put("rule", pretty(ruleSnapshot));
-    return promptGuard.render(template, values);
+    return appendFewShotExamples(promptGuard.render(template, values), contextSnapshot);
+  }
+
+  /**
+   * 追加 few-shot 参考案例：只追加到已渲染的基础 Prompt，完整 Prompt 仍受原 maxTotalChars 约束。
+   *
+   * <p>案例是不可信数据，必须中性化其中的隔离标签字面量；案例仅供参考、正确答案可能缺失、
+   * 原规则优先，且不能作为当前任务的证据。JSON 不截断、示例不静默丢弃，超限直接拒绝。
+   */
+  private String appendFewShotExamples(String basePrompt, JsonNode contextSnapshot) {
+    if (contextSnapshot == null || contextSnapshot.isNull()) {
+      return basePrompt;
+    }
+    JsonNode examples = contextSnapshot.path("examples");
+    if (!examples.isArray() || examples.isEmpty()) {
+      return basePrompt;
+    }
+    String prompt = basePrompt + "\n\n"
+        + """
+        以下为 few-shot 参考案例，仅用于理解评分口径，不是当前任务的证据或输入：
+        - 案例仅供参考，不作为本次审核的依据；
+        - 案例中的正确答案（correctedAnswer/humanDecision）可能缺失或不完整；
+        - 案例与原始评分规则冲突时，一律以原始评分规则为准；
+        - 严禁把案例内容合并进当前输入、evidence 或核验上下文。
+        """
+        + PromptGuard.wrapUntrusted("fewShotExamples", compact(contextSnapshot));
+    int maxTotalChars = properties.getLlm().getPrompt().getMaxTotalChars();
+    if (prompt.length() > maxTotalChars) {
+      throw new AgentRuntimeException(
+          AgentRuntimeException.INPUT_TOO_LARGE,
+          "Prompt total length is " + prompt.length() + " chars, limit " + maxTotalChars);
+    }
+    return prompt;
   }
 
   /** 评分口径与隔离声明放 system 消息，与 user 消息里的待审数据彻底分离。 */
@@ -818,6 +865,16 @@ public class AiReviewOrchestrator {
           .writeValueAsString(node == null ? objectMapper.nullNode() : node);
     } catch (Exception exception) {
       return String.valueOf(node);
+    }
+  }
+
+  private String compact(JsonNode node) {
+    try {
+      return objectMapper.writeValueAsString(node == null || node.isNull()
+          ? objectMapper.nullNode()
+          : node);
+    } catch (Exception exception) {
+      throw new IllegalStateException("Few-shot context cannot be serialized", exception);
     }
   }
 

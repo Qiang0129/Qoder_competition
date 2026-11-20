@@ -183,6 +183,14 @@ final class AiReviewExecutionSnapshotFixtures {
     }
   }
 
+  /** 给 v2 快照追加冻结上下文并刷新 hashes.context；调用前快照应已具备合法 verification 段。 */
+  static ObjectNode withContext(ObjectMapper mapper, ObjectNode snapshot, JsonNode context) {
+    snapshot.put("schemaVersion", 2);
+    snapshot.set("context", context.deepCopy());
+    refreshHashes(mapper, snapshot);
+    return snapshot;
+  }
+
   static void refreshHashes(ObjectMapper mapper, ObjectNode snapshot) {
     AiReviewExecutionSnapshots hashes = new AiReviewExecutionSnapshots(mapper);
     ObjectNode target = snapshot.putObject("hashes");
@@ -197,6 +205,9 @@ final class AiReviewExecutionSnapshotFixtures {
     refreshAttemptHashes(mapper, snapshot.path("verification"));
     if (snapshot.path("schemaVersion").asInt(0) >= 2) {
       target.put("verification", hashes.hash(snapshot.get("verification")));
+    }
+    if (snapshot.has("context") && !snapshot.get("context").isNull()) {
+      target.put("context", hashes.hash(snapshot.get("context")));
     }
     refreshAttemptHashes(mapper, snapshot);
   }

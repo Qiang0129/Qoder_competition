@@ -259,6 +259,60 @@ class AiReviewEvalExecutorTest {
     verify(evalRepository).finishRun(eq(RUN_ID), eq("completed"), anyString(), isNull());
   }
 
+  @Test
+  void contextItemSnapshotCarriesContextIntoStoredResult() throws Exception {
+    when(evalRepository.listPendingItems(RUN_ID)).thenReturn(List.of(pendingItemWithContext()));
+    when(previewClient.preview(any())).thenAnswer(invocation -> {
+      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      ObjectNode response = previewResponse();
+      ObjectNode parsed = (ObjectNode) response.get("parsed");
+      ObjectNode snapshot = v2SnapshotFromPayload(payload,
+          AiReviewExecutionSnapshotFixtures.verificationNotRequired(objectMapper));
+      ObjectNode withContext = AiReviewExecutionSnapshotFixtures.withContext(
+          objectMapper, snapshot, payload.get("contextSnapshot"));
+      parsed.set("executionSnapshot", withContext);
+      parsed.put("modelName", "model");
+      parsed.set("rawResponse", withContext.path("attempts").get(0).get("rawResponse"));
+      return response;
+    });
+
+    executor.execute(RUN_ID);
+
+    ArgumentCaptor<com.fasterxml.jackson.databind.JsonNode> sentPayload =
+        ArgumentCaptor.forClass(com.fasterxml.jackson.databind.JsonNode.class);
+    verify(previewClient).preview(sentPayload.capture());
+    assertThat(sentPayload.getValue().path("contextSnapshot").path("retrievalVersion").asText())
+        .isEqualTo("lexical-few-shot-v1");
+
+    ArgumentCaptor<String> storedSnapshot = ArgumentCaptor.forClass(String.class);
+    verify(evalRepository).markItemSuccess(eq(1L), eq("PASS"), eq(90.0), any(), any(), any(), any(),
+        any(), eq(10), eq(20), eq(30), eq(123), storedSnapshot.capture());
+    assertThat(objectMapper.readTree(storedSnapshot.getValue())
+        .path("context").path("retrievalVersion").asText()).isEqualTo("lexical-few-shot-v1");
+  }
+
+  @Test
+  void contextItemFailsWhenAgentOmitsContextFromSnapshot() throws Exception {
+    when(evalRepository.listPendingItems(RUN_ID)).thenReturn(List.of(pendingItemWithContext()));
+    when(previewClient.preview(any())).thenAnswer(invocation -> {
+      com.fasterxml.jackson.databind.JsonNode payload = invocation.getArgument(0);
+      ObjectNode response = previewResponse();
+      ObjectNode parsed = (ObjectNode) response.get("parsed");
+      // 快照合法但不携带上下文；item 已冻结上下文，缺失按当前 item 失败。
+      ObjectNode snapshot = v2SnapshotFromPayload(payload,
+          AiReviewExecutionSnapshotFixtures.verificationNotRequired(objectMapper));
+      parsed.set("executionSnapshot", snapshot);
+      parsed.put("modelName", "model");
+      parsed.set("rawResponse", snapshot.path("attempts").get(0).get("rawResponse"));
+      return response;
+    });
+
+    executor.execute(RUN_ID);
+
+    verify(evalRepository).markItemFailed(eq(1L), contains("INVALID_AI_REVIEW_SNAPSHOT"));
+    verify(evalRepository).advanceRun(RUN_ID, true);
+  }
+
   private ObjectNode previewResponse() {
     ObjectNode root = objectMapper.createObjectNode();
     ObjectNode parsed = root.putObject("parsed");
@@ -286,6 +340,13 @@ class AiReviewEvalExecutorTest {
     return new AiReviewEvalRepository.EvalItemRecord(
         1L, 10L, 1, "pending", null, null, null, null, null, null, null,
         null, null, null, null, null);
+  }
+
+  private static AiReviewEvalRepository.EvalItemRecord pendingItemWithContext() {
+    return new AiReviewEvalRepository.EvalItemRecord(
+        1L, 10L, 1, "pending", null, null, null, null, null, null, null,
+        null, null, null, null, null,
+        "{\"retrievalVersion\":\"lexical-few-shot-v1\",\"examples\":[]}", null);
   }
 
   private static AiReviewEvalRepository.EvalItemRecord successItem() {

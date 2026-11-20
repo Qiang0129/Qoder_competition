@@ -119,7 +119,9 @@ public class AiReviewEvalExecutor {
       AiReviewRepository.AiReviewRuleVersionRecord version = aiReviewRepository
           .findRuleVersion(run.ruleId(), item.ruleVersion())
           .orElseThrow(() -> new IllegalStateException("eval rule version is unavailable"));
-      JsonNode payload = buildPayload(sample, version);
+      // 执行器用 item 冻结的上下文，不重新检索；旧 item context=null 走无上下文路径。
+      JsonNode contextSnapshot = readNullableJson(item.contextSnapshotJson());
+      JsonNode payload = buildPayload(sample, version, contextSnapshot);
       JsonNode response = previewClient.preview(payload);
       JsonNode parsed = response.path("parsed");
       if (!parsed.isObject()) {
@@ -130,7 +132,7 @@ public class AiReviewEvalExecutor {
       JsonNode executionSnapshot = snapshots.validate(parsed.get("executionSnapshot"),
           snapshots.input(sample.taskTitle(), payload.get("rawPayload"), payload.get("answerJson"),
               payload.get("schemaSnapshot")),
-          payload.get("ruleSnapshot"), textOrNull(parsed, "modelName"), "preview");
+          payload.get("ruleSnapshot"), contextSnapshot, textOrNull(parsed, "modelName"), "preview");
       snapshots.validateResponse(executionSnapshot, parsed.get("rawResponse"));
       // A/B 与生产 complete 同口径：按实际 rule/scores 独立重算并应用核验守卫，不保存 Agent 传的 decision。
       ScoredDecision scored = applyVerificationGuard(executionSnapshot, payload.get("ruleSnapshot"),
@@ -203,7 +205,8 @@ public class AiReviewEvalExecutor {
 
   private JsonNode buildPayload(
       AiReviewRepository.PreviewSampleRecord sample,
-      AiReviewRepository.AiReviewRuleVersionRecord version) {
+      AiReviewRepository.AiReviewRuleVersionRecord version,
+      JsonNode contextSnapshot) {
     AiReviewRepository.AiReviewRuleRecord snapshotRule = new AiReviewRepository.AiReviewRuleRecord(
         version.ruleId(),
         version.name(),
@@ -228,6 +231,9 @@ public class AiReviewEvalExecutor {
     payload.set("answerJson", readJson(sample.answerJson()));
     payload.set("schemaSnapshot", readJson(sample.schemaSnapshotJson()));
     payload.set("ruleSnapshot", readJson(ruleSnapshot));
+    if (contextSnapshot != null && !contextSnapshot.isNull()) {
+      payload.set("contextSnapshot", contextSnapshot);
+    }
     return payload;
   }
 
@@ -239,6 +245,18 @@ public class AiReviewEvalExecutor {
       return objectMapper.readTree(json);
     } catch (Exception exception) {
       throw new IllegalStateException("stored json is invalid", exception);
+    }
+  }
+
+  /** 冻结上下文允许为 NULL（旧 item），与 readJson 的“空转对象”语义不同。 */
+  private JsonNode readNullableJson(String json) {
+    if (json == null || json.isBlank()) {
+      return null;
+    }
+    try {
+      return objectMapper.readTree(json);
+    } catch (Exception exception) {
+      throw new IllegalStateException("stored context json is invalid", exception);
     }
   }
 

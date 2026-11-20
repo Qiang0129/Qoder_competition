@@ -1,5 +1,6 @@
 package com.labelhub.backend.ai;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -9,6 +10,8 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -28,16 +31,19 @@ public class AiReviewEvalService {
   private final AiReviewEvalRepository evalRepository;
   private final AiReviewRepository aiReviewRepository;
   private final AiReviewEvalExecutor evalExecutor;
+  private final AiReviewFewShotRetriever fewShotRetriever;
   private final ObjectMapper objectMapper;
 
   public AiReviewEvalService(
       AiReviewEvalRepository evalRepository,
       AiReviewRepository aiReviewRepository,
       AiReviewEvalExecutor evalExecutor,
+      AiReviewFewShotRetriever fewShotRetriever,
       ObjectMapper objectMapper) {
     this.evalRepository = evalRepository;
     this.aiReviewRepository = aiReviewRepository;
     this.evalExecutor = evalExecutor;
+    this.fewShotRetriever = fewShotRetriever;
     this.objectMapper = objectMapper;
   }
 
@@ -83,9 +89,25 @@ public class AiReviewEvalService {
         sampleLimit,
         totalItems,
         operator.id());
+    // 创建事务内排除待评估整批 itemIds，避免 A/B 样本互相进入 few-shot 示例。
+    Set<Long> excludedItemIds = samples.stream()
+        .map(AiReviewEvalRepository.EvalSampleRecord::itemId)
+        .collect(Collectors.toSet());
     for (AiReviewEvalRepository.EvalSampleRecord sample : samples) {
-      evalRepository.createItem(runId, sample.annotationId(), ruleId, baselineVersion);
-      evalRepository.createItem(runId, sample.annotationId(), ruleId, candidateVersion);
+      AiReviewRepository.PreviewSampleRecord preview = aiReviewRepository
+          .findPreviewSample(sample.annotationId())
+          .orElseThrow(() -> new IllegalStateException("eval sample input is unavailable"));
+      // 对每条 annotation 用当前 input 检索一次，baseline/candidate 两条 item 共用同一冻结上下文。
+      String contextSnapshotJson = writeJson(fewShotRetriever.retrieve(
+          preview.taskId(),
+          excludedItemIds,
+          readJsonOrNull(preview.rawPayloadJson()),
+          readJsonOrNull(preview.answerJson()),
+          readJsonOrNull(preview.schemaSnapshotJson())));
+      evalRepository.createItem(
+          runId, sample.annotationId(), ruleId, baselineVersion, contextSnapshotJson);
+      evalRepository.createItem(
+          runId, sample.annotationId(), ruleId, candidateVersion, contextSnapshotJson);
     }
     submitAfterCommit(runId);
     return toRunResponse(evalRepository.findRun(runId)
@@ -228,6 +250,17 @@ public class AiReviewEvalService {
       return objectMapper.readTree(json);
     } catch (Exception exception) {
       return objectMapper.nullNode();
+    }
+  }
+
+  private String writeJson(JsonNode node) {
+    try {
+      return objectMapper.writeValueAsString(node);
+    } catch (JsonProcessingException exception) {
+      throw new ApiException(
+          HttpStatus.INTERNAL_SERVER_ERROR,
+          "AI_REVIEW_EVAL_CONTEXT_INVALID",
+          "evaluation context cannot be serialized");
     }
   }
 

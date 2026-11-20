@@ -498,6 +498,81 @@ class AiReviewExecutionSnapshotsTest {
     rejected(extraKey);
   }
 
+  @Test
+  void acceptsV2ContextMatchingTrustedContext() {
+    ObjectNode context = context();
+    ObjectNode root = v2WithContext(context);
+
+    assertThat(validateContext(root, context).path("context")).isEqualTo(context);
+  }
+
+  @Test
+  void rejectsV2ContextWithMissingOrTamperedHash() {
+    ObjectNode context = context();
+    ObjectNode missing = v2WithContext(context);
+    ((ObjectNode) missing.get("hashes")).remove("context");
+    rejectedWithContext(missing, context);
+
+    ObjectNode tampered = v2WithContext(context);
+    ((ObjectNode) tampered.get("hashes")).put("context", "0".repeat(64));
+    rejectedWithContext(tampered, context);
+  }
+
+  @Test
+  void rejectsV2ContextWhoseContentDiffersFromTrustedContext() {
+    ObjectNode context = context();
+    // 快照自洽（哈希覆盖当前内容），但与可信上下文的 canonical 哈希不一致。
+    ObjectNode root = v2WithContext(context);
+    ObjectNode other = context.deepCopy().put("retrievalVersion", "tampered");
+    rejectedWithContext(root, other);
+  }
+
+  @Test
+  void rejectsMissingContextWhenTrustedContextIsFrozen() {
+    ObjectNode v2 = AiReviewExecutionSnapshotFixtures.withVerification(
+        mapper, fixture(), input, AiReviewExecutionSnapshotFixtures.verificationNotRequired(mapper));
+    rejectedWithContext(v2, context());
+  }
+
+  @Test
+  void rejectsOrphanContextHashWithoutContextNode() {
+    ObjectNode v2 = AiReviewExecutionSnapshotFixtures.withVerification(
+        mapper, fixture(), input, AiReviewExecutionSnapshotFixtures.verificationNotRequired(mapper));
+    ((ObjectNode) v2.get("hashes")).put("context", snapshots.hash(context()));
+    rejectedWithContext(v2, null);
+  }
+
+  @Test
+  void rejectsV1CarryingContext() {
+    ObjectNode root = fixture();
+    root.set("context", context());
+    AiReviewExecutionSnapshotFixtures.refreshHashes(mapper, root);
+    rejectedWithContext(root, context());
+  }
+
+  private ObjectNode v2WithContext(ObjectNode context) {
+    ObjectNode v2 = AiReviewExecutionSnapshotFixtures.withVerification(
+        mapper, fixture(), input, AiReviewExecutionSnapshotFixtures.verificationNotRequired(mapper));
+    return AiReviewExecutionSnapshotFixtures.withContext(mapper, v2, context);
+  }
+
+  private ObjectNode context() {
+    ObjectNode context = mapper.createObjectNode();
+    context.put("retrievalVersion", "lexical-few-shot-v1");
+    context.putArray("examples");
+    return context;
+  }
+
+  private JsonNode validateContext(JsonNode candidate, JsonNode expectedContext) {
+    return snapshots.validate(candidate, input, rule, expectedContext, "model", "preview");
+  }
+
+  private void rejectedWithContext(JsonNode candidate, JsonNode expectedContext) {
+    assertThatThrownBy(() -> validateContext(candidate, expectedContext))
+        .isInstanceOfSatisfying(ApiException.class,
+            exception -> assertThat(exception.getCode()).isEqualTo("INVALID_AI_REVIEW_SNAPSHOT"));
+  }
+
   private ObjectNode fixture() {
     return AiReviewExecutionSnapshotFixtures.create(mapper, input, rule, "preview");
   }

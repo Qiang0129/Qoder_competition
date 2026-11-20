@@ -33,10 +33,13 @@ import { aiReviewApi } from '../../api/aiReview';
 import { getApiErrorMessage } from '../../api/client';
 import type {
   AiDecision,
+  AiReviewFewShotExample,
+  AiReviewFewShotHumanDecision,
   AiReviewJob,
   AiReviewJobStatus,
   AiReviewJobTimelineItem,
   AiReviewResult,
+  AiReviewRetrievalContext,
   AiReviewVerification,
 } from '../../types/aiReview';
 
@@ -92,6 +95,13 @@ const evidenceKindMeta: Record<EvidenceKind, { label: string; color: string }> =
   format: { label: '格式合规', color: 'orange' },
   safety: { label: '安全', color: 'green' },
   evidence: { label: '依据', color: 'default' },
+};
+
+/** few-shot 参考样本的人工裁决中文映射 */
+const fewShotHumanDecisionMeta: Record<AiReviewFewShotHumanDecision, { label: string; color: string }> = {
+  approve: { label: '通过', color: 'success' },
+  return: { label: '打回', color: 'error' },
+  revise: { label: '修订', color: 'warning' },
 };
 
 const defaultPromptSnapshot =
@@ -862,6 +872,14 @@ function JobDetailPanel({
                         ）
                       </Paragraph>
                     )}
+                    {/* 冻结检索上下文:few-shot 参考样本,缺 context 明确标注未记录 */}
+                    {result.executionSnapshot.context ? (
+                      <FewShotContextPanel context={result.executionSnapshot.context} />
+                    ) : (
+                      <Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
+                        相似样本参考：未记录
+                      </Paragraph>
+                    )}
                     <Collapse
                       size="small"
                       items={[
@@ -1060,6 +1078,126 @@ function VerificationPanel({ verification }: { verification: AiReviewVerificatio
       )}
     </div>
   );
+}
+
+/**
+ * 冻结检索上下文(few-shot 参考样本)展示。
+ * 仅作只读参考,不提供跳转至人工反馈页的链接;所有值走 React 文本/JSON 转义。
+ */
+function FewShotContextPanel({ context }: { context: AiReviewRetrievalContext }) {
+  const examples = context.examples ?? [];
+
+  return (
+    <div style={{ marginBottom: 8 }}>
+      <Space size={4} wrap style={{ marginBottom: 4 }}>
+        <Tag color="purple" style={{ borderRadius: 999 }}>相似样本参考</Tag>
+        <Tag>{context.retrievalVersion || '版本未提供'}</Tag>
+        <Tag>{examples.length} 例</Tag>
+      </Space>
+      {examples.length === 0 ? (
+        <Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
+          未命中参考样本。
+        </Paragraph>
+      ) : (
+        <>
+          <Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
+            以下为本次执行冻结检索到的历史人工裁决样本，仅供模型参考，不构成审核标准。
+          </Paragraph>
+          <Collapse
+            size="small"
+            items={examples.map((example, index) => {
+              const meta = fewShotHumanDecisionMeta[example.humanDecision] ?? {
+                label: example.humanDecision,
+                color: 'default',
+              };
+              return {
+                key: `${example.sampleId}-${example.humanReviewId}-${index}`,
+                label: (
+                  <Space size={6} wrap>
+                    <Text code style={{ fontSize: 12 }}>{example.sampleId}</Text>
+                    <Tag color={meta.color} style={{ borderRadius: 999 }}>{meta.label}</Tag>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      相似度 {formatSimilarity(example.score)}
+                    </Text>
+                  </Space>
+                ),
+                children: <FewShotExampleDetail example={example} />,
+              };
+            })}
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
+function FewShotExampleDetail({ example }: { example: AiReviewFewShotExample }) {
+  return (
+    <Space direction="vertical" size={8} style={{ width: '100%' }}>
+      <Text type="secondary" style={{ fontSize: 12 }}>
+        人工审核 {example.humanReviewId} · 题目 {example.itemId}
+      </Text>
+      <JsonField label="原始参考输入" value={example.referenceInput?.rawPayload} />
+      <JsonField label="原始答案" value={example.originalAnswer} />
+      <JsonField label="修订答案" value={example.correctedAnswer} emptyText="未提供正确答案" />
+      {example.reason ? (
+        <div>
+          <Text type="secondary" style={{ fontSize: 12 }}>理由：</Text>
+          <Paragraph style={{ fontSize: 12, marginBottom: 0, overflowWrap: 'anywhere' }}>
+            {example.reason}
+          </Paragraph>
+        </div>
+      ) : null}
+      {(example.errorTypes?.length ?? 0) > 0 && (
+        <Space size={4} wrap>
+          <Text type="secondary" style={{ fontSize: 12 }}>错误分类：</Text>
+          {example.errorTypes.map((type) => (
+            <Tag key={type} color="red" style={{ borderRadius: 999 }}>{type}</Tag>
+          ))}
+        </Space>
+      )}
+      {(example.fieldChanges?.length ?? 0) > 0 && (
+        <Space size={4} wrap>
+          <Text type="secondary" style={{ fontSize: 12 }}>字段变更：</Text>
+          {example.fieldChanges.map((change) => (
+            <Tag key={change} style={{ borderRadius: 999 }}>{change}</Tag>
+          ))}
+        </Space>
+      )}
+    </Space>
+  );
+}
+
+function JsonField({ label, value, emptyText = '未提供' }: { label: string; value: unknown; emptyText?: string }) {
+  const text = renderUnknownValue(value);
+  return (
+    <div>
+      <Text type="secondary" style={{ fontSize: 12 }}>{label}：</Text>
+      {text ? (
+        <pre className="ai-queue-prompt" style={{ marginTop: 4 }}>{text}</pre>
+      ) : (
+        <Text type="secondary" style={{ fontSize: 12 }}>{emptyText}</Text>
+      )}
+    </div>
+  );
+}
+
+/** 相似度百分比展示:score 约定 0-1,兼容后端直接返回百分比(>1)的口径 */
+function formatSimilarity(score: number): string {
+  if (!Number.isFinite(score)) return '-';
+  const percent = score >= 0 && score <= 1 ? Math.round(score * 100) : Math.round(score);
+  return `${percent}%`;
+}
+
+/** 只读字段渲染:字符串原样输出,对象/数组 JSON.stringify(2 空格),长内容交给 pre 换行 */
+function renderUnknownValue(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
 }
 
 function normalizeEvidence(evidence?: string[]): string[] {

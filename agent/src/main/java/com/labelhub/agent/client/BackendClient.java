@@ -48,7 +48,7 @@ public class BackendClient {
       boolean heartbeatEnabled = properties.getWorker().getHeartbeatIntervalMs() > 0;
       return postAuthorized(
           "/api/ai-review/jobs/claim-next",
-          new AiReviewJobClaimRequest(heartbeatEnabled),
+          new AiReviewJobClaimRequest(heartbeatEnabled, true),
           AiReviewJobClaimResponse.class);
     } catch (HttpClientErrorException exception) {
       if (exception.getStatusCode() == HttpStatus.NOT_FOUND) {

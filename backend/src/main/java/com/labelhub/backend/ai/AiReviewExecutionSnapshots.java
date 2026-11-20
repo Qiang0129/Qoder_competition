@@ -30,7 +30,7 @@ final class AiReviewExecutionSnapshots {
       "AGENT_OUTPUT_INVALID", "AGENT_RULE_INVALID", "AGENT_INPUT_TOO_LARGE", "AGENT_CALL_FAILED");
   private static final Set<String> ROOT_KEYS = Set.of("schemaVersion", "capturedAt", "source",
       "identity", "input", "rule", "prompt", "model", "scoring", "hashes", "attempts",
-      "verification");
+      "verification", "context");
   private static final Set<String> MODEL_KEYS = Set.of("endpoint", "useFullUrl", "model",
       "reasoningEffort", "wireApi", "timeoutMs");
   private static final Set<String> PROMPT_KEYS = Set.of("system", "user", "outputSchema",
@@ -42,7 +42,7 @@ final class AiReviewExecutionSnapshots {
   private static final Set<String> V1_HASH_KEYS = Set.of("input", "rule", "prompt", "model",
       "scoring");
   private static final Set<String> V2_HASH_KEYS = Set.of("input", "rule", "prompt", "model",
-      "scoring", "verification");
+      "scoring", "verification", "context");
   /** 证据引用数量上限，避免超大数组拖垮校验。 */
   private static final int MAX_EVIDENCE_ITEMS = 20;
   /** unavailable 原因上限：它应是稳定错误码/安全摘要，而不是异常堆栈。 */
@@ -56,7 +56,21 @@ final class AiReviewExecutionSnapshots {
 
   JsonNode validate(JsonNode snapshot, JsonNode expectedInput, JsonNode expectedRule,
       String modelName, String source) {
+    return validate(snapshot, expectedInput, expectedRule, null, modelName, source);
+  }
+
+  /**
+   * 校验快照时可携带冻结的 few-shot 上下文作为可信参照：
+   * 带 context 的快照必须为 v2、context 为对象、hashes.context 匹配且与可信上下文同 canonical 哈希；
+   * 无 context 时禁止孤立 hashes.context；期望有上下文时（DB/请求已冻结）缺失即拒绝。
+   */
+  JsonNode validate(JsonNode snapshot, JsonNode expectedInput, JsonNode expectedRule,
+      JsonNode expectedContext, String modelName, String source) {
+    boolean expectedContextPresent = expectedContext != null && !expectedContext.isNull();
     if (snapshot == null || snapshot.isNull()) {
+      if (expectedContextPresent) {
+        throw invalid();
+      }
       return null;
     }
     require(snapshot.isObject() && snapshot.toString().length() <= 2_000_000);
@@ -64,10 +78,11 @@ final class AiReviewExecutionSnapshots {
     JsonNode versionNode = snapshot.path("schemaVersion");
     require(versionNode.isIntegralNumber());
     int version = versionNode.asInt();
-    // v1 不携带 verification；v2 必须携带（缺失在下方核验段拒绝）。
+    // v1 不携带 verification 与 context；v2 必须携带 verification（缺失在下方核验段拒绝）。
     require(version == 1 || version == 2);
     if (version == 1) {
       require(!snapshot.has("verification"));
+      require(!snapshot.has("context"));
     }
     try {
       Instant.parse(snapshot.path("capturedAt").asText());
@@ -130,6 +145,7 @@ final class AiReviewExecutionSnapshots {
     scoringBasis.set("policy", policy);
     scoringBasis.set("rule", snapshot.get("rule"));
     require(hash(scoringBasis).equals(hashes.path("scoring").asText()));
+    validateContext(snapshot, version, hashes, expectedContext);
     // 初审 attempts 语义在 v1/v2 中保持不变：1～2 条，最后一条必须成功。
     JsonNode attempts = snapshot.path("attempts");
     require(attempts.isArray() && attempts.size() >= 1 && attempts.size() <= 2);
@@ -140,6 +156,29 @@ final class AiReviewExecutionSnapshots {
       require(hash(verification).equals(hashes.path("verification").asText()));
     }
     return snapshot.deepCopy();
+  }
+
+  /**
+   * 上下文段：v2 可选 root.context / hashes.context。
+   * 带上下文时必须是对象、版本至少 2、哈希自洽且与可信 DB/请求上下文的 canonical 哈希一致；
+   * 不带上下文时禁止残留孤立哈希；可信上下文已存在（已冻结）则不允许快照缺失上下文。
+   */
+  private void validateContext(JsonNode snapshot, int version, JsonNode hashes,
+      JsonNode expectedContext) {
+    boolean hasContext = snapshot.has("context") && !snapshot.get("context").isNull();
+    boolean hasContextHash = hashes.has("context");
+    boolean expectedContextPresent = expectedContext != null && !expectedContext.isNull();
+    if (hasContext) {
+      require(version >= 2);
+      require(snapshot.get("context").isObject());
+      require(hasContextHash);
+      require(hash(snapshot.get("context")).equals(hashes.path("context").asText()));
+      require(expectedContextPresent
+          && hash(snapshot.get("context")).equals(hash(expectedContext)));
+    } else {
+      require(!hasContextHash);
+      require(!expectedContextPresent);
+    }
   }
 
   /** 初审执行记录：phase 与 Prompt 关联、失败码白名单、最后一条成功。 */

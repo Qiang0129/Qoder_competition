@@ -36,6 +36,9 @@ class AiReviewServiceTokenTest {
   @Mock
   private StateMachineService stateMachineService;
 
+  @Mock
+  private AiReviewFewShotRetriever fewShotRetriever;
+
   private AiReviewService service;
 
   @BeforeEach
@@ -47,7 +50,8 @@ class AiReviewServiceTokenTest {
         previewClient,
         stateMachineService,
         new ObjectMapper(),
-        new AiReviewProperties());
+        new AiReviewProperties(),
+        fewShotRetriever);
   }
 
   @Test

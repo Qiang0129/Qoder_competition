@@ -312,6 +312,24 @@ public class AiReviewRepository {
   }
 
   public Optional<AiReviewJobRecord> findNextPendingJob() {
+    // 老 Agent 只能领取上下文尚未冻结的任务；已冻结的任务必须由声明支持上下文的 Agent 复检。
+    return queryJobs(
+        """
+        WHERE aj.status = 'pending'
+          AND aj.available_at <= CURRENT_TIMESTAMP
+          AND aj.context_snapshot_json IS NULL
+          AND an.status <> 'voided'
+          AND a.status <> 'voided'
+          AND t.deleted_at IS NULL
+        """,
+        List.of(),
+        "ORDER BY aj.available_at ASC, aj.id ASC LIMIT 1 FOR UPDATE SKIP LOCKED")
+        .stream()
+        .findFirst();
+  }
+
+  /** 声明支持上下文的 Agent：无论任务是否已冻结上下文都可领取，冻结值在领取事务里复用。 */
+  public Optional<AiReviewJobRecord> findNextPendingJobWithContext() {
     return queryJobs(
         """
         WHERE aj.status = 'pending'
@@ -376,6 +394,7 @@ public class AiReviewRepository {
           aj.id AS job_id,
           aj.annotation_id,
           t.id AS task_id,
+          a.item_id,
           t.title AS task_title,
           CAST(i.raw_payload AS CHAR) AS raw_payload_json,
           i.media_type,
@@ -383,7 +402,8 @@ public class AiReviewRepository {
           i.content_markdown,
           CAST(an.answer_json AS CHAR) AS answer_json,
           CAST(an.schema_snapshot_json AS CHAR) AS schema_snapshot_json,
-          CAST(aj.rule_snapshot_json AS CHAR) AS rule_snapshot_json
+          CAST(aj.rule_snapshot_json AS CHAR) AS rule_snapshot_json,
+          CAST(aj.context_snapshot_json AS CHAR) AS context_snapshot_json
         FROM ai_review_jobs aj
         JOIN annotations an ON an.id = aj.annotation_id
         JOIN assignments a ON a.id = an.assignment_id
@@ -395,6 +415,7 @@ public class AiReviewRepository {
             rs.getLong("job_id"),
             rs.getLong("annotation_id"),
             rs.getLong("task_id"),
+            rs.getLong("item_id"),
             rs.getString("task_title"),
             rs.getString("raw_payload_json"),
             rs.getString("media_type"),
@@ -402,7 +423,8 @@ public class AiReviewRepository {
             rs.getString("content_markdown"),
             rs.getString("answer_json"),
             rs.getString("schema_snapshot_json"),
-            rs.getString("rule_snapshot_json")),
+            rs.getString("rule_snapshot_json"),
+            rs.getString("context_snapshot_json")),
         jobId)
         .stream()
         .findFirst();
@@ -443,6 +465,19 @@ public class AiReviewRepository {
         WHERE id = ? AND status = 'running'
         """,
         leaseSeconds,
+        jobId);
+  }
+
+  /** 首次领取时冻结 few-shot 上下文；重试领取复用已冻结值，不再重算。 */
+  public int freezeJobContextSnapshot(long jobId, String contextSnapshotJson) {
+    return jdbcTemplate.update(
+        """
+        UPDATE ai_review_jobs
+        SET context_snapshot_json = CAST(? AS JSON),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        contextSnapshotJson,
         jobId);
   }
 
@@ -709,11 +744,12 @@ public class AiReviewRepository {
         """
         SELECT
           an.id,
-          CAST(an.answer_json AS CHAR) AS answer_json,
-          CAST(an.schema_snapshot_json AS CHAR) AS schema_snapshot_json,
-          CAST(i.raw_payload AS CHAR) AS raw_payload_json,
           t.id AS task_id,
-          t.title AS task_title
+          a.item_id,
+          t.title AS task_title,
+          CAST(i.raw_payload AS CHAR) AS raw_payload_json,
+          CAST(an.answer_json AS CHAR) AS answer_json,
+          CAST(an.schema_snapshot_json AS CHAR) AS schema_snapshot_json
         FROM annotations an
         JOIN assignments a ON a.id = an.assignment_id
         JOIN items i ON i.id = a.item_id
@@ -726,6 +762,7 @@ public class AiReviewRepository {
         (rs, rowNum) -> new PreviewSampleRecord(
             rs.getLong("id"),
             rs.getLong("task_id"),
+            rs.getLong("item_id"),
             rs.getString("task_title"),
             rs.getString("raw_payload_json"),
             rs.getString("answer_json"),
@@ -1035,6 +1072,7 @@ public class AiReviewRepository {
           aj.rule_id,
           COALESCE(r.name, JSON_UNQUOTE(JSON_EXTRACT(aj.rule_snapshot_json, '$.name'))) AS rule_name,
           CAST(aj.rule_snapshot_json AS CHAR) AS rule_snapshot_json,
+          CAST(aj.context_snapshot_json AS CHAR) AS context_snapshot_json,
           aj.status,
           aj.run_token,
           aj.retry_count,
@@ -1094,6 +1132,7 @@ public class AiReviewRepository {
         toLong(rs.getObject("rule_id")),
         rs.getString("rule_name"),
         rs.getString("rule_snapshot_json"),
+        rs.getString("context_snapshot_json"),
         rs.getString("status"),
         rs.getString("run_token"),
         rs.getInt("retry_count"),
@@ -1191,6 +1230,7 @@ public class AiReviewRepository {
       Long ruleId,
       String ruleName,
       String ruleSnapshotJson,
+      String contextSnapshotJson,
       String status,
       String runToken,
       int retryCount,
@@ -1207,12 +1247,48 @@ public class AiReviewRepository {
       Double totalScore,
       Integer inputTokens,
       Integer outputTokens,
-      Integer totalTokens) {}
+      Integer totalTokens) {
+
+    public AiReviewJobRecord(
+        long id,
+        long annotationId,
+        int revisionNo,
+        long taskId,
+        String taskTitle,
+        Integer itemIndex,
+        Integer itemTotal,
+        Long ruleId,
+        String ruleName,
+        String ruleSnapshotJson,
+        String status,
+        String runToken,
+        int retryCount,
+        int reclaimCount,
+        String errorSummary,
+        String cancelReason,
+        LocalDateTime availableAt,
+        LocalDateTime startedAt,
+        LocalDateTime finishedAt,
+        LocalDateTime leaseExpiresAt,
+        LocalDateTime createdAt,
+        LocalDateTime updatedAt,
+        String decision,
+        Double totalScore,
+        Integer inputTokens,
+        Integer outputTokens,
+        Integer totalTokens) {
+      this(id, annotationId, revisionNo, taskId, taskTitle, itemIndex, itemTotal, ruleId, ruleName,
+          ruleSnapshotJson, null, status, runToken, retryCount, reclaimCount, errorSummary,
+          cancelReason, availableAt, startedAt, finishedAt, leaseExpiresAt, createdAt, updatedAt,
+          decision, totalScore, inputTokens, outputTokens, totalTokens);
+    }
+  }
 
   public record AiReviewJobPayloadRecord(
       long jobId,
       long annotationId,
       long taskId,
+      long itemId,
       String taskTitle,
       String rawPayloadJson,
       String mediaType,
@@ -1220,7 +1296,25 @@ public class AiReviewRepository {
       String contentMarkdown,
       String answerJson,
       String schemaSnapshotJson,
-      String ruleSnapshotJson) {}
+      String ruleSnapshotJson,
+      String contextSnapshotJson) {
+
+    public AiReviewJobPayloadRecord(
+        long jobId,
+        long annotationId,
+        long taskId,
+        String taskTitle,
+        String rawPayloadJson,
+        String mediaType,
+        String mediaUrl,
+        String contentMarkdown,
+        String answerJson,
+        String schemaSnapshotJson,
+        String ruleSnapshotJson) {
+      this(jobId, annotationId, taskId, 0L, taskTitle, rawPayloadJson, mediaType, mediaUrl,
+          contentMarkdown, answerJson, schemaSnapshotJson, ruleSnapshotJson, null);
+    }
+  }
 
   public record AiReviewResultRecord(
       long id,
@@ -1323,8 +1417,20 @@ public class AiReviewRepository {
   public record PreviewSampleRecord(
       long annotationId,
       long taskId,
+      long itemId,
       String taskTitle,
       String rawPayloadJson,
       String answerJson,
-      String schemaSnapshotJson) {}
+      String schemaSnapshotJson) {
+
+    public PreviewSampleRecord(
+        long annotationId,
+        long taskId,
+        String taskTitle,
+        String rawPayloadJson,
+        String answerJson,
+        String schemaSnapshotJson) {
+      this(annotationId, taskId, 0L, taskTitle, rawPayloadJson, answerJson, schemaSnapshotJson);
+    }
+  }
 }

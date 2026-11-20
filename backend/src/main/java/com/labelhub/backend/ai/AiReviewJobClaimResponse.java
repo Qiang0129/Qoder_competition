@@ -11,4 +11,5 @@ public record AiReviewJobClaimResponse(
     JsonNode rawPayload,
     JsonNode answerJson,
     JsonNode schemaSnapshot,
-    JsonNode ruleSnapshot) {}
+    JsonNode ruleSnapshot,
+    JsonNode contextSnapshot) {}

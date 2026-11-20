@@ -46,6 +46,9 @@ class AiReviewServiceQualityTest {
   @Mock
   private StateMachineService stateMachineService;
 
+  @Mock
+  private AiReviewFewShotRetriever fewShotRetriever;
+
   private AiReviewService service;
 
   @BeforeEach
@@ -57,7 +60,8 @@ class AiReviewServiceQualityTest {
         previewClient,
         stateMachineService,
         new ObjectMapper(),
-        new AiReviewProperties());
+        new AiReviewProperties(),
+        fewShotRetriever);
   }
 
   /** 20. reviewedSamples 等于矩阵求和；弃权数取自出结论窗口，可与矩阵弃权行不同。 */

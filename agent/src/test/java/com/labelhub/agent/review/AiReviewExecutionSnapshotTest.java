@@ -3,6 +3,7 @@ package com.labelhub.agent.review;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.agent.runtime.AgentRuntimeException;
@@ -43,6 +44,68 @@ class AiReviewExecutionSnapshotTest {
     // capture 阶段（初审 attempts 已记录、verification 未写入）保持 v1 的五个哈希。
     assertThat(result.path("schemaVersion").asInt()).isEqualTo(2);
     assertThat(result.path("hashes").size()).isEqualTo(5);
+  }
+
+  @Test
+  void contextSnapshotIsStoredDeepCopiedAndHashed() throws Exception {
+    JsonNode context = mapper.readTree("""
+        {"retrievalVersion":"lexical-few-shot-v1",
+         "examples":[{"sampleId":"s1","humanReviewId":"h1","itemId":"i1","score":88,
+         "humanDecision":"PASS","errorTypes":[],"originalAnswer":"A","correctedAnswer":null,
+         "reason":"ok","fieldChanges":[],"referenceInput":{"rawPayload":{"stem":"原文"}}}]}
+        """);
+    String originalHash = snapshots.hash(context);
+    ObjectNode root = snapshots.capture(model("https://one.test/v1"), "system", "user",
+        mapper.createObjectNode(), mapper.createObjectNode(), mapper.createObjectNode(),
+        "labelhub_ai_review_result", null, context);
+    ((ObjectNode) context).put("retrievalVersion", "mutated");
+
+    assertThat(root.path("context").path("retrievalVersion").asText())
+        .isEqualTo("lexical-few-shot-v1");
+    assertThat(root.path("hashes").path("context").asText()).isEqualTo(originalHash);
+    assertThat(root.path("hashes").size()).isEqualTo(6);
+
+    ObjectNode verification = snapshots.notRequiredVerification();
+    snapshots.finalizeVerification(root, verification);
+    assertThat(root.path("hashes").size()).isEqualTo(7);
+    assertThat(root.path("hashes").path("context").asText()).isEqualTo(originalHash);
+  }
+
+  @Test
+  void contextHashIsFrozenAcrossFieldOrder() throws Exception {
+    JsonNode context = mapper.readTree(
+        "{\"examples\":[{\"sampleId\":\"s1\"}],\"retrievalVersion\":\"lexical-few-shot-v1\"}");
+    JsonNode reordered = mapper.readTree(
+        "{\"retrievalVersion\":\"lexical-few-shot-v1\",\"examples\":[{\"sampleId\":\"s1\"}]}");
+
+    assertThat(snapshots.hash(context)).isEqualTo(snapshots.hash(reordered));
+
+    ObjectNode root = snapshots.capture(model("https://one.test/v1"), "system", "user",
+        mapper.createObjectNode(), mapper.createObjectNode(), mapper.createObjectNode(),
+        "labelhub_ai_review_result", null, context);
+    assertThat(root.path("hashes").path("context").asText()).isEqualTo(snapshots.hash(reordered));
+  }
+
+  @Test
+  void emptyContextSnapshotIsStoredAndHashed() throws Exception {
+    JsonNode context = mapper.readTree("{\"retrievalVersion\":\"lexical-few-shot-v1\",\"examples\":[]}");
+    ObjectNode root = snapshots.capture(model("https://one.test/v1"), "system", "user",
+        mapper.createObjectNode(), mapper.createObjectNode(), mapper.createObjectNode(),
+        "labelhub_ai_review_result", null, context);
+
+    assertThat(root.path("context").path("examples").isEmpty()).isTrue();
+    assertThat(root.path("hashes").path("context").asText()).isEqualTo(snapshots.hash(context));
+  }
+
+  @Test
+  void nullContextSnapshotKeepsV2ShapeWithoutContext() {
+    ObjectNode root = snapshots.capture(model("https://one.test/v1"), "system", "user",
+        mapper.createObjectNode(), mapper.createObjectNode(), mapper.createObjectNode(),
+        "labelhub_ai_review_result", null);
+
+    assertThat(root.has("context")).isFalse();
+    assertThat(root.path("hashes").has("context")).isFalse();
+    assertThat(root.path("hashes").size()).isEqualTo(5);
   }
 
   @Test

@@ -55,6 +55,9 @@ class AiReviewServiceCompleteTest {
   @Mock
   private StateMachineService stateMachineService;
 
+  @Mock
+  private AiReviewFewShotRetriever fewShotRetriever;
+
   private final ObjectMapper objectMapper = new ObjectMapper();
   private AiReviewService service;
 
@@ -67,7 +70,8 @@ class AiReviewServiceCompleteTest {
         previewClient,
         stateMachineService,
         objectMapper,
-        new AiReviewProperties());
+        new AiReviewProperties(),
+        fewShotRetriever);
     when(repository.lockJob(JOB_ID)).thenReturn(Optional.of(job(RULE_SNAPSHOT)));
   }
 
@@ -331,6 +335,65 @@ class AiReviewServiceCompleteTest {
         any(), any(), any(), any(), any(), eq("model"), any(), any(), any(), any(), any());
   }
 
+  @Test
+  void frozenContextCompleteRequiresMatchingContextSnapshot() throws Exception {
+    ObjectNode context = contextNode();
+    ObjectNode snapshot = jobSnapshotWithContext(context);
+    when(repository.lockJob(JOB_ID)).thenReturn(Optional.of(jobWithContext(context.toString())));
+
+    service.complete(agentAuth(), JOB_ID, withSnapshot(snapshot, RUN_TOKEN, scores(85)));
+
+    verify(repository).createResult(eq(JOB_ID), any(), eq(85.0), eq("PASS"), any(),
+        any(), any(), any(), any(), any(), eq("model"), any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void frozenContextRejectsSnapshotWithoutContext() throws Exception {
+    ObjectNode context = contextNode();
+    // 快照本身是合法 v2，但不携带上下文；DB 已冻结上下文，必须拒绝。
+    ObjectNode snapshot = jobSnapshotWithVerification(
+        AiReviewExecutionSnapshotFixtures.verificationNotRequired(objectMapper));
+    when(repository.lockJob(JOB_ID)).thenReturn(Optional.of(jobWithContext(context.toString())));
+
+    assertThatThrownBy(() -> service.complete(agentAuth(), JOB_ID,
+        withSnapshot(snapshot, RUN_TOKEN, scores(85))))
+        .isInstanceOfSatisfying(ApiException.class,
+            failure -> assertThat(failure.getCode()).isEqualTo("INVALID_AI_REVIEW_SNAPSHOT"));
+    verify(repository, never()).markSucceeded(anyLong());
+  }
+
+  @Test
+  void frozenContextRejectsTamperedContextHash() throws Exception {
+    ObjectNode context = contextNode();
+    ObjectNode snapshot = jobSnapshotWithContext(context);
+    ObjectNode other = context.deepCopy().put("retrievalVersion", "tampered");
+    when(repository.lockJob(JOB_ID)).thenReturn(Optional.of(jobWithContext(other.toString())));
+
+    assertThatThrownBy(() -> service.complete(agentAuth(), JOB_ID,
+        withSnapshot(snapshot, RUN_TOKEN, scores(85))))
+        .isInstanceOfSatisfying(ApiException.class,
+            failure -> assertThat(failure.getCode()).isEqualTo("INVALID_AI_REVIEW_SNAPSHOT"));
+    verify(repository, never()).markSucceeded(anyLong());
+  }
+
+  private ObjectNode jobSnapshotWithContext(ObjectNode context) throws Exception {
+    ObjectNode snapshot = jobSnapshotWithVerification(
+        AiReviewExecutionSnapshotFixtures.verificationNotRequired(objectMapper));
+    when(repository.findJobPayload(JOB_ID)).thenReturn(Optional.of(
+        new AiReviewRepository.AiReviewJobPayloadRecord(
+            JOB_ID, ANNOTATION_ID, 33L, 55L, "标注质量校验",
+            "{\"question\":\"q\",\"answer\":\"answer-a\"}", "text", null, null,
+            "{\"answer\":\"answer-a\"}", "{}", RULE_SNAPSHOT, context.toString())));
+    return AiReviewExecutionSnapshotFixtures.withContext(objectMapper, snapshot, context);
+  }
+
+  private ObjectNode contextNode() {
+    ObjectNode context = objectMapper.createObjectNode();
+    context.put("retrievalVersion", "lexical-few-shot-v1");
+    context.putArray("examples");
+    return context;
+  }
+
   private ObjectNode jobSnapshotWithVerification(ObjectNode verification) throws Exception {
     when(repository.findJobPayload(JOB_ID)).thenReturn(Optional.of(
         new AiReviewRepository.AiReviewJobPayloadRecord(JOB_ID, ANNOTATION_ID, 33L, "标注质量校验",
@@ -405,6 +468,14 @@ class AiReviewServiceCompleteTest {
     return new AiReviewRepository.AiReviewJobRecord(
         JOB_ID, ANNOTATION_ID, 1, 33L, "标注质量校验", 1, 5, 7L, "默认质量预审规则", ruleSnapshot,
         "running", RUN_TOKEN, 0, 0, null, null,
+        now, now, null, now, now, now, null, null, null, null, null);
+  }
+
+  private static AiReviewRepository.AiReviewJobRecord jobWithContext(String contextSnapshotJson) {
+    LocalDateTime now = LocalDateTime.of(2026, 11, 16, 10, 0);
+    return new AiReviewRepository.AiReviewJobRecord(
+        JOB_ID, ANNOTATION_ID, 1, 33L, "标注质量校验", 1, 5, 7L, "默认质量预审规则", RULE_SNAPSHOT,
+        contextSnapshotJson, "running", RUN_TOKEN, 0, 0, null, null,
         now, now, null, now, now, now, null, null, null, null, null);
   }
 

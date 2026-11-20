@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -63,6 +64,7 @@ public class AiReviewService {
   private final StateMachineService stateMachineService;
   private final ObjectMapper objectMapper;
   private final AiReviewProperties aiReviewProperties;
+  private final AiReviewFewShotRetriever fewShotRetriever;
   private final AiReviewScoringPolicy scoringPolicy = new AiReviewScoringPolicy();
   private final AiReviewVerificationPolicy verificationPolicy = new AiReviewVerificationPolicy();
 
@@ -73,7 +75,8 @@ public class AiReviewService {
       AiReviewPreviewClient previewClient,
       StateMachineService stateMachineService,
       ObjectMapper objectMapper,
-      AiReviewProperties aiReviewProperties) {
+      AiReviewProperties aiReviewProperties,
+      AiReviewFewShotRetriever fewShotRetriever) {
     this.aiReviewRepository = aiReviewRepository;
     this.aiReviewQualityRepository = aiReviewQualityRepository;
     this.annotationRepository = annotationRepository;
@@ -81,6 +84,7 @@ public class AiReviewService {
     this.stateMachineService = stateMachineService;
     this.objectMapper = objectMapper;
     this.aiReviewProperties = aiReviewProperties;
+    this.fewShotRetriever = fewShotRetriever;
   }
 
   public PageResponse<AiReviewRuleResponse> listRules(
@@ -348,14 +352,26 @@ public class AiReviewService {
         LocalDateTime.now(),
         LocalDateTime.now());
     String ruleSnapshot = writeRuleSnapshot(draft);
+    JsonNode rawPayload = readJson(sample.rawPayloadJson());
+    JsonNode answerJson = readJson(sample.answerJson());
+    JsonNode schemaSnapshot = readJson(sample.schemaSnapshotJson());
+    // 预览用当前 sample 的 task/item 检索一次；检索器返回完整对象（含空 examples）。
+    JsonNode contextSnapshot = fewShotRetriever.retrieve(
+        sample.taskId(), Set.of(sample.itemId()), rawPayload, answerJson, schemaSnapshot);
     ObjectNode payload = objectMapper.createObjectNode();
     payload.put("mode", mode);
     payload.put("taskTitle", sample.taskTitle());
-    payload.set("rawPayload", readJson(sample.rawPayloadJson()));
-    payload.set("answerJson", readJson(sample.answerJson()));
-    payload.set("schemaSnapshot", readJson(sample.schemaSnapshotJson()));
+    payload.set("rawPayload", rawPayload);
+    payload.set("answerJson", answerJson);
+    payload.set("schemaSnapshot", schemaSnapshot);
     payload.set("ruleSnapshot", readJson(ruleSnapshot));
+    payload.set("contextSnapshot", contextSnapshot);
     JsonNode response = previewClient.preview(payload);
+    // mode=run 且 Agent 返回含 context 的 v2 快照时，按 payload 核验内容与哈希；
+    // 无 context 的快照保持旧预览读取路径，绝不把上下文注入老快照。
+    if ("run".equals(mode)) {
+      validateRunContextSnapshot(response, payload);
+    }
     log.info(
         "ai review preview requested, ruleName={}, annotationId={}, mode={}, operatorId={}",
         valid.name(),
@@ -540,7 +556,10 @@ public class AiReviewService {
       Authentication authentication,
       AiReviewJobClaimRequest request) {
     AuthenticatedUser operator = requireAiOperator(authentication);
-    AiReviewRepository.AiReviewJobRecord job = aiReviewRepository.findNextPendingJob()
+    boolean contextEnabled = request != null && Boolean.TRUE.equals(request.contextSnapshotEnabled());
+    AiReviewRepository.AiReviewJobRecord job = (contextEnabled
+        ? aiReviewRepository.findNextPendingJobWithContext()
+        : aiReviewRepository.findNextPendingJob())
         .orElseThrow(() -> new ApiException(
             HttpStatus.NOT_FOUND,
             "AI_REVIEW_JOB_NOT_FOUND",
@@ -568,6 +587,23 @@ public class AiReviewService {
             HttpStatus.NOT_FOUND,
             "AI_REVIEW_JOB_NOT_FOUND",
             "ai review job payload not found"));
+    JsonNode contextSnapshot = null;
+    if (contextEnabled) {
+      String frozen = payload.contextSnapshotJson();
+      if (frozen != null && !frozen.isBlank()) {
+        // 重试复用已冻结的 JSON，不重新检索。
+        contextSnapshot = readJson(frozen);
+      } else {
+        // 首次支持上下文的 claim：在现 job 锁事务内检索（排除当前 itemId）并持久化。
+        contextSnapshot = fewShotRetriever.retrieve(
+            payload.taskId(),
+            Set.of(payload.itemId()),
+            buildRawPayload(payload),
+            readJson(payload.answerJson()),
+            readJson(payload.schemaSnapshotJson()));
+        aiReviewRepository.freezeJobContextSnapshot(job.id(), writeJson(contextSnapshot));
+      }
+    }
     return new AiReviewJobClaimResponse(
         toResponse(running),
         Long.toString(payload.taskId()),
@@ -577,7 +613,8 @@ public class AiReviewService {
         buildRawPayload(payload),
         readJson(payload.answerJson()),
         readJson(payload.schemaSnapshotJson()),
-        normalizeRuleSnapshot(payload.ruleSnapshotJson()));
+        normalizeRuleSnapshot(payload.ruleSnapshotJson()),
+        contextSnapshot);
   }
 
   /** 心跳续租。高频操作，不写审计，只延长 lease_expires_at。 */
@@ -620,17 +657,25 @@ public class AiReviewService {
     logModelScoringOverride(job, request, scoring);
 
     JsonNode executionSnapshot = request == null ? null : request.executionSnapshot();
-    if (executionSnapshot != null && !executionSnapshot.isNull()) {
+    String modelName = request == null ? null : request.modelName();
+    JsonNode responseJson = request == null ? null : request.responseJson();
+    String frozenContextJson = job.contextSnapshotJson();
+    boolean contextFrozen = frozenContextJson != null && !frozenContextJson.isBlank();
+    // 已冻结上下文的任务必须收到带匹配 context/hash 的快照；旧 Agent 无 DB 上下文时维持现状。
+    if ((executionSnapshot != null && !executionSnapshot.isNull()) || contextFrozen) {
       AiReviewRepository.AiReviewJobPayloadRecord payload = aiReviewRepository.findJobPayload(job.id())
           .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND,
               "AI_REVIEW_JOB_NOT_FOUND", "ai review job payload not found"));
+      JsonNode expectedContext = contextFrozen ? readJson(frozenContextJson) : null;
       AiReviewExecutionSnapshots snapshots = new AiReviewExecutionSnapshots(objectMapper);
       executionSnapshot = snapshots.validate(executionSnapshot,
           snapshots.input(payload.taskTitle(), buildRawPayload(payload), readJson(payload.answerJson()),
               readJson(payload.schemaSnapshotJson())),
-          ruleSnapshot, request.modelName(), "job");
-      snapshots.validateIdentity(executionSnapshot, payload.taskId(), payload.annotationId(), job.id());
-      snapshots.validateResponse(executionSnapshot, request.responseJson());
+          ruleSnapshot, expectedContext, modelName, "job");
+      if (executionSnapshot != null && !executionSnapshot.isNull()) {
+        snapshots.validateIdentity(executionSnapshot, payload.taskId(), payload.annotationId(), job.id());
+        snapshots.validateResponse(executionSnapshot, responseJson);
+      }
     }
 
     // 独立判定是否必须核验，并应用核验守卫：不信任 Agent 上报的 required 与 decision。
@@ -1254,6 +1299,25 @@ public class AiReviewService {
         ? ""
         : " · " + normalizeDisplayText(record.comment());
     return "结论: " + record.decision() + " · 分数 " + score + comment;
+  }
+
+  /** 预览 run 模式下，仅对含 context 的 v2 快照做内容与哈希核验；旧快照保持原样读取。 */
+  private void validateRunContextSnapshot(JsonNode response, ObjectNode payload) {
+    JsonNode parsed = response.path("parsed");
+    JsonNode executionSnapshot = parsed.get("executionSnapshot");
+    if (executionSnapshot == null || !executionSnapshot.isObject()
+        || !executionSnapshot.hasNonNull("context")) {
+      return;
+    }
+    AiReviewExecutionSnapshots snapshots = new AiReviewExecutionSnapshots(objectMapper);
+    snapshots.validate(
+        executionSnapshot,
+        snapshots.input(payload.path("taskTitle").asText(), payload.get("rawPayload"),
+            payload.get("answerJson"), payload.get("schemaSnapshot")),
+        payload.get("ruleSnapshot"),
+        payload.get("contextSnapshot"),
+        parsed.path("modelName").asText(null),
+        "preview");
   }
 
   private ObjectNode buildRawPayload(AiReviewRepository.AiReviewJobPayloadRecord payload) {

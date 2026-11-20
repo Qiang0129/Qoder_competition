@@ -10,6 +10,34 @@ import type { AiDecision, AiReviewExecutionSnapshot, AiReviewFieldIssue, AiRevie
 
 export type { AiDecision, AiReviewResult, AiReviewExecutionSnapshot, AiReviewVerification };
 
+/* ========== 冻结检索上下文(few-shot 参考样本)= ========== */
+
+/** 历史人工裁决类型(小写,对齐线上人工审核动作 APPROVE/RETURN/REVISE) */
+export type AiReviewFewShotHumanDecision = 'approve' | 'return' | 'revise';
+
+/** 单条被冻结进执行快照的 few-shot 参考样本 */
+export interface AiReviewFewShotExample {
+  sampleId: string;
+  humanReviewId: string;
+  itemId: string;
+  /** 与当前样本的相似度评分;前端展示为相似度百分比 */
+  score: number;
+  humanDecision: AiReviewFewShotHumanDecision;
+  errorTypes: string[];
+  originalAnswer: unknown;
+  /** null 表示历史人工审核未提供正确答案(仅打回/修订备注,无修订答案) */
+  correctedAnswer: unknown | null;
+  reason: string;
+  fieldChanges: string[];
+  referenceInput: { rawPayload: unknown };
+}
+
+/** 执行快照中冻结的检索上下文;生产结果与离线 A/B 读取同一 DTO */
+export interface AiReviewRetrievalContext {
+  retrievalVersion: string;
+  examples: AiReviewFewShotExample[];
+}
+
 /** 规则启停状态 */
 export type AiReviewRuleStatus = 'enabled' | 'disabled';
 
