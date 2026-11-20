@@ -32,7 +32,7 @@ public final class AssistantRuntimePlugins implements IToolRuntimePort, AutoClos
   private static String group(String name) {
     return switch (name) {
       case "ask_user_question" -> "interaction";
-      case "load_skill", "propose_skill" -> "skills";
+      case "load_skill", "read_skill_resource", "propose_skill" -> "skills";
       case "propose_patches" -> "proposals";
       case "search_history", "read_history_event" -> "history";
       case "delegate_review", "subagent", "fork_agent" -> "review";

@@ -43,6 +43,17 @@ public record AssistantToolScope(
     return new AssistantToolScope(task, ROLE_MAIN, permissions, null);
   }
 
+  /** 同一轮只允许收窄任务能力，不能把 backend 权限重新放大。 */
+  public AssistantToolScope forTaskMode(String mode) {
+    if ("review".equals(mode)) return this;
+    Set<String> basic = new java.util.LinkedHashSet<>(Set.of(
+        "get_assignment_brief", "get_item_content", "get_form_schema", "get_current_draft",
+        "validate_draft_answer", "load_skill", "read_skill_resource", "get_rework_feedback",
+        "ask_user_question", "propose_patches", "read_tool_result", "submit_findings"));
+    if (allowedTools != null) basic.retainAll(allowedTools);
+    return new AssistantToolScope(task, role, permissions, basic);
+  }
+
   public boolean isMain() {
     return ROLE_MAIN.equals(role);
   }

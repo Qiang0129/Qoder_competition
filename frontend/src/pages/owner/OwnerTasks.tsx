@@ -94,6 +94,7 @@ interface PublishFormValues {
   aiReviewRuleId?: string;
   /** 是否为标注员开启 LLM 标注助手 */
   llmAssistEnabled?: boolean;
+  assistantMode?: 'auto' | 'basic' | 'review';
 }
 
 interface AllocationFormValue {
@@ -172,6 +173,7 @@ const publishFormFieldTabs: Record<string, string> = {
   aiReviewEnabled: 'basic',
   aiReviewRuleId: 'basic',
   llmAssistEnabled: 'basic',
+  assistantMode: 'basic',
   datasetId: 'scope',
   itemSelectionMode: 'scope',
   selectedItemIds: 'scope',
@@ -931,6 +933,7 @@ export default function OwnerTasks() {
       aiReviewEnabled: row?.aiReviewEnabled ?? true,
       aiReviewRuleId: row?.aiReviewRuleId ?? aiRules[0]?.ruleId,
       llmAssistEnabled: row ? row.llmAssistEnabled ?? false : true,
+      assistantMode: row?.assistantMode ?? 'auto',
     };
   }
 
@@ -1014,6 +1017,7 @@ export default function OwnerTasks() {
       aiReviewEnabled: values.aiReviewEnabled ?? true,
       aiReviewRuleId: values.aiReviewEnabled === false ? undefined : values.aiReviewRuleId,
       llmAssistEnabled: values.llmAssistEnabled ?? true,
+      assistantMode: values.assistantMode ?? 'auto',
       status,
     };
   }
@@ -1799,6 +1803,14 @@ export default function OwnerTasks() {
                         </Form.Item>
                       </Col>
                     </Row>
+                    <Form.Item label="标注助手能力" name="assistantMode"
+                      extra="自动：超过 3 个作答字段或含 JSON 字段时启用复核。基础模式保留读题、规范、提问和字段建议；复核模式增加历史检索、规范草稿和只读子 Agent。">
+                      <Select options={[
+                        { value: 'auto', label: '自动（按表单复杂度）' },
+                        { value: 'basic', label: '基础标注' },
+                        { value: 'review', label: '复杂标注与复核' },
+                      ]} />
+                    </Form.Item>
                     {selectedAiReviewEnabled !== false ? (
                       <Form.Item
                         label="AI 预审规则"

@@ -55,17 +55,6 @@ public class LabelerAssistantAgentService {
   /** 补充指令的长度上限；与首轮的提问保持同一口径。 */
   private static final int MAX_STEER_LENGTH = 500;
 
-  /**
-   * 下发给 agent 的能力边界。
-   *
-   * 到这里请求已通过作业归属、可编辑与助手开关校验，所以五项具名能力都可授予；
-   * review 只派发只读子 Agent（并发、步骤与调用次数由 agent 侧预算限制），
-   * 不会替标注员写入任何数据。保留列表形式是为了以后能按任务策略收紧
-   * （例如只读作业不授予 propose）。
-   */
-  private static final List<String> DEFAULT_PERMISSIONS = List.of(
-      "read", "interact", "propose", "history", "skill", "review");
-
   private final LabelerAssistantSnapshotService snapshotService;
   private final LabelerAssistantService legacyService;
   private final AgentAssistantProperties properties;
@@ -619,7 +608,13 @@ public class LabelerAssistantAgentService {
     root.put("question", context.question());
 
     ArrayNode permissions = root.putArray("permissions");
-    DEFAULT_PERMISSIONS.forEach(permissions::add);
+    JsonNode metadata;
+    try { metadata = objectMapper.readTree(assignment.rewardRuleJson() == null ? "{}" : assignment.rewardRuleJson()); }
+    catch (IOException invalidMetadata) { metadata = objectMapper.createObjectNode(); }
+    String assistantMode = AssistantTaskCapabilities.resolve(
+        metadata == null ? objectMapper.createObjectNode() : metadata, context.fields());
+    root.put("assistantMode", assistantMode);
+    AssistantTaskCapabilities.permissions(assistantMode).forEach(permissions::add);
 
     ArrayNode history = root.putArray("history");
     for (AssistantMessageRequest item : context.history()) {
@@ -632,6 +627,7 @@ public class LabelerAssistantAgentService {
     root.set("fields", context.fields());
     root.set("draftAnswer", context.draftAnswer());
     root.set("latestAnswer", context.latestAnswer());
+    root.set("rework", context.rework());
 
     try {
       return objectMapper.writeValueAsString(root);

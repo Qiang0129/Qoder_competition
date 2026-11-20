@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.agent.zfr.assistant.model.AssignmentSnapshot;
+import com.labelhub.agent.zfr.assistant.patch.AssistantEvidence;
 
 /**
  * 读取原题数据（已脱敏）。
@@ -43,6 +44,8 @@ public final class GetItemContentTool extends AbstractSnapshotTool {
       result.set("content", snapshot.maskedRawPayload());
     }
 
+    result.set("evidenceSources", AssistantEvidence.sources(snapshot, objectMapper));
+    result.put("evidenceHint", "excerpt 仅为可引用原文片段，位置相对 content；图片/视频地址不构成内容证据");
     return toJson(result);
   }
 }

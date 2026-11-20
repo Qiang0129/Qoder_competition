@@ -42,6 +42,7 @@ export interface OwnerTask {
    *   - 关闭时(默认),标注员看不到助手入口,适合人类偏好对比等需要纯主观判断、避免污染的任务。
    */
   llmAssistEnabled?: boolean;
+  assistantMode?: 'auto' | 'basic' | 'review';
 }
 
 export interface TaskUserAllocation {
@@ -75,6 +76,7 @@ export interface CreateOwnerTaskRequest {
   aiReviewRuleId?: string;
   /** 是否为标注员开启 LLM 标注助手(参见 OwnerTask.llmAssistEnabled 注释) */
   llmAssistEnabled?: boolean;
+  assistantMode?: 'auto' | 'basic' | 'review';
   itemSelectionMode?: OwnerItemSelectionMode;
   selectedItemIds?: string[];
   labelerAllocations?: TaskUserAllocation[];

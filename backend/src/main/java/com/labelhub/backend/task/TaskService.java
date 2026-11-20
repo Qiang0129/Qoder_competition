@@ -488,7 +488,10 @@ public class TaskService {
             ? fallbackMetadata.resolvedItemSelectionMode()
             : normalizeItemSelectionMode(request.itemSelectionMode()),
         resolveTaskType(request),
-        resolveRewardPerItem(request.reward()));
+        resolveRewardPerItem(request.reward()),
+        request.assistantMode() == null
+            ? (fallbackMetadata == null ? "auto" : fallbackMetadata.resolvedAssistantMode())
+            : request.assistantMode());
   }
 
   private AiReviewRuleSelection resolveAiReviewRuleSelection(
@@ -1004,7 +1007,8 @@ public class TaskService {
         metadata.resolvedAiReviewEnabled(),
         metadata.aiReviewRuleId() == null ? null : Long.toString(metadata.aiReviewRuleId()),
         metadata.aiReviewRuleName(),
-        metadata.resolvedLlmAssistEnabled());
+        metadata.resolvedLlmAssistEnabled(),
+        metadata.resolvedAssistantMode());
   }
 
   private MarketTaskResponse toMarketResponse(TaskRecord record, long currentUserId) {
@@ -1554,7 +1558,8 @@ public class TaskService {
         false,
         "all",
         "Annotation Task",
-        null);
+        null,
+        "auto");
   }
 
   private String normalizeState(String state, String defaultState, Set<String> allowedStates) {

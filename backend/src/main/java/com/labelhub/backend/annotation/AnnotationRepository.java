@@ -248,6 +248,32 @@ public class AnnotationRepository {
         labelerId);
   }
 
+  /** 只读取当前退回版本最后一次人工裁决，防止串入旧版本的打回意见。 */
+  public Optional<AssistantReworkRecord> findCurrentAssistantRework(long assignmentId) {
+    return jdbcTemplate.query(
+        """
+        SELECT an.id, an.revision_no, CAST(an.answer_json AS CHAR) AS answer_json,
+               hr.reason
+        FROM assignments a
+        JOIN annotations an ON an.assignment_id = a.id
+        JOIN human_reviews hr ON hr.annotation_id = an.id
+        WHERE a.id = ? AND a.status = 'returned'
+          AND an.status <> 'voided'
+          AND an.id = (SELECT latest.id FROM annotations latest
+                       WHERE latest.assignment_id = a.id AND latest.status <> 'voided'
+                       ORDER BY latest.revision_no DESC, latest.id DESC LIMIT 1)
+          AND hr.id = (SELECT review.id FROM human_reviews review
+                       WHERE review.annotation_id = an.id
+                       ORDER BY review.round_no DESC, review.created_at DESC, review.id DESC LIMIT 1)
+          AND LOWER(hr.decision) IN ('return', 'returned', 'reject', 'rejected')
+        LIMIT 1
+        """,
+        (rs, rowNum) -> new AssistantReworkRecord(rs.getLong("id"), rs.getInt("revision_no"),
+            rs.getString("answer_json"), rs.getString("reason")), assignmentId).stream().findFirst();
+  }
+
+  public record AssistantReworkRecord(long annotationId, int revision, String answerJson, String reason) {}
+
   public Optional<String> findLatestReturnReason(long assignmentId) {
     return jdbcTemplate.query(
         """

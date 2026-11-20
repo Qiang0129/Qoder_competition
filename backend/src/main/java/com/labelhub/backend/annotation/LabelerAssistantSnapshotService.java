@@ -93,7 +93,8 @@ public class LabelerAssistantSnapshotService {
         buildRawPayload(assignment),
         loadFields(assignment),
         loadDraftAnswer(assignment),
-        loadLatestAnswer(assignment));
+        loadLatestAnswer(assignment),
+        loadRework(assignment));
   }
 
   /** 未保存草稿必须属于页面加载的模板版本，防止旧表单套用新字段。 */
@@ -255,6 +256,21 @@ public class LabelerAssistantSnapshotService {
     return annotationRepository.findDraft(assignment.assignmentId())
         .map(draft -> readJson(draft.answerJson()))
         .orElseGet(objectMapper::nullNode);
+  }
+
+  private JsonNode loadRework(AssignmentItemRecord assignment) {
+    ObjectNode result = objectMapper.createObjectNode();
+    if (!"returned".equals(normalize(assignment.assignmentStatus()))) return result;
+    result.put("returned", true);
+    if (assignment.resubmitDeadline() != null)
+      result.put("resubmitDeadline", assignment.resubmitDeadline().toString());
+    annotationRepository.findCurrentAssistantRework(assignment.assignmentId()).ifPresent(feedback -> {
+      result.put("annotationId", Long.toString(feedback.annotationId()));
+      result.put("revision", feedback.revision());
+      result.put("reason", truncate(blankToDefault(feedback.reason(), "未填写具体打回意见"), 4000));
+      result.set("previousAnswer", readJson(feedback.answerJson()));
+    });
+    return result;
   }
 
   private JsonNode loadLatestAnswer(AssignmentItemRecord assignment) {

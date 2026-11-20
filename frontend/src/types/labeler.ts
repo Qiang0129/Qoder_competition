@@ -462,6 +462,21 @@ export interface AssistantPatchItem {
   reason: string;
   /** 0-1 之间的把握程度，可能缺省 */
   confidence?: number | null;
+  evidence?: {
+    status: 'quoted' | 'insufficient';
+    sourcePointer?: string;
+    quote?: string;
+    note?: string;
+    sourceMatched?: boolean;
+  };
+  ruleBasis?: {
+    kind: 'field' | 'skill';
+    quote: string;
+    skillName?: string;
+    path?: string;
+    version?: string;
+    sourceMatched?: boolean;
+  } | null;
 }
 
 /** 一组待确认的字段建议；应用前必须先由后端写审计 */

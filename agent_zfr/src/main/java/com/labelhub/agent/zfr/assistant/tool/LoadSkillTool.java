@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.agent.zfr.assistant.model.AssignmentSnapshot;
+import com.labelhub.agent.zfr.assistant.validation.SchemaFieldTree;
 import com.labelhub.agent.zfr.assistant.skill.AssistantSkillCatalog;
 import com.labelhub.agent.zfr.assistant.skill.AssistantSkillCatalog.LoadedSkill;
 import com.labelhub.agent.zfr.assistant.skill.AssistantSkillCatalog.SkillSummary;
@@ -56,6 +57,9 @@ public final class LoadSkillTool extends AbstractSnapshotTool {
       throw new IllegalArgumentException("name is required");
     }
 
+    String fieldName = arguments.path("fieldName").asText("");
+    if (!fieldName.isBlank() && SchemaFieldTree.findField(snapshot.fields(), fieldName) == null)
+      throw new IllegalArgumentException("fieldName 必须来自当前表单");
     if (catalog.load(name, ownerId).isEmpty()) {
       throw new IllegalArgumentException(
           "unknown skill: " + name + "; available: " + availableNames());
@@ -85,6 +89,12 @@ public final class LoadSkillTool extends AbstractSnapshotTool {
     }
 
     result.put("content", truncate(skill.get().body(), MAX_BODY_LENGTH));
+    String fieldName = arguments.path("fieldName").asText("");
+    if (!fieldName.isBlank()) {
+      JsonNode field = SchemaFieldTree.findField(snapshot.fields(), fieldName);
+      if (field == null) throw new IllegalArgumentException("当前字段已变化");
+      result.set("resources", objectMapper.valueToTree(catalog.resources(name, ownerId, fieldName, field.path("label").asText(""))));
+    } else result.put("resourceHint", "需要当前字段细则/正反例时，传 fieldName 获取匹配资料索引，再用 read_skill_resource 读取一份");
     return toJson(result);
   }
 
@@ -105,6 +115,8 @@ public final class LoadSkillTool extends AbstractSnapshotTool {
     properties.putObject("name")
         .put("type", "string")
         .put("description", "规范名，取自系统提示词里的规范目录");
+    properties.putObject("fieldName").put("type", "string")
+        .put("description", "可选，当前表单 fieldName；返回匹配该字段的规范资料索引，正文按需读取");
     parameters.putArray("required").add("name");
     parameters.put("additionalProperties", false);
     return parameters;

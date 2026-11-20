@@ -45,7 +45,8 @@ public record SubagentProfile(
           GetItemContentTool.NAME,
           GetFormSchemaTool.NAME,
           GetCurrentDraftTool.NAME,
-          LoadSkillTool.NAME
+          LoadSkillTool.NAME,
+          "read_skill_resource"
       ),
       3,
       true

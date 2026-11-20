@@ -21,4 +21,13 @@ public record LabelerAssistantContext(
     JsonNode rawPayload,
     JsonNode fields,
     JsonNode draftAnswer,
-    JsonNode latestAnswer) {}
+    JsonNode latestAnswer,
+    JsonNode rework) {
+  /** 兼容旧调用方；返工事实只能由快照服务补充。 */
+  public LabelerAssistantContext(AuthenticatedUser labeler, AssignmentItemRecord assignment,
+      String question, List<AssistantMessageRequest> history, String sessionKey, boolean editable,
+      JsonNode rawPayload, JsonNode fields, JsonNode draftAnswer, JsonNode latestAnswer) {
+    this(labeler, assignment, question, history, sessionKey, editable, rawPayload, fields,
+        draftAnswer, latestAnswer, com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode());
+  }
+}

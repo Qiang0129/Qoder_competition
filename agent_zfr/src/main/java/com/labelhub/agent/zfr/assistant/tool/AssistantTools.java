@@ -96,9 +96,14 @@ public final class AssistantTools {
     Objects.requireNonNull(scope, "scope");
     Objects.requireNonNull(extraTools, "extraTools");
 
+    // 即便内部调用方遗漏任务模式收窄，这个注册入口仍强制执行。
+    scope = scope.forTaskMode(snapshot.assistantMode());
+    final AssistantToolScope effectiveScope = scope;
     List<RuntimeTool> tools = new ArrayList<>();
 
     addIfAllowed(tools, scope, new GetAssignmentBriefTool(snapshot, objectMapper));
+    if (snapshot.rework().path("returned").asBoolean(false))
+      addIfAllowed(tools, scope, new GetReworkFeedbackTool(snapshot, objectMapper));
     addIfAllowed(tools, scope, new GetItemContentTool(snapshot, objectMapper));
     addIfAllowed(tools, scope, new GetFormSchemaTool(snapshot, objectMapper));
     addIfAllowed(tools, scope, new GetCurrentDraftTool(snapshot, objectMapper));
@@ -113,12 +118,13 @@ public final class AssistantTools {
     // 没有配置任何规范时不注册 load_skill，避免模型对着空目录反复试错。
     if (!skillCatalog.list(labelerId).isEmpty()) {
       addIfAllowed(tools, scope, new LoadSkillTool(snapshot, objectMapper, skillCatalog, labelerId));
+      addIfAllowed(tools, scope, new ReadSkillResourceTool(snapshot, objectMapper, skillCatalog, labelerId));
     }
 
     // 只有作用域带有 propose 且作业可编辑时才展示字段建议工具。
     if (patchBridge != null && snapshot.editable()) {
       addIfAllowed(tools, scope,
-          new ProposePatchesTool(snapshot, objectMapper, patchBridge));
+          new ProposePatchesTool(snapshot, objectMapper, patchBridge, skillCatalog, labelerId));
     }
 
     // 规范草稿只能落到标注员自己的目录，且必须由标注员确认后才写盘。
@@ -143,7 +149,7 @@ public final class AssistantTools {
 
     var identityPolicy = new com.labelhub.agent.zfr.runtime.tool.intercept.ToolExecutionInterceptor() {
       public java.util.concurrent.CompletionStage<Before> before(com.labelhub.agent.zfr.runtime.tool.intercept.ToolInvocation invocation) {
-        boolean allowed = scope.allows(invocation.call().name())
+        boolean allowed = effectiveScope.allows(invocation.call().name())
             && (labelerId == null || labelerId.equals(invocation.context().userId()));
         return java.util.concurrent.CompletableFuture.completedFuture(allowed ? Before.allow() : Before.deny("工具身份或作用域不匹配"));
       }

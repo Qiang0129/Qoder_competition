@@ -222,7 +222,7 @@ public class LabelerAssistantReActService {
     // 能力边界由 backend 判定后下发：缺省只给只读+提问，不擅自扩权。
     AssistantPermissionPolicy permissions = AssistantPermissionPolicy.of(request.permissions());
     // 任务 + 角色 + 权限 + 工具名单：本轮所有工具注册与执行都以这个作用域为准。
-    AssistantToolScope scope = AssistantToolScope.main("chat", permissions);
+    AssistantToolScope scope = AssistantToolScope.main("chat", permissions).forTaskMode(snapshot.assistantMode());
 
     ModelRuntimeConfig config = modelConfigClient.resolve();
     sink.meta(config.modelName());
@@ -307,13 +307,13 @@ public class LabelerAssistantReActService {
         interactions,
         bridge,
         properties.getZfr().getAskUserTimeoutMs(),
-        scope,
+        scope.forTaskMode(fresh.assistantMode()),
         patchBridge,
         skillBridge,
         historyClient,
         request.labelerId(),
         session.sessionId(),
-        extraTools(scope, fresh, request.labelerId(), session, cancellation.token(), sharedBudget, forkSeed),
+        extraTools(scope.forTaskMode(fresh.assistantMode()), fresh, request.labelerId(), session, cancellation.token(), sharedBudget, forkSeed),
         properties.getZfr().getEnabledPlugins()
     ));
 
@@ -769,6 +769,8 @@ public class LabelerAssistantReActService {
       target.put("label", item.label());
       target.set("value", item.value());
       target.put("reason", item.reason());
+      target.set("evidence", item.evidence());
+      target.set("ruleBasis", item.ruleBasis());
 
       if (item.confidence() != null) {
         target.put("confidence", item.confidence());

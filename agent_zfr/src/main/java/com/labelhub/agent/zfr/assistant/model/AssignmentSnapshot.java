@@ -23,7 +23,9 @@ public record AssignmentSnapshot(
     JsonNode rawPayload,
     ArrayNode fields,
     JsonNode draftAnswer,
-    JsonNode latestAnswer
+    JsonNode latestAnswer,
+    String assistantMode,
+    JsonNode rework
 ) {
 
   private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
@@ -36,6 +38,8 @@ public record AssignmentSnapshot(
     Objects.requireNonNull(fields, "fields");
     Objects.requireNonNull(draftAnswer, "draftAnswer");
     Objects.requireNonNull(latestAnswer, "latestAnswer");
+    assistantMode = "review".equals(assistantMode) ? "review" : "basic";
+    rework = "returned".equals(status) ? objectOrEmpty(rework) : NODES.objectNode();
   }
 
   public static AssignmentSnapshot from(AssistantChatRequest request) {
@@ -52,7 +56,9 @@ public record AssignmentSnapshot(
         objectOrEmpty(request.rawPayload()),
         fieldsOf(request.fields()),
         answersOf(request.draftAnswer()),
-        answersOf(request.latestAnswer())
+        answersOf(request.latestAnswer()),
+        request.assistantMode(),
+        request.rework()
     );
   }
 

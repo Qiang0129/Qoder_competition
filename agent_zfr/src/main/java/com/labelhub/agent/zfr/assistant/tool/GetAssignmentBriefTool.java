@@ -37,6 +37,8 @@ public final class GetAssignmentBriefTool extends AbstractSnapshotTool {
     result.put("mediaType", snapshot.mediaType());
     result.put("status", snapshot.status());
     result.put("editable", snapshot.editable());
+    result.put("assistantMode", snapshot.assistantMode());
+    result.put("hasReworkFeedback", snapshot.rework().path("returned").asBoolean(false));
     result.put("fieldCount", snapshot.fields().size());
     result.put("hasDraft", snapshot.hasDraft());
     result.put("hasLatestAnswer", snapshot.hasLatestAnswer());

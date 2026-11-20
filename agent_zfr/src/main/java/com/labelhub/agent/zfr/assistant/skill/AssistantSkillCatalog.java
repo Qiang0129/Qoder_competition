@@ -110,6 +110,80 @@ public class AssistantSkillCatalog {
         normalized, skillsRoot().resolve(normalized).resolve(SKILL_FILE), SOURCE_BUILTIN);
   }
 
+  /** 资料仅支持 references 下的单层 Markdown，元数据不进入全部正文上下文。 */
+  public List<ResourceSummary> resources(String name, String owner, String fieldName, String label) {
+    Path dir = packageDirectory(name, owner).resolve("references");
+    safePath(dir);
+    if (!Files.isDirectory(dir)) return List.of();
+    try (var files = Files.list(dir)) {
+      List<ResourceSummary> result = new ArrayList<>();
+      for (Path file : files.sorted().limit(50).toList()) {
+        if (!file.getFileName().toString().matches("[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\\.md")) continue;
+        SkillResource resource = readResourceFile(file);
+        if (matches(resource.summary(), fieldName, label)) result.add(resource.summary());
+        if (result.size() == 8) break;
+      }
+      return List.copyOf(result);
+    } catch (IOException failure) { throw AssistantSkillException.failed("读取规范资料索引失败", failure); }
+  }
+
+  public SkillResource resource(String name, String owner, String path, String fieldName, String label) {
+    if (path == null || !path.matches("references/[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\\.md"))
+      throw AssistantSkillException.invalid("资料路径只能是 references/文件名.md");
+    SkillResource resource = readResourceFile(packageDirectory(name, owner).resolve(path));
+    if (!matches(resource.summary(), fieldName, label))
+      throw AssistantSkillException.invalid("该资料不适用于当前字段");
+    return resource;
+  }
+
+  private Path packageDirectory(String name, String owner) {
+    LoadedSkill skill = load(name, owner).orElseThrow(() -> AssistantSkillException.invalid("规范不存在"));
+    String normalized = requireName(name);
+    return SOURCE_PERSONAL.equals(skill.summary().source())
+        ? ownerDirectory(owner, false).resolve(normalized) : skillsRoot().resolve(normalized);
+  }
+
+  private SkillResource readResourceFile(Path file) {
+    safePath(file);
+    try {
+      if (!Files.isRegularFile(file) || Files.size(file) > 16384)
+        throw AssistantSkillException.invalid("规范资料缺失或超过 16KB");
+      // 有界读取，避免检查与读取之间文件增长造成无界占用。
+      byte[] bytes;
+      try (var input = Files.newInputStream(file)) { bytes = input.readNBytes(16385); }
+      if (bytes.length > 16384) throw AssistantSkillException.invalid("规范资料超过 16KB");
+      String raw = new String(bytes, StandardCharsets.UTF_8).replace("\r\n", "\n");
+      if (!raw.startsWith("---\n") || raw.indexOf("\n---", 4) < 0)
+        throw AssistantSkillException.invalid("规范资料必须声明 description 和 fields");
+      int end = raw.indexOf("\n---", 4);
+      String description = "";
+      List<String> fields = List.of();
+      for (String line : raw.substring(4, end).split("\n")) {
+        int colon = line.indexOf(':');
+        if (colon < 0) continue;
+        String key = line.substring(0, colon).trim();
+        String value = stripQuotes(line.substring(colon + 1).trim());
+        if ("description".equals(key)) description = value;
+        if ("fields".equals(key)) fields = java.util.Arrays.stream(value.split(",")).map(String::trim)
+            .filter(v -> !v.isBlank()).toList();
+      }
+      String body = raw.substring(end + 4).strip();
+      if (fields.isEmpty() || fields.size() > 32 || fields.stream().anyMatch(f -> f.length() > 160)
+          || description.isBlank() || description.length() > 200 || body.isBlank() || body.length() > 4000)
+        throw AssistantSkillException.invalid("资料需声明字段、简介，正文需为 1-4000 字符");
+      return new SkillResource(new ResourceSummary("references/" + file.getFileName(),
+          description, fields, sha256(bytes)), body);
+    } catch (IOException failure) { throw AssistantSkillException.failed("读取规范资料失败", failure); }
+  }
+
+  private static boolean matches(ResourceSummary resource, String fieldName, String label) {
+    return resource.fields().contains("*") || resource.fields().contains(fieldName)
+        || (label != null && !label.isBlank() && resource.fields().contains(label));
+  }
+
+  public record ResourceSummary(String path, String description, List<String> fields, String version) {}
+  public record SkillResource(ResourceSummary summary, String content) {}
+
   public Optional<LoadedSkill> load(String name) {
     return load(name, null);
   }

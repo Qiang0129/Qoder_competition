@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.labelhub.agent.zfr.assistant.model.AssignmentSnapshot;
+import com.labelhub.agent.zfr.assistant.patch.AssistantEvidence;
+import com.labelhub.agent.zfr.assistant.skill.AssistantSkillCatalog;
 import com.labelhub.agent.zfr.assistant.patch.AssistantPatchBridge;
 import com.labelhub.agent.zfr.assistant.patch.AssistantPatchProposal;
 import com.labelhub.agent.zfr.assistant.validation.SchemaFieldTree;
@@ -30,11 +32,19 @@ public final class ProposePatchesTool extends AbstractSnapshotTool {
   private static final List<String> LAYOUT_KINDS = List.of("group", "multi-tab", "show-item");
 
   private final AssistantPatchBridge bridge;
+  private final AssistantSkillCatalog catalog;
+  private final String owner;
+
+  public ProposePatchesTool(AssignmentSnapshot snapshot, ObjectMapper objectMapper, AssistantPatchBridge bridge) {
+    this(snapshot, objectMapper, bridge, null, null);
+  }
 
   public ProposePatchesTool(
       AssignmentSnapshot snapshot,
       ObjectMapper objectMapper,
-      AssistantPatchBridge bridge
+      AssistantPatchBridge bridge,
+      AssistantSkillCatalog catalog,
+      String owner
   ) {
     super(
         snapshot,
@@ -45,6 +55,7 @@ public final class ProposePatchesTool extends AbstractSnapshotTool {
         parameters(objectMapper)
     );
     this.bridge = bridge;
+    this.catalog = catalog; this.owner = owner;
   }
 
   /** 作业不可编辑时没有可落地的建议，直接不展示。 */
@@ -83,6 +94,8 @@ public final class ProposePatchesTool extends AbstractSnapshotTool {
       String fieldPath = patch.path("fieldPath").asText("").trim();
       JsonNode field = requireWritableField(fieldPath, index);
       normalizeValue(field, patch.get("value"), fieldPath);
+      AssistantEvidence.evidence(patch.path("evidence"), snapshot, objectMapper);
+      AssistantEvidence.rule(patch.path("ruleBasis"), field, fieldPath, catalog, owner, objectMapper);
 
       String reason = patch.path("reason").asText("").trim();
 
@@ -122,7 +135,9 @@ public final class ProposePatchesTool extends AbstractSnapshotTool {
           text(field, "label"),
           value,
           patch.path("reason").asText("").trim(),
-          confidence.isNumber() ? confidence.asDouble() : null
+          confidence.isNumber() ? confidence.asDouble() : null,
+          AssistantEvidence.evidence(patch.path("evidence"), snapshot, objectMapper),
+          AssistantEvidence.rule(patch.path("ruleBasis"), field, fieldPath, catalog, owner, objectMapper)
       ));
     }
 
@@ -269,7 +284,22 @@ public final class ProposePatchesTool extends AbstractSnapshotTool {
     itemProperties.putObject("confidence")
         .put("type", "number")
         .put("description", "可选，0-1 之间的把握程度");
-    item.putArray("required").add("fieldPath").add("value").add("reason");
+    ObjectNode evidence = itemProperties.putObject("evidence").put("type", "object");
+    ObjectNode ep = evidence.putObject("properties");
+    ep.putObject("status").put("type", "string").putArray("enum").add("quoted").add("insufficient");
+    ep.putObject("sourcePointer").put("type", "string").put("description", "get_item_content 返回的原文 JSON Pointer；quoted 时必填");
+    ep.putObject("quote").put("type", "string").put("description", "当前题目原文的连续摘录，最多400字符；quoted 时必填");
+    ep.putObject("note").put("type", "string").put("description", "证据不足的具体原因；不要臆造媒体内容");
+    evidence.putArray("required").add("status"); evidence.put("additionalProperties", false);
+    ObjectNode rule = itemProperties.putObject("ruleBasis").put("type", "object");
+    ObjectNode rp = rule.putObject("properties");
+    rp.putObject("kind").put("type", "string").putArray("enum").add("field").add("skill");
+    rp.putObject("quote").put("type", "string").put("description", "字段定义或规范正文的连续摘录，最多400字符");
+    rp.putObject("skillName").put("type", "string");
+    rp.putObject("path").put("type", "string").put("description", "SKILL.md 或资料索引的 references/文件名.md");
+    rp.putObject("version").put("type", "string").put("description", "规范读取工具返回的真实版本，skill 时必填");
+    rule.putArray("required").add("kind").add("quote"); rule.put("additionalProperties", false);
+    item.putArray("required").add("fieldPath").add("value").add("reason").add("evidence");
     item.put("additionalProperties", false);
 
     parameters.putArray("required").add("summary").add("patches");

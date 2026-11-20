@@ -34,6 +34,8 @@ public record AssistantPatchProposal(
       String label,
       JsonNode value,
       String reason,
-      Double confidence
+      Double confidence,
+      JsonNode evidence,
+      JsonNode ruleBasis
   ) {}
 }

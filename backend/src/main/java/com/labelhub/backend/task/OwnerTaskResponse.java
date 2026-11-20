@@ -28,4 +28,5 @@ public record OwnerTaskResponse(
     boolean aiReviewEnabled,
     String aiReviewRuleId,
     String aiReviewRuleName,
-    boolean llmAssistEnabled) {}
+    boolean llmAssistEnabled,
+    String assistantMode) {}

@@ -24,6 +24,8 @@ public record CreateTaskRequest(
     Boolean aiReviewEnabled,
     String aiReviewRuleId,
     Boolean llmAssistEnabled,
+    @jakarta.validation.constraints.Pattern(regexp = "auto|basic|review")
+    String assistantMode,
     String itemSelectionMode,
     List<String> selectedItemIds,
     List<UserAllocationRequest> labelerAllocations,

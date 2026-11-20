@@ -20,10 +20,12 @@ class LabelerAssistantContextRefreshTest {
     var mapper = new ObjectMapper(); var received = new AtomicReference<JsonNode>();
     var header = new AtomicReference<String>(); var auth = mock(Authentication.class);
     var assignment = mock(AnnotationRepository.AssignmentItemRecord.class);
+    when(assignment.rewardRuleJson()).thenReturn("{\"assistantMode\":\"basic\"}");
     when(assignment.assignmentId()).thenReturn(1L); when(assignment.itemId()).thenReturn(3L); when(assignment.taskId()).thenReturn(2L);
     var context = new LabelerAssistantContext(new AuthenticatedUser(7, "labeler", "labeler", List.of("labeler"), List.of()),
         assignment, "refresh", List.of(), "owned", true, mapper.createObjectNode().put("text", "trusted"),
-        mapper.createArrayNode(), mapper.createObjectNode().put("label", "saved"), mapper.createObjectNode());
+        mapper.createArrayNode(), mapper.createObjectNode().put("label", "saved"), mapper.createObjectNode(),
+        mapper.createObjectNode().put("returned", true).put("reason", "trusted feedback"));
     when(snapshots.prepare(eq(auth), eq(1L), any())).thenReturn(context);
     var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext("/api/labeler-assistant/context", exchange -> {
@@ -42,6 +44,9 @@ class LabelerAssistantContextRefreshTest {
       assertThat(snapshot.path("rawPayload").path("text").asText()).isEqualTo("trusted");
       assertThat(snapshot.path("draftAnswer").path("label").asText()).isEqualTo("unsaved");
       assertThat(snapshot.path("sessionKey").asText()).isEqualTo("owned");
+      assertThat(snapshot.path("assistantMode").asText()).isEqualTo("basic");
+      assertThat(snapshot.path("permissions").toString()).doesNotContain("review", "history", "skill");
+      assertThat(snapshot.path("rework").path("reason").asText()).isEqualTo("trusted feedback");
       verify(snapshots).requireCurrentSchema(context, "schema");
     } finally { server.stop(0); }
   }

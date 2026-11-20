@@ -18,7 +18,13 @@ public record TaskMetadata(
     Boolean llmAssistEnabled,
     String itemSelectionMode,
     String taskType,
-    Double rewardPerItem) {
+    Double rewardPerItem,
+    String assistantMode) {
+
+  public String resolvedAssistantMode() {
+    return java.util.Set.of("basic", "review").contains(assistantMode == null ? "" : assistantMode)
+        ? assistantMode : "auto";
+  }
 
   public String resolvedStrategy() {
     return strategy == null || strategy.isBlank() ? "first-come" : strategy;

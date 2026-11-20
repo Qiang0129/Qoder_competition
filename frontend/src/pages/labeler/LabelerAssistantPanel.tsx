@@ -1349,6 +1349,16 @@ export default function LabelerAssistantPanel({
               </span>
             </div>
 
+            {item.status === 'returned' ? (
+              <div className="labeler-assistant-rework">
+                <span>当前题目已打回，可对照人工意见定向修改。</span>
+                <Button size="small" disabled={pending || historyLoading || item.editable === false}
+                  onClick={() => send('请读取本次人工打回意见，对照原提交答案和当前草稿，指出需要修改的字段、原因和依据，只针对这些问题给出待确认建议；意见不明确时先向我确认。')}>
+                  针对打回意见帮我修改
+                </Button>
+              </div>
+            ) : null}
+
             {/* 消息列表:外层负责定位「回到最新」按钮,内层负责滚动 */}
             <div className="labeler-assistant-msg-scroll">
               <div className="labeler-assistant-messages" ref={listRef} onScroll={handleMessagesScroll}>
@@ -1748,6 +1758,8 @@ const TOOL_LABELS: Record<string, string> = {
   validate_draft_answer: '校验草稿答案',
   ask_user_question: '向你确认信息',
   load_skill: '加载标注规范',
+  read_skill_resource: '读取当前字段规范资料',
+  get_rework_feedback: '读取本次打回意见',
   propose_patches: '提交字段建议',
   propose_skill: '提交规范草稿',
   delegate_review: '分身复核（规范/字段/证据）',
@@ -1992,6 +2004,21 @@ function AssistantPatchCard({
               <div><span>建议值</span><pre>{formatPatchValue(item.value)}</pre></div>
             </div>
             <div className="labeler-assistant-patch-reason">{item.reason}</div>
+            <details className="labeler-assistant-evidence">
+              <summary>{item.evidence?.status === 'quoted' && item.evidence.sourceMatched
+                ? '查看原文证据与规则依据' : '证据不足，需人工核实'}</summary>
+              {item.evidence?.status === 'quoted' && item.evidence.sourceMatched ? (
+                <><div>原文位置：<code>{item.evidence.sourcePointer}</code></div>
+                  <blockquote>{item.evidence.quote}</blockquote></>
+              ) : <p>{item.evidence?.note || '未提供可核验的题目原文证据。'}</p>}
+              {item.ruleBasis?.sourceMatched ? (
+                <><div>规则依据：{item.ruleBasis.kind === 'field' ? '当前字段定义'
+                  : `${item.ruleBasis.skillName} / ${item.ruleBasis.path}`}</div>
+                  {item.ruleBasis.version ? <small>版本：{item.ruleBasis.version.slice(0, 12)}</small> : null}
+                  <blockquote>{item.ruleBasis.quote}</blockquote></>
+              ) : <p>未引用字段规则或已校验的规范依据。</p>}
+              <small>原文匹配仅说明引用存在，建议是否正确仍需你确认。</small>
+            </details>
           </li>
         ))}
       </ul>
