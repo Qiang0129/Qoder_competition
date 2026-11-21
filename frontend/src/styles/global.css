@@ -14900,6 +14900,11 @@ html.lh-public-page body {
   word-break: break-word;
 }
 
+/* 审核工作台原题卡片:保留原始数据中的多行文本换行,仅作用于该卡片,沿用深浅色规则 */
+.ai-wb-raw-card .ai-wb-answer-value {
+  white-space: pre-wrap;
+}
+
 .ai-wb-answer-row.is-rich-text {
   display: block;
   padding: 10px 12px 12px;
