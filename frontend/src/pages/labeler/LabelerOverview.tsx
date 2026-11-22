@@ -13,6 +13,7 @@ import {
   Skeleton,
   Space,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import {
@@ -703,9 +704,12 @@ function RecentBatchItem({
 }) {
   const totalQuota = Math.max(batch.totalQuota, 0);
   const remainingQuota = Math.max(batch.remainingQuota, 0);
-  const completedPercent = totalQuota > 0
-    ? Math.round(((totalQuota - remainingQuota) / totalQuota) * 100)
-    : 0;
+  // 全平台已领取份数(先到先得配额口径,与任务市场一致,不代表个人剩余)
+  const claimedQuota = totalQuota - remainingQuota;
+  // 我的批次进度:已提交(含审核通过与待审)/ 我领取的份数
+  const myTotal = Math.max(batch.myTotal ?? 0, 0);
+  const myDone = Math.min(Math.max(batch.myDone ?? 0, 0), myTotal);
+  const myPercent = myTotal > 0 ? Math.round((myDone / myTotal) * 100) : 0;
 
   return (
     <div className="batch-item">
@@ -724,16 +728,25 @@ function RecentBatchItem({
       <div className="batch-item-foot">
         <div className="batch-item-progress">
           <Progress
-            percent={completedPercent}
+            percent={myPercent}
             showInfo={false}
             size="small"
             strokeColor={strokeColor}
           />
-          <span className="batch-item-quota">
-            剩余 <strong>{remainingQuota}</strong> / {totalQuota}
-          </span>
+          {myTotal > 0 ? (
+            <span className="batch-item-quota">
+              我的进度 已交 <strong>{myDone}</strong> / {myTotal}
+            </span>
+          ) : (
+            <span className="batch-item-quota">我的进度 暂无领取记录</span>
+          )}
         </div>
         <Space size={12} className="batch-item-action-row">
+          <Tooltip title="全平台标注员累计领取份数 / 任务总配额（先到先得，非个人剩余）">
+            <span className="batch-item-deadline">
+              配额已领 {claimedQuota} / {totalQuota}
+            </span>
+          </Tooltip>
           <span className="batch-item-deadline">
             <ClockCircleOutlined /> {batch.deadline ? `截止 ${batch.deadline}` : '未设置截止'}
           </span>

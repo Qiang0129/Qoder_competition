@@ -78,6 +78,9 @@ public class LabelerOverviewService {
       LabelerOverviewRepository.RecentBatchRecord record) {
     int totalQuota = Math.max(record.totalQuota(), 0);
     int remainingQuota = Math.max(totalQuota - Math.max(record.quotaUsed(), 0), 0);
+    int myTotal = Math.max(record.myTotal(), 0);
+    // 个人已完成 = 已提交(含审核通过与待审)的份数,钳制在个人总量内
+    int myDone = Math.min(Math.max(record.myDone(), 0), myTotal);
     String taskType = record.taskType() == null || record.taskType().isBlank()
         ? "Annotation Task"
         : record.taskType();
@@ -92,6 +95,8 @@ public class LabelerOverviewService {
         toTaskTypeKey(taskType),
         remainingQuota,
         totalQuota,
+        myTotal,
+        myDone,
         formatDateTime(record.deadline()),
         record.rewardPerItem(),
         formatDateTime(record.updatedAt()));

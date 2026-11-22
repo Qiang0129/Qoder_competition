@@ -60,6 +60,8 @@ public record LabelerOverviewResponse(
       String taskTypeKey,
       int remainingQuota,
       int totalQuota,
+      int myTotal,
+      int myDone,
       String deadline,
       Double rewardPerItem,
       String updatedAt) {}

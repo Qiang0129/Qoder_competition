@@ -384,6 +384,8 @@ public class LabelerOverviewRepository {
           JSON_UNQUOTE(JSON_EXTRACT(t.reward_rule, '$.taskType')) AS task_type,
           COALESCE(t.quota, item_counts.total_items, 0) AS total_quota,
           COALESCE(assignment_counts.quota_used, 0) AS quota_used,
+          COALESCE(my_counts.my_total, 0) AS my_total,
+          COALESCE(my_counts.my_done, 0) AS my_done,
           t.deadline,
           COALESCE(entry.reward_amount, 0) AS reward_per_item,
           recent.latest_updated
@@ -422,6 +424,13 @@ public class LabelerOverviewRepository {
           FROM items
           GROUP BY task_id
         ) item_counts ON item_counts.task_id = t.id
+        LEFT JOIN (
+          SELECT task_id, labeler_id, COUNT(*) AS my_total,
+                 SUM(CASE WHEN status IN ('submitted', 'accepted') THEN 1 ELSE 0 END) AS my_done
+          FROM assignments
+          WHERE status <> 'voided'
+          GROUP BY task_id, labeler_id
+        ) my_counts ON my_counts.task_id = t.id AND my_counts.labeler_id = ?
         ORDER BY recent.latest_updated DESC
         """,
         (rs, rowNum) -> new RecentBatchRecord(
@@ -432,11 +441,14 @@ public class LabelerOverviewRepository {
             rs.getString("task_type"),
             rs.getInt("total_quota"),
             rs.getInt("quota_used"),
+            rs.getInt("my_total"),
+            rs.getInt("my_done"),
             toLocalDateTime(rs.getTimestamp("deadline")),
             toDouble(rs.getObject("reward_per_item")),
             toLocalDateTime(rs.getTimestamp("latest_updated"))),
         labelerId,
         limit,
+        labelerId,
         labelerId);
   }
 
@@ -518,6 +530,8 @@ public class LabelerOverviewRepository {
       String taskType,
       int totalQuota,
       int quotaUsed,
+      int myTotal,
+      int myDone,
       LocalDateTime deadline,
       Double rewardPerItem,
       LocalDateTime updatedAt) {}

@@ -52,8 +52,13 @@ export interface LabelerOverviewRecentBatch {
   description: string;
   taskType: string;
   taskTypeKey: string;
+  /** 任务总配额中全平台已领取份数 = totalQuota - remainingQuota(先到先得口径) */
   remainingQuota: number;
   totalQuota: number;
+  /** 我在该任务中领取的题目份数(非作废) */
+  myTotal?: number;
+  /** 我已提交(含审核通过与待审)的份数,<= myTotal */
+  myDone?: number;
   deadline: string;
   rewardPerItem?: number | null;
   updatedAt: string;
