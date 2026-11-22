@@ -29,6 +29,7 @@ import {
   LabelHubFormRenderer,
   RichTextMarkdown,
 } from '../../modules/schema';
+import { ReviewQuestionCard } from './ReviewQuestionCard';
 import type {
   AiReviewFieldIssue,
   AiReviewResult,
@@ -824,9 +825,6 @@ function AnnotationDetail({
 }) {
   const ai = item.aiResult;
   const answerEntries = toAnswerDisplayEntries(item.answerJson, item.schemaFields);
-  // 原题展示项:只读渲染接口已返回的 rawPayload,不传 schemaFields,
-  // 避免把 Schema 字段语义(选项/富文本/附件)套到原始数据上,也不与 answerJson 混用。
-  const rawEntries = toAnswerDisplayEntries(item.rawPayload ?? {}, undefined);
   const prev = item.previousAnswerJson;
   const fieldIssues = ai?.field_issues ?? [];
   const previousEntries = toAnswerDisplayEntries(prev, item.schemaFields);
@@ -857,18 +855,10 @@ function AnnotationDetail({
         </div>
       </div>
 
-      {/* 题目原文 / 原始数据:只读卡片,待审、已审核、重提均展示,便于对照原题与答案裁决 */}
-      <div className="ai-wb-answer-card ai-wb-raw-card">
-        <div className="ai-wb-answer-title">题目原文 / 原始数据</div>
-        <div className="ai-wb-answer-fields">
-          {rawEntries.length === 0 ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无原始数据" />
-          ) : (
-            rawEntries.map((entry) => (
-              <AnswerDisplayRow key={entry.key} entry={entry} />
-            ))
-          )}
-        </div>
+      {/* 题目原文:可读题目材料卡片,待审、已审核、重提均展示,便于对照原题与答案裁决 */}
+      <div className="ai-wb-answer-card">
+        <div className="ai-wb-answer-title">题目原文</div>
+        <ReviewQuestionCard rawPayload={item.rawPayload ?? {}} itemId={item.itemId} />
       </div>
 
       {/* 答案展示:有上一轮时双列对比,否则单列 */}

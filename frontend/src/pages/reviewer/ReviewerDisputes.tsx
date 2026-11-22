@@ -22,6 +22,7 @@ import { reviewerApi } from '../../api/reviewer';
 import { AiAssistantIcon } from '../../components/icons';
 import { AttachmentDisplayList, RichTextMarkdown } from '../../modules/schema';
 import { toAnswerDisplayEntries, type AnswerDisplayEntry } from '../../modules/schema/answerDisplay';
+import { ReviewQuestionCard } from './ReviewQuestionCard';
 import type {
   AiReviewResult,
   AnnotationToReview,
@@ -530,7 +531,6 @@ function DisputeAnnotationDetail({
   const stageColor = reviewStageColor(annotation.revisionNo);
   const statusMeta = disputeDetailStatusMeta(dispute, annotation);
   const answerEntries = toAnswerDisplayEntries(annotation.answerJson, annotation.schemaFields);
-  const payloadEntries = Object.entries(annotation.rawPayload ?? {});
   const ai = annotation.aiResult;
 
   return (
@@ -554,8 +554,8 @@ function DisputeAnnotationDetail({
       </div>
 
       <div className="ai-wb-answer-card dispute-wb-raw-block">
-        <div className="ai-wb-answer-title">题目原文 / 原始数据</div>
-        <KeyValueRows entries={payloadEntries} emptyText="暂无原始数据" />
+        <div className="ai-wb-answer-title">题目原文</div>
+        <ReviewQuestionCard rawPayload={annotation.rawPayload ?? {}} itemId={annotation.itemId} />
       </div>
 
       <div className="ai-wb-answer-card">
@@ -603,28 +603,6 @@ function DisputeAnnotationDetail({
         </div>
       )}
     </>
-  );
-}
-
-function KeyValueRows({
-  entries,
-  emptyText,
-}: {
-  entries: [string, unknown][];
-  emptyText: string;
-}) {
-  if (entries.length === 0) {
-    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyText} />;
-  }
-  return (
-    <div className="ai-wb-answer-fields">
-      {entries.map(([key, value]) => (
-        <div key={key} className="ai-wb-answer-row">
-          <span className="ai-wb-answer-key">{key}</span>
-          <span className="ai-wb-answer-value">{formatAnswerValue(value)}</span>
-        </div>
-      ))}
-    </div>
   );
 }
 
@@ -891,13 +869,6 @@ function reviewStageColor(revisionNo: number): string {
 
 function displayItemIndex(item: AnnotationToReview): number | string {
   return item.itemIndex && item.itemIndex > 0 ? item.itemIndex : item.itemId;
-}
-
-function formatAnswerValue(value: unknown): string {
-  if (value == null) return '—';
-  if (Array.isArray(value)) return value.map((entry) => String(entry)).join('、');
-  if (typeof value === 'object') return JSON.stringify(value);
-  return String(value);
 }
 
 function scoreLabel(key: string): string {

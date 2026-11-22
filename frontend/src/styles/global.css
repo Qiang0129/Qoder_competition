@@ -12115,7 +12115,8 @@ html.lh-public-page body {
 }
 
 /* 题目数据卡内的 JSON / Markdown / 字段块:深底浅字,保持可读对比 */
-:root[data-color-mode='dark'] .answer-json {
+:root[data-color-mode='dark'] .answer-json,
+:root[data-color-mode='dark'] .rv-q-code {
   background: #11141b;
   color: #d7def0;
   border-color: #262a33;
@@ -14900,9 +14901,62 @@ html.lh-public-page body {
   word-break: break-word;
 }
 
-/* 审核工作台原题卡片:保留原始数据中的多行文本换行,仅作用于该卡片,沿用深浅色规则 */
-.ai-wb-raw-card .ai-wb-answer-value {
-  white-space: pre-wrap;
+/* ========== Reviewer · 原题可读性卡片(审核台/争议详情共用的 ReviewQuestionCard) ========== */
+
+.rv-q-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.rv-q-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.rv-q-answer {
+  margin-top: 6px;
+  min-width: 0;
+}
+
+/* 代码类模型回答:等宽 + 卡片内横向滚动,保留缩进且不撑破窄屏布局 */
+.rv-q-code {
+  margin: 0;
+  padding: 10px 14px;
+  background: #f5f8fd;
+  color: #1f2a44;
+  border: 1px solid #e3e9f2;
+  border-radius: 10px;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.rv-q-dims {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rv-q-extra {
+  margin-top: 2px;
+}
+
+.rv-q-extra-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rv-q-extra-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .ai-wb-answer-row.is-rich-text {
