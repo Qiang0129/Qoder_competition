@@ -46,9 +46,10 @@ export interface MarketTask {
   remainingQuota: number;
   totalQuota: number;
   deadline?: string;
-  rewardPerItem?: number;
-  /** 单条奖励上限说明,用于卡片角标 */
-  rewardCap?: string;
+  /** 单条贡献分(共建语料激励,非现金) */
+  contributionPerItem?: number;
+  /** 贡献上限说明(如「月度上限 15000 分」),用于卡片角标 */
+  contributionCap?: string;
   /** 分发策略:先到先得 / 指派 / 配额抢单 */
   assignStrategy: AssignStrategy;
   /** 主要媒体类型,用于过滤与卡片角标 */
@@ -75,20 +76,21 @@ export interface MarketTask {
   claimable?: boolean;
   /** 后端计算后的状态文案,如可认领/已截止/配额已满 */
   statusLabel?: string;
-  /** 是否因月度奖励封顶而不可继续认领 */
-  rewardCapExceeded?: boolean;
-  /** 月度奖励封顶提示文案 */
-  rewardCapMessage?: string;
-  monthlyAcceptedReward?: number | null;
-  monthlyPendingReward?: number | null;
-  monthlyProjectedReward?: number | null;
-  monthlyRewardCap?: number | null;
+  /** 是否因月度贡献上限而不可继续认领 */
+  contributionCapExceeded?: boolean;
+  /** 月度贡献上限提示文案 */
+  contributionCapMessage?: string;
+  monthlyAcceptedContribution?: number | null;
+  monthlyPendingContribution?: number | null;
+  monthlyProjectedContribution?: number | null;
+  monthlyContributionCap?: number | null;
 }
 
 /** 任务市场顶部 KPI,由后端按当前标注员真实可领取状态统计 */
 export interface MarketTaskStats {
   availableTasks: number;
-  avgRewardPerItem: number;
+  /** 平均单条贡献分 */
+  avgContributionPerItem: number;
   expiringSoonTasks: number;
 }
 
@@ -590,8 +592,8 @@ export interface MarketTasksQuery {
   mediaType?: TaskMediaType | '';
   /** 是否启用 AI 预审过滤 */
   aiReview?: '' | 'enabled' | 'disabled';
-  /** 排序字段:reward 单价 | deadline 截止时间 | quota 剩余配额 | publishedAt 发布时间 */
-  sortBy?: 'reward' | 'deadline' | 'quota' | 'publishedAt';
+  /** 排序字段:contribution 贡献分 | deadline 截止时间 | quota 剩余配额 | publishedAt 发布时间 */
+  sortBy?: 'contribution' | 'deadline' | 'quota' | 'publishedAt';
   page?: number;
   pageSize?: number;
 }

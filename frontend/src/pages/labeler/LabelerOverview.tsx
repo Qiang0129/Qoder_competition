@@ -37,9 +37,9 @@ import { AiAssistantIcon } from '../../components/icons';
 import { useThemeColors } from '../../theme/useThemeColors';
 import type {
   LabelerOverview,
+  LabelerOverviewContributionDetail,
   LabelerOverviewPendingTypeDistribution,
   LabelerOverviewRecentBatch,
-  LabelerOverviewRewardDetail,
 } from '../../types/labelerOverview';
 
 interface KpiItem {
@@ -53,12 +53,19 @@ interface KpiItem {
   accent: string;
 }
 
-interface RewardTaskSummary {
+/** 按任务聚合的本月贡献小结(明细抽屉数据源) */
+interface ContributionTaskSummary {
   taskId: string;
   taskTitle: string;
   itemCount: number;
-  rewardTotal: number;
-  details: LabelerOverviewRewardDetail[];
+  contributionTotal: number;
+  details: LabelerOverviewContributionDetail[];
+}
+
+/** 贡献分文本:去尾零(3 -> "3",2.5 -> "2.5") */
+function formatContributionText(value?: number | null): string {
+  if (value == null || !Number.isFinite(value)) return '0';
+  return String(Number(value.toFixed(2)));
 }
 
 const reviewLegendConfig = [
@@ -90,9 +97,9 @@ export default function LabelerOverview() {
   const [data, setData] = useState<LabelerOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeRewardTask, setActiveRewardTask] = useState<RewardTaskSummary | null>(null);
-  const [rewardPopoverOpen, setRewardPopoverOpen] = useState(false);
-  const [rewardSummaryOpen, setRewardSummaryOpen] = useState(false);
+  const [activeContributionTask, setActiveContributionTask] = useState<ContributionTaskSummary | null>(null);
+  const [contributionPopoverOpen, setContributionPopoverOpen] = useState(false);
+  const [contributionSummaryOpen, setContributionSummaryOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(isMobileViewport);
 
   const loadOverview = useCallback(async () => {
@@ -122,9 +129,9 @@ export default function LabelerOverview() {
     const syncMobileState = () => {
       setIsMobile(mediaQuery.matches);
       if (mediaQuery.matches) {
-        setRewardPopoverOpen(false);
+        setContributionPopoverOpen(false);
       } else {
-        setRewardSummaryOpen(false);
+        setContributionSummaryOpen(false);
       }
     };
 
@@ -164,13 +171,14 @@ export default function LabelerOverview() {
         trendUp: data.kpis.returnedItems === 0,
       },
       {
-        key: 'today-reward',
-        title: '今日通过奖励',
-        value: `¥${data.kpis.todayReward.toFixed(2)}`,
+        key: 'today-contribution',
+        title: '今日获得贡献',
+        value: formatContributionText(data.kpis.todayContribution),
         icon: <CheckCircleFilled />,
         accent: '#16a34a',
-        trend: data.kpis.todayReward > 0 ? '已通过入库题目' : '暂无今日通过',
-        trendUp: data.kpis.todayReward > 0,
+        suffix: '分',
+        trend: data.kpis.todayContribution > 0 ? '已通过入库题目' : '暂无今日通过',
+        trendUp: data.kpis.todayContribution > 0,
       },
     ];
   }, [data]);
@@ -183,10 +191,10 @@ export default function LabelerOverview() {
     }));
   }, [data]);
   const reviewTotal = reviewItems.reduce((sum, item) => sum + item.value, 0);
-  const monthlyRewardDetails = data?.heroStats.monthlyRewardDetails ?? [];
-  const monthlyRewardTaskSummaries = useMemo(
-    () => buildRewardTaskSummaries(monthlyRewardDetails),
-    [monthlyRewardDetails]
+  const monthlyContributionDetails = data?.heroStats.monthlyContributionDetails ?? [];
+  const monthlyContributionTaskSummaries = useMemo(
+    () => buildContributionTaskSummaries(monthlyContributionDetails),
+    [monthlyContributionDetails]
   );
 
   if (loading) {
@@ -227,36 +235,36 @@ export default function LabelerOverview() {
   }
 
   const pendingTypeDistribution = data.pendingTypeDistribution ?? [];
-  const openRewardTaskDetails = (taskSummary: RewardTaskSummary) => {
-    setRewardSummaryOpen(false);
-    setRewardPopoverOpen(false);
-    setActiveRewardTask(taskSummary);
+  const openContributionTaskDetails = (taskSummary: ContributionTaskSummary) => {
+    setContributionSummaryOpen(false);
+    setContributionPopoverOpen(false);
+    setActiveContributionTask(taskSummary);
   };
-  const openRewardSummary = () => {
+  const openContributionSummary = () => {
     if (isMobile) {
-      setRewardSummaryOpen(true);
+      setContributionSummaryOpen(true);
     }
   };
-  const handleRewardSummaryKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+  const handleContributionSummaryKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       if (isMobile) {
-        setRewardSummaryOpen(true);
+        setContributionSummaryOpen(true);
       } else {
-        setRewardPopoverOpen(true);
+        setContributionPopoverOpen(true);
       }
     }
   };
-  const rewardStatNode = (
+  const contributionStatNode = (
     <div
       className="overview-hero-stat-trigger"
       role="button"
       tabIndex={0}
-      onClick={openRewardSummary}
-      onKeyDown={handleRewardSummaryKeyDown}
-      aria-label="查看本月通过奖励明细"
+      onClick={openContributionSummary}
+      onKeyDown={handleContributionSummaryKeyDown}
+      aria-label="查看本月贡献明细"
     >
-      <HeroStat value={`¥${data.heroStats.monthlyRewardEstimate.toFixed(2)}`} label="本月通过奖励" />
+      <HeroStat value={`${formatContributionText(data.heroStats.monthlyContributionEstimate)} 分`} label="本月贡献" />
     </div>
   );
 
@@ -303,24 +311,24 @@ export default function LabelerOverview() {
           <HeroStat value={formatPercent(data.heroStats.reviewPassRate)} label="审核通过率" />
           <div className="overview-hero-divider" />
           {isMobile ? (
-            rewardStatNode
+            contributionStatNode
           ) : (
             <Popover
               trigger="click"
               placement="bottomRight"
               overlayClassName="labeler-reward-popover"
-              open={rewardPopoverOpen}
-              onOpenChange={setRewardPopoverOpen}
+              open={contributionPopoverOpen}
+              onOpenChange={setContributionPopoverOpen}
               content={
-                <MonthlyRewardPreview
-                  taskSummaries={monthlyRewardTaskSummaries}
-                  totalItemCount={monthlyRewardDetails.length}
-                  totalReward={data.heroStats.monthlyRewardEstimate}
-                  onOpenTask={openRewardTaskDetails}
+                <MonthlyContributionPreview
+                  taskSummaries={monthlyContributionTaskSummaries}
+                  totalItemCount={monthlyContributionDetails.length}
+                  totalContribution={data.heroStats.monthlyContributionEstimate}
+                  onOpenTask={openContributionTaskDetails}
                 />
               }
             >
-              {rewardStatNode}
+              {contributionStatNode}
             </Popover>
           )}
         </div>
@@ -495,18 +503,18 @@ export default function LabelerOverview() {
         </Col>
       </Row>
     </Space>
-    <RewardSummaryDrawer
-      open={rewardSummaryOpen}
-      onClose={() => setRewardSummaryOpen(false)}
-      taskSummaries={monthlyRewardTaskSummaries}
-      totalItemCount={monthlyRewardDetails.length}
-      totalReward={data.heroStats.monthlyRewardEstimate}
-      onOpenTask={openRewardTaskDetails}
+    <ContributionSummaryDrawer
+      open={contributionSummaryOpen}
+      onClose={() => setContributionSummaryOpen(false)}
+      taskSummaries={monthlyContributionTaskSummaries}
+      totalItemCount={monthlyContributionDetails.length}
+      totalContribution={data.heroStats.monthlyContributionEstimate}
+      onOpenTask={openContributionTaskDetails}
     />
-    <RewardTaskDrawer
-      task={activeRewardTask}
-      open={!!activeRewardTask}
-      onClose={() => setActiveRewardTask(null)}
+    <ContributionTaskDrawer
+      task={activeContributionTask}
+      open={!!activeContributionTask}
+      onClose={() => setActiveContributionTask(null)}
     />
     </>
   );
@@ -521,8 +529,8 @@ function HeroStat({ value, label }: { value: number | string; label: string }) {
   );
 }
 
-function buildRewardTaskSummaries(details: LabelerOverviewRewardDetail[]): RewardTaskSummary[] {
-  const grouped = new Map<string, RewardTaskSummary>();
+function buildContributionTaskSummaries(details: LabelerOverviewContributionDetail[]): ContributionTaskSummary[] {
+  const grouped = new Map<string, ContributionTaskSummary>();
 
   details.forEach((detail) => {
     const taskId = detail.taskId || 'unknown';
@@ -532,7 +540,7 @@ function buildRewardTaskSummaries(details: LabelerOverviewRewardDetail[]): Rewar
 
     if (existed) {
       existed.itemCount += 1;
-      existed.rewardTotal += detail.rewardPerItem;
+      existed.contributionTotal += detail.contributionPerItem;
       existed.details.push(detail);
       return;
     }
@@ -541,7 +549,7 @@ function buildRewardTaskSummaries(details: LabelerOverviewRewardDetail[]): Rewar
       taskId,
       taskTitle,
       itemCount: 1,
-      rewardTotal: detail.rewardPerItem,
+      contributionTotal: detail.contributionPerItem,
       details: [detail],
     });
   });
@@ -549,28 +557,28 @@ function buildRewardTaskSummaries(details: LabelerOverviewRewardDetail[]): Rewar
   return Array.from(grouped.values());
 }
 
-function MonthlyRewardPreview({
+function MonthlyContributionPreview({
   taskSummaries,
   totalItemCount,
-  totalReward,
+  totalContribution,
   onOpenTask,
 }: {
-  taskSummaries: RewardTaskSummary[];
+  taskSummaries: ContributionTaskSummary[];
   totalItemCount: number;
-  totalReward: number;
-  onOpenTask: (taskSummary: RewardTaskSummary) => void;
+  totalContribution: number;
+  onOpenTask: (taskSummary: ContributionTaskSummary) => void;
 }) {
   return (
     <div className="labeler-reward-preview">
       <Space direction="vertical" size={2}>
-        <Typography.Text strong>本月通过奖励明细</Typography.Text>
+        <Typography.Text strong>本月贡献明细</Typography.Text>
         <div className="labeler-reward-summary-line">
           <Typography.Text type="secondary">共 {totalItemCount} 题 · 合计</Typography.Text>
-          <RewardAmountBubble amount={totalReward} />
+          <ContributionBubble amount={totalContribution} />
         </div>
       </Space>
       {taskSummaries.length === 0 ? (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无本月通过奖励明细" />
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无本月贡献明细" />
       ) : (
         <div className="labeler-reward-preview-list">
           {taskSummaries.map((taskSummary) => (
@@ -586,7 +594,7 @@ function MonthlyRewardPreview({
                 </Typography.Text>
                 <span className="labeler-reward-task-meta">
                   <Typography.Text type="secondary">{taskSummary.itemCount} 题 · 小计</Typography.Text>
-                  <RewardAmountBubble amount={taskSummary.rewardTotal} />
+                  <ContributionBubble amount={taskSummary.contributionTotal} />
                 </span>
               </span>
               <RightOutlined className="labeler-reward-task-arrow" />
@@ -598,24 +606,24 @@ function MonthlyRewardPreview({
   );
 }
 
-function RewardSummaryDrawer({
+function ContributionSummaryDrawer({
   open,
   onClose,
   taskSummaries,
   totalItemCount,
-  totalReward,
+  totalContribution,
   onOpenTask,
 }: {
   open: boolean;
   onClose: () => void;
-  taskSummaries: RewardTaskSummary[];
+  taskSummaries: ContributionTaskSummary[];
   totalItemCount: number;
-  totalReward: number;
-  onOpenTask: (taskSummary: RewardTaskSummary) => void;
+  totalContribution: number;
+  onOpenTask: (taskSummary: ContributionTaskSummary) => void;
 }) {
   return (
     <Drawer
-      title="本月通过奖励明细"
+      title="本月贡献明细"
       placement="right"
       width="min(520px, 92vw)"
       open={open}
@@ -623,22 +631,22 @@ function RewardSummaryDrawer({
       destroyOnHidden
       rootClassName="labeler-reward-summary-drawer"
     >
-      <MonthlyRewardPreview
+      <MonthlyContributionPreview
         taskSummaries={taskSummaries}
         totalItemCount={totalItemCount}
-        totalReward={totalReward}
+        totalContribution={totalContribution}
         onOpenTask={onOpenTask}
       />
     </Drawer>
   );
 }
 
-function RewardTaskDrawer({
+function ContributionTaskDrawer({
   task,
   open,
   onClose,
 }: {
-  task: RewardTaskSummary | null;
+  task: ContributionTaskSummary | null;
   open: boolean;
   onClose: () => void;
 }) {
@@ -648,10 +656,10 @@ function RewardTaskDrawer({
     <Drawer
       title={
         <div className="labeler-reward-drawer-title">
-          <Typography.Text strong>{task?.taskTitle ?? '本月通过奖励明细'}</Typography.Text>
+          <Typography.Text strong>{task?.taskTitle ?? '本月贡献明细'}</Typography.Text>
           <div className="labeler-reward-summary-line">
             <Typography.Text type="secondary">共 {task?.itemCount ?? 0} 题 · 合计</Typography.Text>
-            <RewardAmountBubble amount={task?.rewardTotal ?? 0} />
+            <ContributionBubble amount={task?.contributionTotal ?? 0} />
           </div>
         </div>
       }
@@ -663,7 +671,7 @@ function RewardTaskDrawer({
       rootClassName="labeler-reward-drawer"
     >
       {details.length === 0 ? (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无本月通过奖励明细" />
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无本月贡献明细" />
       ) : (
         <div className="labeler-reward-drawer-list">
           {details.map((detail) => (
@@ -675,7 +683,7 @@ function RewardTaskDrawer({
                 <Typography.Text type="secondary">
                   题目 ID {detail.itemId} · {detail.acceptedAt || '通过时间缺失'}
                 </Typography.Text>
-                <RewardAmountBubble amount={detail.rewardPerItem} />
+                <ContributionBubble amount={detail.contributionPerItem} />
               </div>
             </div>
           ))}
@@ -685,10 +693,10 @@ function RewardTaskDrawer({
   );
 }
 
-function RewardAmountBubble({ amount }: { amount: number }) {
+function ContributionBubble({ amount }: { amount: number }) {
   return (
     <Tag className="labeler-reward-amount-bubble">
-      ¥{amount.toFixed(2)}
+      +{formatContributionText(amount)} 分
     </Tag>
   );
 }
@@ -721,7 +729,7 @@ function RecentBatchItem({
           </Tag>
         </Space>
         <Tag className="batch-item-reward">
-          {batch.rewardPerItem == null ? '未配置单价' : `¥${batch.rewardPerItem.toFixed(2)} / 条`}
+          {batch.contributionPerItem == null ? '未配置贡献分' : `+${formatContributionText(batch.contributionPerItem)} 分 / 条`}
         </Tag>
       </div>
       <div className="batch-item-desc">{batch.description}</div>

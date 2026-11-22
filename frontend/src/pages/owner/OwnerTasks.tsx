@@ -73,10 +73,10 @@ type LabelingStatus = 'draft' | 'published' | 'labeling' | 'paused' | 'ended';
 interface PublishFormValues {
   title: string;
   tags: string[];
-  reward: string;
-  rewardPerItem?: number | null;
-  rewardCapType?: 'monthly' | 'none';
-  rewardCapAmount?: number | null;
+  contributionRule: string;
+  contributionPerItem?: number | null;
+  contributionCapType?: 'monthly' | 'none';
+  contributionCapAmount?: number | null;
   quota: number | null;
   deadline: Dayjs | null;
   datasetId: string;
@@ -106,11 +106,11 @@ const DATE_TIME_FORMAT = 'YYYY-MM-DD HH:mm';
 const UNTITLED_DRAFT_TITLE_PREFIX = '未命名任务草稿';
 const MOBILE_TASK_COLLAPSED_COUNT = 3;
 const DATASET_ITEM_PAGE_SIZE = 20;
-const DEFAULT_REWARD_TEXT = '0.30 元 / 条 · 月度封顶 1500 元';
-const REWARD_PRESETS = [
-  { label: '基础', rewardPerItem: 0.3, rewardCapType: 'monthly' as const, rewardCapAmount: 1500 },
-  { label: '中等', rewardPerItem: 0.5, rewardCapType: 'monthly' as const, rewardCapAmount: 2000 },
-  { label: '复杂', rewardPerItem: 0.8, rewardCapType: 'none' as const, rewardCapAmount: null },
+const DEFAULT_CONTRIBUTION_TEXT = '3 分 / 条 · 月度上限 15000 分';
+const CONTRIBUTION_PRESETS = [
+  { label: '基础', contributionPerItem: 3, contributionCapType: 'monthly' as const, contributionCapAmount: 15000 },
+  { label: '中等', contributionPerItem: 5, contributionCapType: 'monthly' as const, contributionCapAmount: 20000 },
+  { label: '复杂', contributionPerItem: 8, contributionCapType: 'none' as const, contributionCapAmount: null },
 ];
 
 function createUntitledDraftTitle() {
@@ -121,34 +121,40 @@ function isAutoNamedDraftTask(record: OwnerTaskRow) {
   return record.state === 'draft' && record.title.trim().startsWith(UNTITLED_DRAFT_TITLE_PREFIX);
 }
 
-function parseRewardRule(reward?: string) {
-  const source = reward?.trim() || DEFAULT_REWARD_TEXT;
+function parseContributionRule(contributionRule?: string) {
+  const source = contributionRule?.trim() || DEFAULT_CONTRIBUTION_TEXT;
   const numberMatches = Array.from(source.matchAll(/(\d+(?:\.\d+)?)/g)).map((match) => Number(match[1]));
-  const rewardPerItem = Number.isFinite(numberMatches[0]) ? numberMatches[0] : 0.3;
-  const noCap = source.includes('无封顶');
+  const contributionPerItem = Number.isFinite(numberMatches[0]) ? numberMatches[0] : 3;
+  // 兼容迁移前的「无封顶」写法
+  const noCap = source.includes('无上限') || source.includes('无封顶');
   return {
-    reward: source,
-    rewardPerItem,
-    rewardCapType: noCap ? 'none' as const : 'monthly' as const,
-    rewardCapAmount: noCap ? null : Number.isFinite(numberMatches[1]) ? numberMatches[1] : 1500,
+    contributionRule: source,
+    contributionPerItem,
+    contributionCapType: noCap ? 'none' as const : 'monthly' as const,
+    contributionCapAmount: noCap ? null : Number.isFinite(numberMatches[1]) ? numberMatches[1] : 15000,
   };
 }
 
-function buildRewardRule(values: {
-  rewardPerItem?: number | null;
-  rewardCapType?: 'monthly' | 'none';
-  rewardCapAmount?: number | null;
-  reward?: string;
+/** 贡献分数值文本:去尾零(3 -> "3",2.5 -> "2.5") */
+function formatPointsText(value: number): string {
+  return String(Number(value.toFixed(2)));
+}
+
+function buildContributionRule(values: {
+  contributionPerItem?: number | null;
+  contributionCapType?: 'monthly' | 'none';
+  contributionCapAmount?: number | null;
+  contributionRule?: string;
 }) {
-  const rewardPerItem = Number(values.rewardPerItem);
-  if (!Number.isFinite(rewardPerItem) || rewardPerItem <= 0) {
-    return values.reward?.trim() || DEFAULT_REWARD_TEXT;
+  const contributionPerItem = Number(values.contributionPerItem);
+  if (!Number.isFinite(contributionPerItem) || contributionPerItem <= 0) {
+    return values.contributionRule?.trim() || DEFAULT_CONTRIBUTION_TEXT;
   }
-  if (values.rewardCapType === 'none') {
-    return `${rewardPerItem.toFixed(2)} 元 / 条 · 无封顶`;
+  if (values.contributionCapType === 'none') {
+    return `${formatPointsText(contributionPerItem)} 分 / 条 · 无上限`;
   }
-  const capAmount = Number(values.rewardCapAmount);
-  return `${rewardPerItem.toFixed(2)} 元 / 条 · 月度封顶 ${Number.isFinite(capAmount) && capAmount > 0 ? capAmount : 1500} 元`;
+  const capAmount = Number(values.contributionCapAmount);
+  return `${formatPointsText(contributionPerItem)} 分 / 条 · 月度上限 ${Number.isFinite(capAmount) && capAmount > 0 ? capAmount : 15000} 分`;
 }
 
 function formatMoneyText(value?: number | null) {
@@ -164,10 +170,10 @@ function formatMoneyText(value?: number | null) {
 const publishFormFieldTabs: Record<string, string> = {
   title: 'basic',
   tags: 'basic',
-  reward: 'basic',
-  rewardPerItem: 'basic',
-  rewardCapType: 'basic',
-  rewardCapAmount: 'basic',
+  contributionRule: 'basic',
+  contributionPerItem: 'basic',
+  contributionCapType: 'basic',
+  contributionCapAmount: 'basic',
   deadline: 'basic',
   schemaVersionId: 'basic',
   aiReviewEnabled: 'basic',
@@ -409,9 +415,9 @@ export default function OwnerTasks() {
   const selectedReviewerAllocations = Form.useWatch('reviewerAllocations', form);
   const selectedSchemaVersionId = Form.useWatch('schemaVersionId', form);
   const selectedAiReviewEnabled = Form.useWatch('aiReviewEnabled', form);
-  const selectedRewardPerItem = Form.useWatch('rewardPerItem', form);
-  const selectedRewardCapType = Form.useWatch('rewardCapType', form);
-  const selectedRewardCapAmount = Form.useWatch('rewardCapAmount', form);
+  const selectedContributionPerItem = Form.useWatch('contributionPerItem', form);
+  const selectedContributionCapType = Form.useWatch('contributionCapType', form);
+  const selectedContributionCapAmount = Form.useWatch('contributionCapAmount', form);
 
   useEffect(() => {
     void Promise.all([
@@ -584,16 +590,16 @@ export default function OwnerTasks() {
       : selectedDataset?.itemCount ?? 0;
   const labelerAllocationTotal = sumAllocationValues(selectedLabelerAllocations);
   const reviewerAllocationTotal = sumAllocationValues(selectedReviewerAllocations);
-  const rewardPreview = buildRewardRule({
-    reward: form.getFieldValue('reward'),
-    rewardPerItem: selectedRewardPerItem,
-    rewardCapType: selectedRewardCapType,
-    rewardCapAmount: selectedRewardCapAmount,
+  const contributionPreview = buildContributionRule({
+    contributionRule: form.getFieldValue('contributionRule'),
+    contributionPerItem: selectedContributionPerItem,
+    contributionCapType: selectedContributionCapType,
+    contributionCapAmount: selectedContributionCapAmount,
   });
-  const labelerRewardWarnings = useMemo(() => {
-    const capAmount = selectedRewardCapType === 'monthly' ? Number(selectedRewardCapAmount) : null;
-    const rewardPerItem = Number(selectedRewardPerItem);
-    if (!capAmount || !Number.isFinite(capAmount) || capAmount <= 0 || !Number.isFinite(rewardPerItem) || rewardPerItem <= 0) {
+  const labelerContributionWarnings = useMemo(() => {
+    const capAmount = selectedContributionCapType === 'monthly' ? Number(selectedContributionCapAmount) : null;
+    const contributionPerItem = Number(selectedContributionPerItem);
+    if (!capAmount || !Number.isFinite(capAmount) || capAmount <= 0 || !Number.isFinite(contributionPerItem) || contributionPerItem <= 0) {
       return [];
     }
     return (selectedLabelerAllocations ?? [])
@@ -605,22 +611,22 @@ export default function OwnerTasks() {
         if (!labeler) {
           return null;
         }
-        const accepted = labeler.monthlyAcceptedReward ?? 0;
-        const pending = labeler.monthlyPendingReward ?? 0;
-        const current = Number(allocation.itemCount) * rewardPerItem;
+        const accepted = labeler.monthlyAcceptedContribution ?? 0;
+        const pending = labeler.monthlyPendingContribution ?? 0;
+        const current = Number(allocation.itemCount) * contributionPerItem;
         const projected = accepted + pending + current;
         if (projected <= capAmount) {
           return null;
         }
-        return `${labeler.displayName} 预计 ${formatMoneyText(projected)} 元超过月度封顶 ${formatMoneyText(capAmount)} 元（已验收 ${formatMoneyText(accepted)} 元，待完成 ${formatMoneyText(pending)} 元，本次预计 ${formatMoneyText(current)} 元）`;
+        return `${labeler.displayName} 预计 ${formatMoneyText(projected)} 分超过月度上限 ${formatMoneyText(capAmount)} 分（已获得 ${formatMoneyText(accepted)} 分，待完成 ${formatMoneyText(pending)} 分，本次预计 ${formatMoneyText(current)} 分）`;
       })
       .filter((item): item is string => Boolean(item));
   }, [
     assignableLabelers,
     selectedLabelerAllocations,
-    selectedRewardCapAmount,
-    selectedRewardCapType,
-    selectedRewardPerItem,
+    selectedContributionCapAmount,
+    selectedContributionCapType,
+    selectedContributionPerItem,
   ]);
 
   const columns: ColumnsType<OwnerTaskRow> = [
@@ -909,11 +915,11 @@ export default function OwnerTasks() {
 
   function toFormValues(row?: OwnerTaskRow, detail?: OwnerTaskDetail): PublishFormValues {
     const datasetId = inferDatasetId(row);
-    const rewardFields = parseRewardRule(row?.reward);
+    const contributionFields = parseContributionRule(row?.contributionRule);
     return {
       title: row?.title ?? '',
       tags: row?.tags?.length ? row.tags : ['电商', '中文'],
-      ...rewardFields,
+      ...contributionFields,
       quota: row?.quotaTotal ?? resolveDatasetQuota(datasetId),
       deadline: row?.deadline ? dayjs(row.deadline, DATE_TIME_FORMAT) : null,
       datasetId,
@@ -995,11 +1001,11 @@ export default function OwnerTasks() {
         ? activeRow.title.trim()
         : createUntitledDraftTitle();
     const title = values.title?.trim() || (status === 'draft' ? draftTitleFallback : '');
-    const reward = buildRewardRule(values);
+    const contributionRule = buildContributionRule(values);
     return {
       title,
       tags: values.tags ?? [],
-      reward,
+      contributionRule,
       quota: totalItems || values.quota || undefined,
       deadline: values.deadline ? values.deadline.format(DATE_TIME_FORMAT) : undefined,
       datasetId: values.datasetId,
@@ -1640,23 +1646,23 @@ export default function OwnerTasks() {
                     <Form.Item label="标签" name="tags">
                       <Select mode="tags" placeholder="按回车输入标签" />
                     </Form.Item>
-                    <Form.Item name="reward" hidden>
+                    <Form.Item name="contributionRule" hidden>
                       <Input />
                     </Form.Item>
                     <div className="owner-reward-editor">
                       <div className="owner-reward-editor-head">
-                        <Typography.Text strong>奖励规则</Typography.Text>
+                        <Typography.Text strong>贡献规则</Typography.Text>
                         <Space size={6} wrap>
-                          {REWARD_PRESETS.map((preset) => (
+                          {CONTRIBUTION_PRESETS.map((preset) => (
                             <Button
                               key={preset.label}
                               size="small"
                               onClick={() => {
                                 form.setFieldsValue({
-                                  rewardPerItem: preset.rewardPerItem,
-                                  rewardCapType: preset.rewardCapType,
-                                  rewardCapAmount: preset.rewardCapAmount,
-                                  reward: buildRewardRule(preset),
+                                  contributionPerItem: preset.contributionPerItem,
+                                  contributionCapType: preset.contributionCapType,
+                                  contributionCapAmount: preset.contributionCapAmount,
+                                  contributionRule: buildContributionRule(preset),
                                 });
                               }}
                             >
@@ -1668,54 +1674,54 @@ export default function OwnerTasks() {
                       <Row gutter={12}>
                         <Col xs={24} sm={8}>
                           <Form.Item
-                            label="单价"
-                            name="rewardPerItem"
-                            rules={[{ required: true, message: '请输入单条奖励' }]}
+                            label="单条贡献分"
+                            name="contributionPerItem"
+                            rules={[{ required: true, message: '请输入单条贡献分' }]}
                           >
                             <InputNumber
-                              min={0.01}
-                              precision={2}
-                              step={0.01}
-                              addonAfter="元 / 条"
+                              min={0.1}
+                              precision={1}
+                              step={1}
+                              addonAfter="分 / 条"
                               style={{ width: '100%' }}
                             />
                           </Form.Item>
                         </Col>
                         <Col xs={24} sm={8}>
-                          <Form.Item label="封顶类型" name="rewardCapType">
+                          <Form.Item label="上限类型" name="contributionCapType">
                             <Segmented
                               block
                               options={[
-                                { label: '月度封顶', value: 'monthly' },
-                                { label: '无封顶', value: 'none' },
+                                { label: '月度上限', value: 'monthly' },
+                                { label: '无上限', value: 'none' },
                               ]}
                             />
                           </Form.Item>
                         </Col>
                         <Col xs={24} sm={8}>
-                          {selectedRewardCapType !== 'none' ? (
+                          {selectedContributionCapType !== 'none' ? (
                             <Form.Item
-                              label="封顶金额"
-                              name="rewardCapAmount"
-                              rules={[{ required: true, message: '请输入月度封顶金额' }]}
+                              label="月度上限"
+                              name="contributionCapAmount"
+                              rules={[{ required: true, message: '请输入月度上限分值' }]}
                             >
                               <InputNumber
                                 min={1}
                                 precision={0}
-                                addonAfter="元"
+                                addonAfter="分"
                                 style={{ width: '100%' }}
                               />
                             </Form.Item>
                           ) : (
-                            <Form.Item label="封顶金额">
-                              <Input disabled value="无封顶" />
+                            <Form.Item label="月度上限">
+                              <Input disabled value="无上限" />
                             </Form.Item>
                           )}
                         </Col>
                       </Row>
                       <div className="owner-reward-preview">
                         <span>提交文案</span>
-                        <strong>{rewardPreview}</strong>
+                        <strong>{contributionPreview}</strong>
                       </div>
                     </div>
                     <Form.Item
@@ -1978,14 +1984,14 @@ export default function OwnerTasks() {
                         taskItemCount={taskItemCount}
                       />
                     ) : null}
-                    {selectedStrategy === 'assigned' && labelerRewardWarnings.length > 0 ? (
+                    {selectedStrategy === 'assigned' && labelerContributionWarnings.length > 0 ? (
                       <Alert
                         type="warning"
                         showIcon
-                        message="月度封顶风险提示"
+                        message="月度上限风险提示"
                         description={
                           <div className="owner-reward-warning-list">
-                            {labelerRewardWarnings.map((warning) => (
+                            {labelerContributionWarnings.map((warning) => (
                               <div key={warning}>{warning}</div>
                             ))}
                           </div>

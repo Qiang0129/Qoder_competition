@@ -30,18 +30,20 @@ public class LabelerOverviewService {
     long todayAvgDurationSec = repository.averageDurationTodaySec(labeler.id());
     long submittedAssignments = repository.countSubmittedAssignments(labeler.id());
     long acceptedAssignments = repository.countAcceptedAssignments(labeler.id());
-    List<LabelerOverviewResponse.RewardDetail> monthlyRewardDetails = repository
+    // 贡献分明细:仓储层沿用 reward 命名(存储为 assignments.reward_amount),
+    // 对外响应语义为贡献分
+    List<LabelerOverviewResponse.ContributionDetail> monthlyContributionDetails = repository
         .listMonthlyRewardDetails(labeler.id()).stream()
-        .map(this::toRewardDetail)
+        .map(this::toContributionDetail)
         .toList();
 
     LabelerOverviewResponse.HeroStats heroStats = new LabelerOverviewResponse.HeroStats(
         repository.countWeeklySubmitted(labeler.id()),
         submittedAssignments == 0 ? 0D : (double) acceptedAssignments / submittedAssignments,
-        roundMoney(monthlyRewardDetails.stream()
-            .mapToDouble(LabelerOverviewResponse.RewardDetail::rewardPerItem)
+        roundMoney(monthlyContributionDetails.stream()
+            .mapToDouble(LabelerOverviewResponse.ContributionDetail::contributionPerItem)
             .sum()),
-        monthlyRewardDetails);
+        monthlyContributionDetails);
     LabelerOverviewResponse.Kpis kpis = new LabelerOverviewResponse.Kpis(
         repository.countActiveTasks(labeler.id()),
         submittedToday,
@@ -123,13 +125,13 @@ public class LabelerOverviewService {
         record.count());
   }
 
-  private LabelerOverviewResponse.RewardDetail toRewardDetail(
+  private LabelerOverviewResponse.ContributionDetail toContributionDetail(
       LabelerOverviewRepository.RewardDetailRecord record) {
     String taskTitle = record.taskTitle() == null || record.taskTitle().isBlank()
         ? "标注任务"
         : record.taskTitle();
     int itemIndex = Math.max(record.itemIndex(), 1);
-    return new LabelerOverviewResponse.RewardDetail(
+    return new LabelerOverviewResponse.ContributionDetail(
         Long.toString(record.taskId()),
         Long.toString(record.assignmentId()),
         Long.toString(record.annotationId()),

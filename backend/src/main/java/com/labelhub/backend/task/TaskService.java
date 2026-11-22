@@ -470,7 +470,7 @@ public class TaskService {
 
     return new TaskMetadata(
         normalizeTags(request.tags()),
-        blankToNull(request.reward()),
+        blankToNull(request.contributionRule()),
         normalizeStrategy(request.strategy()),
         dataset == null ? null : dataset.id(),
         request.maxClaimPerUser(),
@@ -488,7 +488,7 @@ public class TaskService {
             ? fallbackMetadata.resolvedItemSelectionMode()
             : normalizeItemSelectionMode(request.itemSelectionMode()),
         resolveTaskType(request),
-        resolveRewardPerItem(request.reward()),
+        resolveRewardPerItem(request.contributionRule()),
         request.assistantMode() == null
             ? (fallbackMetadata == null ? "auto" : fallbackMetadata.resolvedAssistantMode())
             : request.assistantMode());
@@ -1263,10 +1263,10 @@ public class TaskService {
     double projected = roundMoney(accepted + pending + currentClaimReward);
     boolean exceeded = cap != null && itemCount > 0 && projected > cap;
     String message = exceeded
-        ? "本月预计奖励 " + formatMoney(projected) + " 元超过月度封顶 "
-            + formatMoney(cap) + " 元（已验收 " + formatMoney(accepted)
-            + " 元，待完成 " + formatMoney(pending)
-            + " 元，本次预计 " + formatMoney(currentClaimReward) + " 元）"
+        ? "本月预计贡献 " + formatMoney(projected) + " 分超过月度上限 "
+            + formatMoney(cap) + " 分（已获得 " + formatMoney(accepted)
+            + " 分，待完成 " + formatMoney(pending)
+            + " 分，本次预计 " + formatMoney(currentClaimReward) + " 分）"
         : null;
     return new RewardCapStatus(
         exceeded,
@@ -1281,12 +1281,12 @@ public class TaskService {
     return new ApiException(
         HttpStatus.CONFLICT,
         "MONTHLY_REWARD_CAP_EXCEEDED",
-        status.message() == null ? "本月奖励预计已超过月度封顶，无法继续认领该任务" : status.message(),
+        status.message() == null ? "本月贡献预计已超过月度上限，无法继续认领该任务" : status.message(),
         Map.of(
-            "monthlyAcceptedReward", status.accepted(),
-            "monthlyPendingReward", status.pending(),
-            "monthlyProjectedReward", status.projected(),
-            "monthlyRewardCap", status.cap() == null ? 0D : status.cap()));
+            "monthlyAcceptedContribution", status.accepted(),
+            "monthlyPendingContribution", status.pending(),
+            "monthlyProjectedContribution", status.projected(),
+            "monthlyContributionCap", status.cap() == null ? 0D : status.cap()));
   }
 
   private int toBatchSize(long size) {
@@ -1734,7 +1734,8 @@ public class TaskService {
 
   private Double resolveMonthlyRewardCap(String reward) {
     String rewardCap = resolveRewardCap(reward);
-    if (rewardCap == null || rewardCap.contains("无封顶")) {
+    // 兼容迁移前的「无封顶」与迁移后的「无上限」两种文本
+    if (rewardCap == null || rewardCap.contains("无封顶") || rewardCap.contains("无上限")) {
       return null;
     }
     var matcher = NUMBER_PATTERN.matcher(rewardCap);
@@ -1815,7 +1816,7 @@ public class TaskService {
       return "ORDER BY t.published_at DESC, t.created_at DESC";
     }
     return switch (sortBy.trim()) {
-      case "reward" -> """
+      case "contribution" -> """
           ORDER BY
             CAST(JSON_UNQUOTE(JSON_EXTRACT(t.reward_rule, '$.rewardPerItem')) AS DECIMAL(10, 4)) DESC,
             t.published_at DESC,

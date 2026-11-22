@@ -2,15 +2,17 @@ export interface LabelerOverview {
   heroStats: {
     weeklySubmitted: number;
     reviewPassRate: number;
-    monthlyRewardEstimate: number;
-    monthlyRewardDetails: LabelerOverviewRewardDetail[];
+    /** 本月已验收标注的累计贡献分 */
+    monthlyContributionEstimate: number;
+    monthlyContributionDetails: LabelerOverviewContributionDetail[];
   };
   kpis: {
     activeTasks: number;
     submittedToday: number;
     returnedItems: number;
     avgDurationSec: number;
-    todayReward: number;
+    /** 今日已验收标注的累计贡献分 */
+    todayContribution: number;
   };
   todayProgress: {
     target: number;
@@ -33,7 +35,7 @@ export interface LabelerOverview {
   pendingTypeDistribution: LabelerOverviewPendingTypeDistribution[];
 }
 
-export interface LabelerOverviewRewardDetail {
+export interface LabelerOverviewContributionDetail {
   taskId: string;
   assignmentId: string;
   annotationId: string;
@@ -42,7 +44,7 @@ export interface LabelerOverviewRewardDetail {
   itemIndex: number;
   itemTitle: string;
   acceptedAt: string;
-  rewardPerItem: number;
+  contributionPerItem: number;
 }
 
 export interface LabelerOverviewRecentBatch {
@@ -60,7 +62,8 @@ export interface LabelerOverviewRecentBatch {
   /** 我已提交(含审核通过与待审)的份数,<= myTotal */
   myDone?: number;
   deadline: string;
-  rewardPerItem?: number | null;
+  /** 任务单条贡献分(共建语料激励,非现金) */
+  contributionPerItem?: number | null;
   updatedAt: string;
 }
 

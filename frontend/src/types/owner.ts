@@ -30,7 +30,8 @@ export interface OwnerTask {
   assignedLabelerIds: string[];
   createdAt: string;
   deadline?: string;
-  reward?: string;
+  /** 贡献规则文本,如「3 分 / 条 · 月度上限 15000 分」 */
+  contributionRule?: string;
   tags: string[];
   description?: string;
   aiReviewEnabled: boolean;
@@ -63,7 +64,8 @@ export interface OwnerTaskDetail {
 export interface CreateOwnerTaskRequest {
   title: string;
   tags?: string[];
-  reward?: string;
+  /** 贡献规则文本,后端解析其中的单条贡献分与月度上限 */
+  contributionRule?: string;
   quota?: number;
   deadline?: string;
   datasetId?: string;
@@ -90,8 +92,9 @@ export interface AssignableLabeler {
   userId: string;
   username: string;
   displayName: string;
-  monthlyAcceptedReward?: number | null;
-  monthlyPendingReward?: number | null;
+  /** 本月已验收 / 待完成的贡献分,用于指派时的上限预估 */
+  monthlyAcceptedContribution?: number | null;
+  monthlyPendingContribution?: number | null;
 }
 
 export interface UpdateOwnerTaskStateRequest {

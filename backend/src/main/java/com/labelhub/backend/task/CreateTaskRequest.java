@@ -10,7 +10,7 @@ public record CreateTaskRequest(
     @Size(max = 255, message = "title is too long")
     String title,
     List<String> tags,
-    String reward,
+    String contributionRule,
     @Min(value = 1, message = "quota must be greater than 0")
     Integer quota,
     String deadline,

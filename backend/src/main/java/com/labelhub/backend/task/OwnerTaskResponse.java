@@ -22,7 +22,7 @@ public record OwnerTaskResponse(
     List<String> assignedLabelerIds,
     String createdAt,
     String deadline,
-    String reward,
+    String contributionRule,
     List<String> tags,
     String description,
     boolean aiReviewEnabled,

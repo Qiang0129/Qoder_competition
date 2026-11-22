@@ -78,14 +78,14 @@ const sortOptions: Array<{
   value: NonNullable<MarketTasksQuery['sortBy']>;
 }> = [
   { label: '默认排序', value: 'publishedAt' },
-  { label: '单价高 -> 低', value: 'reward' },
+  { label: '贡献分高 -> 低', value: 'contribution' },
   { label: '截止快 -> 慢', value: 'deadline' },
   { label: '剩余额度多 -> 少', value: 'quota' },
 ];
 
 const emptyMarketStats: MarketTaskStats = {
   availableTasks: 0,
-  avgRewardPerItem: 0,
+  avgContributionPerItem: 0,
   expiringSoonTasks: 0,
 };
 
@@ -187,8 +187,14 @@ function deadlineRemaining(
   return { text: `剩 ${hour} 小时`, soon: true, expired: false };
 }
 
+/** 贡献分文本:去尾零(3 -> "3",2.5 -> "2.5") */
+function formatContributionText(value?: number | null): string {
+  if (value == null || !Number.isFinite(value)) return '0';
+  return String(Number(value.toFixed(2)));
+}
+
 function formatReward(amount?: number) {
-  return amount == null ? '奖励待配置' : `¥${Number(amount).toFixed(2)} / 条`;
+  return amount == null ? '贡献分待配置' : `+${formatContributionText(amount)} 分 / 条`;
 }
 
 function safeNumber(value: unknown) {
@@ -357,8 +363,8 @@ export default function TaskMarket() {
     }
 
     switch (sortBy) {
-      case 'reward':
-        list.sort((left, right) => (right.rewardPerItem ?? 0) - (left.rewardPerItem ?? 0));
+      case 'contribution':
+        list.sort((left, right) => (right.contributionPerItem ?? 0) - (left.contributionPerItem ?? 0));
         break;
       case 'deadline':
         list.sort((left, right) => {
@@ -407,7 +413,7 @@ export default function TaskMarket() {
     }
 
     if (task.claimable === false) {
-      message.warning(task.rewardCapMessage ?? task.statusLabel ?? '该任务已截止，无法认领。');
+      message.warning(task.contributionCapMessage ?? task.statusLabel ?? '该任务已截止，无法认领。');
       return;
     }
 
@@ -489,8 +495,8 @@ export default function TaskMarket() {
               <DollarCircleOutlined />
             </div>
             <div>
-              <div className="market-kpi-label">平均单价</div>
-              <div className="market-kpi-value">¥{stats.avgRewardPerItem.toFixed(2)}</div>
+              <div className="market-kpi-label">平均贡献分</div>
+              <div className="market-kpi-value">{formatContributionText(stats.avgContributionPerItem)} 分</div>
             </div>
           </Card>
         </Col>
@@ -622,8 +628,8 @@ export default function TaskMarket() {
                       ? '已截止'
                     : activeTask.claimedByMe
                       ? '去作答'
-                      : activeTask.rewardCapExceeded
-                        ? '已达月度封顶'
+                      : activeTask.contributionCapExceeded
+                        ? '已达月度上限'
                       : '立即认领'}
               </Button>
             </div>
@@ -668,9 +674,9 @@ function TaskCard({
           <Tag className="market-type-tag">{task.taskType}</Tag>
           <Tag color={statusTag.color}>{statusTag.label}</Tag>
         </Space>
-        <Tooltip title={task.rewardCap ?? ''}>
+        <Tooltip title={task.contributionCap ?? ''}>
           <Tag className="market-reward-tag">
-            <FireOutlined /> {formatReward(task.rewardPerItem)}
+            <FireOutlined /> {formatReward(task.contributionPerItem)}
           </Tag>
         </Tooltip>
       </div>
@@ -711,8 +717,8 @@ function TaskCard({
         </div>
       </div>
 
-      {task.rewardCapExceeded && task.rewardCapMessage ? (
-        <div className="market-cap-warning">{task.rewardCapMessage}</div>
+      {task.contributionCapExceeded && task.contributionCapMessage ? (
+        <div className="market-cap-warning">{task.contributionCapMessage}</div>
       ) : null}
 
       <div className="market-card-foot">
@@ -746,8 +752,8 @@ function TaskCard({
             ? '去作答'
             : exhausted
               ? '配额已用尽'
-              : task.rewardCapExceeded
-                ? '已达月度封顶'
+              : task.contributionCapExceeded
+                ? '已达月度上限'
               : '立即认领'}
       </Button>
     </Card>
@@ -789,13 +795,13 @@ function TaskDetail({ task }: { task: MarketTask }) {
         <TaskFeatureTags task={task} showAiRule />
       </Space>
 
-      {task.rewardCapExceeded && task.rewardCapMessage ? (
+      {task.contributionCapExceeded && task.contributionCapMessage ? (
         <Alert
           type="warning"
           showIcon
           className="market-detail-cap-alert"
-          message="月度封顶"
-          description={task.rewardCapMessage}
+          message="月度上限"
+          description={task.contributionCapMessage}
         />
       ) : null}
 
@@ -834,9 +840,9 @@ function TaskDetail({ task }: { task: MarketTask }) {
           </div>
         </Col>
         <Col span={12}>
-          <div className="market-detail-mini-label">单价</div>
-          <div className="market-detail-mini-value">{formatReward(task.rewardPerItem)}</div>
-          {task.rewardCap && <div className="market-detail-mini-cap">{task.rewardCap}</div>}
+          <div className="market-detail-mini-label">单条贡献</div>
+          <div className="market-detail-mini-value">{formatReward(task.contributionPerItem)}</div>
+          {task.contributionCap && <div className="market-detail-mini-cap">{task.contributionCap}</div>}
         </Col>
         <Col span={12}>
           <div className="market-detail-mini-label">每人最多领取</div>

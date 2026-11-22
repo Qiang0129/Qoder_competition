@@ -14,10 +14,10 @@ public record LabelerOverviewResponse(
   public record HeroStats(
       long weeklySubmitted,
       double reviewPassRate,
-      double monthlyRewardEstimate,
-      List<RewardDetail> monthlyRewardDetails) {}
+      double monthlyContributionEstimate,
+      List<ContributionDetail> monthlyContributionDetails) {}
 
-  public record RewardDetail(
+  public record ContributionDetail(
       String taskId,
       String assignmentId,
       String annotationId,
@@ -26,14 +26,14 @@ public record LabelerOverviewResponse(
       int itemIndex,
       String itemTitle,
       String acceptedAt,
-      double rewardPerItem) {}
+      double contributionPerItem) {}
 
   public record Kpis(
       long activeTasks,
       long submittedToday,
       long returnedItems,
       long avgDurationSec,
-      double todayReward) {}
+      double todayContribution) {}
 
   public record TodayProgress(
       int target,
@@ -63,7 +63,7 @@ public record LabelerOverviewResponse(
       int myTotal,
       int myDone,
       String deadline,
-      Double rewardPerItem,
+      Double contributionPerItem,
       String updatedAt) {}
 
   public record SupportedItemType(

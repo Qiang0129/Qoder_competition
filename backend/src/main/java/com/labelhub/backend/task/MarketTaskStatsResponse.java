@@ -2,5 +2,5 @@ package com.labelhub.backend.task;
 
 public record MarketTaskStatsResponse(
     long availableTasks,
-    double avgRewardPerItem,
+    double avgContributionPerItem,
     long expiringSoonTasks) {}

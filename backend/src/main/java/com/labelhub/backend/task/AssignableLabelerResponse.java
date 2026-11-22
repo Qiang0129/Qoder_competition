@@ -4,5 +4,5 @@ public record AssignableLabelerResponse(
     String userId,
     String username,
     String displayName,
-    Double monthlyAcceptedReward,
-    Double monthlyPendingReward) {}
+    Double monthlyAcceptedContribution,
+    Double monthlyPendingContribution) {}

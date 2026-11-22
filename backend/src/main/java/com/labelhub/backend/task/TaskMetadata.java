@@ -4,6 +4,8 @@ import java.util.List;
 
 public record TaskMetadata(
     List<String> tags,
+    // 以下两个字段的存储为 tasks.reward_rule JSON 的 legacy 键(reward / rewardPerItem),
+    // 自 V37 迁移起语义为「贡献分」:reward 为贡献规则文本,rewardPerItem 为单条贡献分。
     String reward,
     String strategy,
     Long datasetId,
