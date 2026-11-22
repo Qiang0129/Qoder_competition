@@ -23,6 +23,7 @@ import {
   Space,
   Spin,
   Tag,
+  Tooltip as AntdTooltip,
   Typography,
 } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -95,6 +96,50 @@ const DECISION_COLORS: Record<string, string> = {
 /** 质量比率统一保留 1 位小数,与 ReviewerOverview / OwnerDashboard 的展示精度一致 */
 function qualityPct(rate: number): string {
   return `${(rate * 100).toFixed(1)}%`;
+}
+
+/**
+ * 各卡片含义与统计口径说明:悬浮在标题旁问号上显示,
+ * 方便首次使用的用户理解每张卡片在统计什么。
+ */
+const CARD_HINTS = {
+  totalJobs: '统计范围内 AI 预审作业总数，含成功、失败、排队中、执行中的全部作业。',
+  succeeded: '预审执行成功并给出最终决策（通过 / 打回 / 建议人工复核）的作业数。',
+  failed: '预审执行失败（模型调用、解析失败或重试后仍失败）的作业数。',
+  needHuman: 'AI 建议「人工复核」的作业数，这些样本会进入 Reviewer 审核工作台的复核队列。',
+  pending: '已创建但尚未开始执行（等待 Agent 领取）的作业数。',
+  running: '正在调用模型评分的作业数。',
+  falseRejectRate: '误杀率 = AI 建议打回但人工终审通过的样本 ÷ AI 打回且已有人工结论的样本。越低越好，过高说明预审过严。',
+  missRate: '漏检率 = AI 建议通过但人工终审打回的样本 ÷ AI 通过且已抽检的样本。越低越好，过高说明劣质答案被漏放。',
+  agreementRate: '严格一致率 = 已人工复核样本中 AI 与人工裁决完全一致的比例（弃权样本计入分母）。',
+  needHumanRate: 'AI 弃权率 = AI 不敢直接裁决、转人工复核的作业占比，反映 AI 自信程度。',
+  totalTokens: '统计范围内全部预审作业消耗的 token 总量（输入 + 输出）。',
+  avgTokens: '成功作业的平均 token 消耗，仅统计带回用量的作业。',
+  trend: '按天统计预审完成量，按最终决策分色；可切换近 7 / 30 天与折线 / 柱状图。',
+  decisions: '全部预审作业按最终决策（通过 / 建议人工 / 打回）的占比环图。',
+  passRate: '预审决策为「通过」的作业占已出结论作业的比例，衡量 AI 直接放行答案的程度。',
+  efficiency: '平均处理时长为单个预审作业从执行到出结论的平均耗时；已完成审核为成功作业数。',
+  taskVolumes: '各标注任务的预审作业量对比，按通过 / 人工复核 / 打回堆叠。',
+  qualityGroups: '已有人工终审的样本按「AI 裁决 × 人工裁决」交叉统计，漏检与误杀堆叠展示；可按规则或任务分组，用于定位哪条规则或哪个任务的质量问题最大。',
+} as const;
+
+/** 悬浮含义提示:标题旁的小问号,悬浮显示该卡片的统计口径 */
+function CardHint({ text }: { text: string }) {
+  return (
+    <AntdTooltip title={text}>
+      <QuestionCircleOutlined className="ai-card-hint" />
+    </AntdTooltip>
+  );
+}
+
+/** 图表卡标题 + 悬浮含义提示 */
+function chartTitle(title: string, hint: string): ReactNode {
+  return (
+    <span>
+      {title}
+      <CardHint text={hint} />
+    </span>
+  );
 }
 
 type AiOverviewChartKey = 'trend' | 'decisions' | 'passRate' | 'efficiency' | 'tasks' | 'quality';
@@ -323,7 +368,7 @@ function AiReviewerOverview() {
 
   const renderTrendChartCard = () => (
     <Card
-      title="每日审核量趋势"
+      title={chartTitle('每日审核量趋势', CARD_HINTS.trend)}
       extra={
         <Space size={8} wrap>
           <Segmented
@@ -396,7 +441,7 @@ function AiReviewerOverview() {
   );
 
   const renderDecisionChartCard = () => (
-    <Card title="决策分布" loading={loading} className="ai-overview-chart-card">
+    <Card title={chartTitle('决策分布', CARD_HINTS.decisions)} loading={loading} className="ai-overview-chart-card">
       <Row gutter={[8, 8]} align="middle" style={{ paddingTop: 8 }}>
         <Col xs={24} md={13}>
           <div style={{ position: 'relative', width: '100%', height: 200 }}>
@@ -454,7 +499,7 @@ function AiReviewerOverview() {
   );
 
   const renderPassRateChartCard = () => (
-    <Card title="AI 通过率" loading={loading} className="ai-overview-chart-card">
+    <Card title={chartTitle('AI 通过率', CARD_HINTS.passRate)} loading={loading} className="ai-overview-chart-card">
       <div style={{ position: 'relative', width: '100%', height: 200 }}>
         <ResponsiveContainer width="100%" height="100%">
           <RadialBarChart
@@ -489,7 +534,7 @@ function AiReviewerOverview() {
   );
 
   const renderEfficiencyChartCard = () => (
-    <Card title="处理效率" loading={loading} className="ai-overview-chart-card">
+    <Card title={chartTitle('处理效率', CARD_HINTS.efficiency)} loading={loading} className="ai-overview-chart-card">
       <div className="ai-overview-eff-grid">
         <div className="ai-overview-eff-cell">
           <ClockCircleOutlined className="ai-overview-eff-icon is-clock" />
@@ -508,7 +553,7 @@ function AiReviewerOverview() {
   );
 
   const renderTaskVolumeChartCard = () => (
-    <Card title="任务审核量对比" loading={loading} className="ai-overview-chart-card">
+    <Card title={chartTitle('任务审核量对比', CARD_HINTS.taskVolumes)} loading={loading} className="ai-overview-chart-card">
       <ResponsiveContainer width="100%" height={300}>
         <BarChart data={taskVolumes} margin={{ top: 10, right: 30, left: 0, bottom: 0 }} barCategoryGap="32%">
           <CartesianGrid strokeDasharray="3 3" stroke="#f0f2f7" vertical={false} />
@@ -534,7 +579,7 @@ function AiReviewerOverview() {
 
   const renderQualityChartCard = () => (
     <Card
-      title="AI × 人工裁决分组"
+      title={chartTitle('AI × 人工裁决分组', CARD_HINTS.qualityGroups)}
       loading={qualityLoading}
       className="ai-overview-chart-card"
       extra={
@@ -642,37 +687,37 @@ function AiReviewerOverview() {
       <Row gutter={16} className="row-equal ai-reviewer-overview-kpi-row">
         <Col xs={12} md={4}>
           <Card className="owner-stat-card" loading={loading}>
-            <div className="owner-stat-label"><DashboardOutlined /> 总作业</div>
+            <div className="owner-stat-label"><DashboardOutlined /> 总作业 <CardHint text={CARD_HINTS.totalJobs} /></div>
             <div className="owner-stat-value owner-stat-primary">{kpi?.totalJobs ?? 0}</div>
           </Card>
         </Col>
         <Col xs={12} md={4}>
           <Card className="owner-stat-card" loading={loading}>
-            <div className="owner-stat-label"><CheckCircleFilled style={{ color: '#22c55e' }} /> 成功</div>
+            <div className="owner-stat-label"><CheckCircleFilled style={{ color: '#22c55e' }} /> 成功 <CardHint text={CARD_HINTS.succeeded} /></div>
             <div className="owner-stat-value">{kpi?.succeededJobs ?? 0}</div>
           </Card>
         </Col>
         <Col xs={12} md={4}>
           <Card className="owner-stat-card" loading={loading}>
-            <div className="owner-stat-label"><CloseCircleFilled style={{ color: '#ef4444' }} /> 失败</div>
+            <div className="owner-stat-label"><CloseCircleFilled style={{ color: '#ef4444' }} /> 失败 <CardHint text={CARD_HINTS.failed} /></div>
             <div className="owner-stat-value">{kpi?.failedJobs ?? 0}</div>
           </Card>
         </Col>
         <Col xs={12} md={4}>
           <Card className="owner-stat-card" loading={loading}>
-            <div className="owner-stat-label"><ExclamationCircleFilled style={{ color: '#f59e0b' }} /> 需人工</div>
+            <div className="owner-stat-label"><ExclamationCircleFilled style={{ color: '#f59e0b' }} /> 需人工 <CardHint text={CARD_HINTS.needHuman} /></div>
             <div className="owner-stat-value">{kpi?.needHumanJobs ?? 0}</div>
           </Card>
         </Col>
         <Col xs={12} md={4}>
           <Card className="owner-stat-card" loading={loading}>
-            <div className="owner-stat-label"><ClockCircleOutlined /> 排队中</div>
+            <div className="owner-stat-label"><ClockCircleOutlined /> 排队中 <CardHint text={CARD_HINTS.pending} /></div>
             <div className="owner-stat-value">{kpi?.pendingJobs ?? 0}</div>
           </Card>
         </Col>
         <Col xs={12} md={4}>
           <Card className="owner-stat-card" loading={loading}>
-            <div className="owner-stat-label"><ThunderboltFilled style={{ color: 'var(--lh-primary)' }} /> 执行中</div>
+            <div className="owner-stat-label"><ThunderboltFilled style={{ color: 'var(--lh-primary)' }} /> 执行中 <CardHint text={CARD_HINTS.running} /></div>
             <div className="owner-stat-value">{kpi?.runningJobs ?? 0}</div>
           </Card>
         </Col>
@@ -686,6 +731,7 @@ function AiReviewerOverview() {
             <Card className="owner-stat-card" loading={qualityLoading}>
               <div className="owner-stat-label">
                 <CloseCircleFilled style={{ color: '#ef4444' }} /> 误杀率
+                <CardHint text={CARD_HINTS.falseRejectRate} />
               </div>
               <div className="owner-stat-value">{qualityPct(quality.falseRejectRate)}</div>
               <Text type="secondary" style={{ fontSize: 12 }}>
@@ -697,6 +743,7 @@ function AiReviewerOverview() {
             <Card className="owner-stat-card" loading={qualityLoading}>
               <div className="owner-stat-label">
                 <ExclamationCircleFilled style={{ color: '#f59e0b' }} /> 漏检率
+                <CardHint text={CARD_HINTS.missRate} />
               </div>
               <div className="owner-stat-value">
                 {quality.passReviewed === 0 ? '无抽检样本' : qualityPct(quality.missRate)}
@@ -710,6 +757,7 @@ function AiReviewerOverview() {
             <Card className="owner-stat-card" loading={qualityLoading}>
               <div className="owner-stat-label">
                 <CheckCircleFilled style={{ color: '#22c55e' }} /> 严格一致率
+                <CardHint text={CARD_HINTS.agreementRate} />
               </div>
               <div className="owner-stat-value owner-stat-primary">{qualityPct(quality.agreementRate)}</div>
               <Text type="secondary" style={{ fontSize: 12 }}>
@@ -721,6 +769,7 @@ function AiReviewerOverview() {
             <Card className="owner-stat-card" loading={qualityLoading}>
               <div className="owner-stat-label">
                 <QuestionCircleOutlined style={{ color: '#a855f7' }} /> AI 弃权率
+                <CardHint text={CARD_HINTS.needHumanRate} />
               </div>
               <div className="owner-stat-value">{qualityPct(quality.needHumanRate)}</div>
               <Text type="secondary" style={{ fontSize: 12 }}>
@@ -742,7 +791,7 @@ function AiReviewerOverview() {
       <Row gutter={16} className="row-equal ai-reviewer-overview-kpi-row ai-reviewer-overview-token-row">
         <Col xs={12} md={12}>
           <Card className="owner-stat-card" loading={loading}>
-            <div className="owner-stat-label"><DashboardOutlined /> 总 Token</div>
+            <div className="owner-stat-label"><DashboardOutlined /> 总 Token <CardHint text={CARD_HINTS.totalTokens} /></div>
             <div className="owner-stat-value">{(kpi?.totalTokens ?? 0).toLocaleString()}</div>
             <Text type="secondary" style={{ fontSize: 12 }}>
               输入 {(kpi?.inputTokens ?? 0).toLocaleString()} · 输出 {(kpi?.outputTokens ?? 0).toLocaleString()}
@@ -751,7 +800,7 @@ function AiReviewerOverview() {
         </Col>
         <Col xs={12} md={12}>
           <Card className="owner-stat-card" loading={loading}>
-            <div className="owner-stat-label"><DashboardOutlined /> 平均 Token / 作业</div>
+            <div className="owner-stat-label"><DashboardOutlined /> 平均 Token / 作业 <CardHint text={CARD_HINTS.avgTokens} /></div>
             <div className="owner-stat-value">{Math.round(kpi?.avgTokensPerJob ?? 0).toLocaleString()}</div>
             <Text type="secondary" style={{ fontSize: 12 }}>
               仅统计有 Token 的成功作业
@@ -775,7 +824,7 @@ function AiReviewerOverview() {
       <div className="ai-reviewer-desktop-chart-stack">
       {/* 图表行 1:每日审核量趋势(支持折线图/柱状图切换) */}
       <Card
-        title="每日审核量趋势"
+        title={chartTitle('每日审核量趋势', CARD_HINTS.trend)}
         extra={
           <Space size={8}>
             <Segmented
@@ -849,7 +898,7 @@ function AiReviewerOverview() {
       <Row gutter={16} className="ai-overview-metric-row">
         {/* 决策分布:左圆环 + 右图例(参考 Owner 看板 ReviewDistributionCard) */}
         <Col xs={24} lg={10}>
-          <Card title="决策分布" loading={loading} className="ai-overview-chart-card">
+          <Card title={chartTitle('决策分布', CARD_HINTS.decisions)} loading={loading} className="ai-overview-chart-card">
             <Row gutter={[8, 8]} align="middle" style={{ paddingTop: 8 }}>
               <Col xs={24} md={13}>
                 <div style={{ position: 'relative', width: '100%', height: 200 }}>
@@ -908,7 +957,7 @@ function AiReviewerOverview() {
 
         {/* AI 通过率:圆环 + 中心大字 + 下方说明 */}
         <Col xs={24} lg={8}>
-          <Card title="AI 通过率" loading={loading} className="ai-overview-chart-card">
+          <Card title={chartTitle('AI 通过率', CARD_HINTS.passRate)} loading={loading} className="ai-overview-chart-card">
             <div style={{ position: 'relative', width: '100%', height: 200 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <RadialBarChart
@@ -944,7 +993,7 @@ function AiReviewerOverview() {
 
         {/* 处理效率:左右两个迷你指标卡 */}
         <Col xs={24} lg={6}>
-          <Card title="处理效率" loading={loading} className="ai-overview-chart-card">
+          <Card title={chartTitle('处理效率', CARD_HINTS.efficiency)} loading={loading} className="ai-overview-chart-card">
             <div className="ai-overview-eff-grid">
               <div className="ai-overview-eff-cell">
                 <ClockCircleOutlined className="ai-overview-eff-icon is-clock" />
@@ -964,7 +1013,7 @@ function AiReviewerOverview() {
       </Row>
 
       {/* 图表行 3:任务维度柱状图 */}
-      <Card title="任务审核量对比" loading={loading} className="ai-overview-chart-card">
+      <Card title={chartTitle('任务审核量对比', CARD_HINTS.taskVolumes)} loading={loading} className="ai-overview-chart-card">
         <ResponsiveContainer width="100%" height={300}>
           <BarChart data={taskVolumes} margin={{ top: 10, right: 30, left: 0, bottom: 0 }} barCategoryGap="32%">
             <CartesianGrid strokeDasharray="3 3" stroke="#f0f2f7" vertical={false} />

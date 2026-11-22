@@ -17062,6 +17062,18 @@ html.lh-public-page body {
 
 /* ========== AI 审核后台作业概览图表卡 ========== */
 
+/* 卡片含义悬浮提示问号:出现在 KPI 标签行与图表卡标题旁 */
+.ai-card-hint {
+  margin-left: 4px;
+  color: #94a3b8;
+  font-size: 12px;
+  cursor: help;
+}
+
+.ai-card-hint:hover {
+  color: var(--lh-primary);
+}
+
 /* 卡片底部留白,避免内容紧贴下沿 */
 .ai-overview-chart-card.ant-card .ant-card-body {
   padding-bottom: 20px;
