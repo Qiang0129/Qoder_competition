@@ -21,6 +21,7 @@ import type {
   AiReviewGoldLabelsRequest,
   AiReviewJob,
   AiReviewJobTimelineItem,
+  AiReviewOptimizationState,
   AiReviewPageResult,
   AiReviewResult,
   AiReviewRule,
@@ -188,6 +189,24 @@ export const aiReviewApi = {
       body: JSON.stringify({ version, reason }),
     });
     return normalizeAiReviewRule(rule);
+  },
+
+  getRuleOptimization(ruleId: string): Promise<AiReviewOptimizationState> {
+    return apiRequest<AiReviewOptimizationState>(`/ai-review/rules/${ruleId}/optimization`);
+  },
+
+  optimizeRule(ruleId: string, payload: { expectedVersion: number; taskId: string; sampleIds: string[] }) {
+    return apiRequest<AiReviewOptimizationState>(`/ai-review/rules/${ruleId}/optimization`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  decideRuleOptimization(ruleId: string, proposalId: string, choiceId: number) {
+    return apiRequest<void>(`/ai-review/rules/${ruleId}/optimization/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ proposalId, choiceId }),
+    });
   },
 
   /** 离线 A/B 评估：异步执行，轮询详情获取进度和结果 */

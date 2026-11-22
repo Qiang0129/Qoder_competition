@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -106,6 +107,25 @@ public class AiReviewOrchestrator {
         job.ruleSnapshot(),
         job,
         job.contextSnapshot());
+  }
+
+  /** 冻结模型和路由；候选筛选复用生产预审，筛选时只使用选定的训练题。 */
+  public JsonNode optimize(JsonNode request, Consumer<JsonNode> progress) {
+    progress.accept(objectMapper.createObjectNode().put("stage", "preparing"));
+    RoutingPlan routing = resolveRouting();
+    ModelConfig model = routing == null ? resolveModelConfig() : routing.primary();
+    return new AiReviewPromptOptimization(objectMapper, agentRuntime).optimize(
+        request, model, (rule, input) -> {
+          String taskTitle = input.path("taskTitle").asText("");
+          JsonNode schema = input.get("schemaSnapshot");
+          String systemPrompt = buildSystemPrompt();
+          String userPrompt = buildPrompt(taskTitle, input.get("rawPayload"), input.get("answerJson"),
+              schema, rule, null);
+          AiReviewLlmResult result = routing == null
+              ? runWithRepair(model, systemPrompt, userPrompt, input, schema, rule, null, null)
+              : runRouted(routing, systemPrompt, userPrompt, input, schema, rule, null, null);
+          return result.decision();
+        }, progress);
   }
 
   /** 单样本沙箱：preview 只拼 Prompt，run 额外调用模型；不创建或修改 job。 */

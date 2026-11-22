@@ -2,19 +2,23 @@ package com.labelhub.agent.preview;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.labelhub.agent.config.AgentProperties;
 import com.labelhub.agent.review.AiReviewOrchestrator;
 import com.labelhub.agent.runtime.AgentRuntimeException;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.server.ResponseStatusException;
 
 class PreviewControllerTest {
@@ -59,6 +63,24 @@ class PreviewControllerTest {
 
     assertThat(actual).isSameAs(response);
     verify(orchestrator).preview(request);
+  }
+
+  @Test
+  void optimizationWritesProgressBeforeTheTerminalResult() throws Exception {
+    ObjectMapper mapper = new ObjectMapper();
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    when(orchestrator.optimize(any(), any())).thenAnswer(invocation -> {
+      var listener = invocation.<Consumer<JsonNode>>getArgument(1);
+      listener.accept(mapper.createObjectNode().put("stage", "preparing"));
+      assertThat(response.getContentAsString()).contains("preparing").doesNotContain("result");
+      return mapper.createObjectNode().put("recommendedId", 2);
+    });
+    controller.optimize(TOKEN, mapper.createObjectNode(), response);
+
+    assertThat(response.getContentType()).startsWith("application/x-ndjson");
+    assertThat(response.getContentAsString().lines().toList()).containsExactly(
+        "{\"type\":\"progress\",\"data\":{\"stage\":\"preparing\"}}",
+        "{\"type\":\"result\",\"data\":{\"recommendedId\":2}}");
   }
 
   @Test

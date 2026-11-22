@@ -158,7 +158,7 @@ function ConfidenceBucketsTable({
   );
 }
 
-function GoldSummaryView({
+export function GoldSummaryView({
   gold,
   baselineVersion,
   candidateVersion,

@@ -1,5 +1,11 @@
 package com.labelhub.agent.preview;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import com.labelhub.agent.config.AgentProperties;
 import com.labelhub.agent.review.AiReviewOrchestrator;
 import com.labelhub.agent.runtime.AgentRuntimeException;
@@ -37,15 +43,46 @@ public class PreviewController {
   public AiReviewPreviewResponse preview(
       @RequestHeader(value = INTERNAL_TOKEN_HEADER, required = false) String token,
       @RequestBody AiReviewPreviewRequest request) {
-    String expected = properties.getPreview().getInternalToken();
-    if (expected == null || expected.isBlank() || !expected.equals(token)) {
-      throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "invalid internal token");
-    }
+    requireInternalToken(token);
     String mode = request == null ? null : request.mode();
     if (!"preview".equalsIgnoreCase(mode) && !"run".equalsIgnoreCase(mode)) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "mode must be preview or run");
     }
     return orchestrator.preview(request);
+  }
+
+  @PostMapping(value = "/optimization", produces = "application/x-ndjson")
+  public void optimize(
+      @RequestHeader(value = INTERNAL_TOKEN_HEADER, required = false) String token,
+      @RequestBody JsonNode request,
+      HttpServletResponse response) {
+    requireInternalToken(token);
+    response.setContentType("application/x-ndjson");
+    try {
+      JsonNode result = orchestrator.optimize(request, progress -> writeEvent(response, "progress", progress));
+      writeEvent(response, "result", result);
+    } catch (AgentRuntimeException failure) {
+      writeEvent(response, "error", JsonNodeFactory.instance.objectNode().put("code", failure.errorCode()));
+    }
+  }
+
+  private void writeEvent(HttpServletResponse response, String type, JsonNode data) {
+    try {
+      var event = JsonNodeFactory.instance.objectNode().put("type", type);
+      event.set("data", data);
+      var output = response.getOutputStream();
+      output.write((event.toString() + "\n").getBytes(StandardCharsets.UTF_8));
+      output.flush();
+    } catch (IOException exception) {
+      throw new UncheckedIOException("optimization response disconnected", exception);
+    }
+  }
+
+  private void requireInternalToken(String token) {
+    String expected = properties.getPreview().getInternalToken();
+    if (expected == null || expected.isBlank() || !expected.equals(token)) {
+      throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "invalid internal token");
+    }
   }
 
   @ExceptionHandler(AgentRuntimeException.class)

@@ -401,6 +401,55 @@ export interface AiReviewEvalGoldSummary {
   candidate?: AiReviewGoldVersionStats | null;
 }
 
+export interface AiReviewOptimizationScreening {
+  sampleId: string;
+  expectedDecision: AiDecision;
+  baselineDecision: AiDecision;
+  candidateDecision: AiDecision;
+  candidateCount: number;
+  regression?: boolean;
+}
+
+export interface AiReviewOptimization {
+  taskId: string;
+  baselineVersion: number;
+  baselinePrompt: string;
+  candidate: AiReviewRule;
+  reason: string;
+  screening: AiReviewOptimizationScreening;
+  evaluationRunId?: string | null;
+  excludedItemIds: string[];
+}
+
+export interface AiReviewOptimizationStep {
+  stage: 'queued' | 'preparing' | 'generating' | 'baseline' | 'replay';
+  sampleCount?: number;
+  sampleId?: string;
+  candidateCount?: number;
+  index?: number;
+}
+
+export interface AiReviewOptimizationProposal {
+  id: string;
+  baselineVersion: number;
+  baselinePrompt: string;
+  recommendedId: number;
+  choices: Array<{
+    id: number;
+    promptTemplate: string;
+    reason: string;
+    screening: AiReviewOptimizationScreening;
+  }>;
+}
+
+export interface AiReviewOptimizationState {
+  status: 'idle' | 'running' | 'awaiting_decision' | 'ready' | 'failed';
+  result: AiReviewOptimization | null;
+  error: string | null;
+  steps: AiReviewOptimizationStep[];
+  proposal: AiReviewOptimizationProposal | null;
+}
+
 /** 发布当前候选草稿的请求体 */
 export interface AiReviewPublishRequest {
   evaluationRunId: string;

@@ -32,7 +32,7 @@ import { RuleEvaluationPanel } from './AiReviewRuleEvaluationPanel';
 const { Text } = Typography;
 
 /** 从 409 响应里取出发布门禁的安全拒绝原因（字符串数组）。 */
-function getPublishInvalidItems(error: unknown): string[] {
+export function getPublishInvalidItems(error: unknown): string[] {
   if (!(error instanceof ApiError)) return [];
   if (!error.payload || typeof error.payload !== 'object') return [];
   const invalidItems = (error.payload as { invalidItems?: unknown }).invalidItems;

@@ -46,6 +46,7 @@ import { ownerReviewApi } from '../../api/ownerReview';
 import { AiAssistantIcon } from '../../components/icons';
 import { AiReviewFeedbackPanel } from '../ai/AiReviewFeedbackPanel';
 import AiReviewCalibrationPanel from './components/AiReviewCalibrationPanel';
+import AiReviewOptimizationDrawer from './components/AiReviewOptimizationDrawer';
 import { RuleVersionDrawer } from './components/AiReviewRuleVersionDrawer';
 import type { OwnerTask } from '../../types/owner';
 import type { OwnerReviewAnnotation } from '../../types/ownerReview';
@@ -186,6 +187,7 @@ export function RulesPanel() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<AiReviewRule | null>(null);
   const [versionRule, setVersionRule] = useState<AiReviewRule | null>(null);
+  const [optimizationRule, setOptimizationRule] = useState<AiReviewRule | null>(null);
   const [form] = Form.useForm<RuleFormValues>();
 
   const loadRules = useCallback(async () => {
@@ -397,6 +399,10 @@ export function RulesPanel() {
       align: 'center',
       render: (_, rule) => (
         <Space size={2}>
+          <Tooltip title="从反馈优化">
+            <Button type="text" size="small" icon={<ThunderboltFilled />}
+              onClick={() => setOptimizationRule(rule)} aria-label="从反馈优化" />
+          </Tooltip>
           <Tooltip title="版本历史">
             <Button
               type="text"
@@ -477,6 +483,10 @@ export function RulesPanel() {
         onSubmit={submit}
         onClose={() => setDrawerOpen(false)}
       />
+      {optimizationRule && (
+        <AiReviewOptimizationDrawer rule={optimizationRule}
+          onClose={() => setOptimizationRule(null)} onChanged={loadRules} />
+      )}
       <RuleVersionDrawer
         rule={versionRule}
         onClose={() => setVersionRule(null)}

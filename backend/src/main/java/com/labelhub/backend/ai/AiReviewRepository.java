@@ -166,6 +166,64 @@ public class AiReviewRepository {
         changeReason);
   }
 
+  public void recordOptimization(long ruleId, int version, long taskId, int baselineVersion,
+      String explanation, String screeningJson) {
+    jdbcTemplate.update(
+        """
+        INSERT INTO ai_review_optimizations
+          (rule_id, rule_version, task_id, baseline_version, explanation, screening_json)
+        VALUES (?, ?, ?, ?, ?, CAST(? AS JSON))
+        """,
+        ruleId, version, taskId, baselineVersion, explanation, screeningJson);
+  }
+
+  public Optional<OptimizationRecord> findOptimization(long ruleId, int version) {
+    return jdbcTemplate.query(
+        """
+        SELECT o.task_id, o.baseline_version, o.explanation, CAST(o.screening_json AS CHAR) AS screening_json,
+               b.prompt_template AS baseline_prompt,
+               (SELECT MAX(e.id) FROM ai_review_eval_runs e
+                WHERE e.rule_id = o.rule_id AND e.baseline_version = o.baseline_version
+                  AND e.candidate_version = o.rule_version AND e.task_id = o.task_id
+                  AND JSON_UNQUOTE(JSON_EXTRACT(e.evaluation_context_json, '$.datasetVersion')) = 'gold-eval-v1'
+               ) AS evaluation_run_id
+        FROM ai_review_optimizations o
+        JOIN ai_review_rule_versions b ON b.rule_id = o.rule_id AND b.version = o.baseline_version
+        WHERE o.rule_id = ? AND o.rule_version = ?
+        """,
+        (rs, index) -> new OptimizationRecord(
+            rs.getLong("task_id"), rs.getInt("baseline_version"), rs.getString("baseline_prompt"),
+            rs.getString("explanation"), rs.getString("screening_json"), rs.getString("evaluation_run_id")),
+        ruleId, version).stream().findFirst();
+  }
+
+  public record OptimizationRecord(long taskId, int baselineVersion, String baselinePrompt,
+      String explanation, String screeningJson, String evaluationRunId) {}
+
+  public void recordOptimizationSource(long ruleId, int version, long itemId, long sampleId) {
+    jdbcTemplate.update(
+        """
+        INSERT INTO ai_review_optimization_sources (rule_id, rule_version, item_id, sample_id)
+        VALUES (?, ?, ?, ?)
+        """,
+        ruleId, version, itemId, sampleId);
+  }
+
+  public List<Long> listOptimizationItemIds(long ruleId, int version) {
+    return jdbcTemplate.queryForList(
+        """
+        SELECT DISTINCT item_id FROM ai_review_optimization_sources
+        WHERE rule_id = ? AND rule_version <= ?
+        """,
+        Long.class, ruleId, version);
+  }
+
+  public boolean hasGoldForItem(long itemId) {
+    return Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+        "SELECT EXISTS (SELECT 1 FROM ai_review_feedback_samples WHERE item_id = ? AND dataset_role = 'gold')",
+        Boolean.class, itemId));
+  }
+
   public List<AiReviewRuleVersionRecord> listRuleVersions(long ruleId) {
     return jdbcTemplate.query(
         """

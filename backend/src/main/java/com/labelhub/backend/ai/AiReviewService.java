@@ -171,6 +171,39 @@ public class AiReviewService {
     return getRule(authentication, ruleId);
   }
 
+  /** 只提交 Agent 生成的 Prompt；模型调用在事务之外，版本锁只覆盖草稿和来源写入。 */
+  @Transactional
+  public AiReviewRuleResponse saveOptimizedPrompt(
+      Authentication authentication, long ruleId, int expectedVersion,
+      AiReviewRepository.AiReviewRuleRecord baseline, String prompt, long taskId,
+      String explanation, String screeningJson, Map<Long, Long> sampleIdsByItem) {
+    AuthenticatedUser operator = requireRuleManager(authentication);
+    AiReviewRepository.AiReviewRuleRecord locked = lockRule(ruleId);
+    if (locked.version() != expectedVersion
+        || (locked.publishedVersion() == null ? locked.version() : locked.publishedVersion()) != baseline.version()) {
+      throw new ApiException(HttpStatus.CONFLICT, "AI_REVIEW_OPTIMIZATION_VERSION_CONFLICT",
+          "规则版本已变化，请刷新后重新优化");
+    }
+    if (sampleIdsByItem.keySet().stream().anyMatch(aiReviewRepository::hasGoldForItem)) {
+      throw new ApiException(HttpStatus.CONFLICT, "AI_REVIEW_OPTIMIZATION_HOLDOUT_OVERLAP",
+          "所选训练样本原题已有金标，请更换错例");
+    }
+    if (aiReviewRepository.updateRule(ruleId, baseline.name(), baseline.scopeTaskId(), prompt,
+        baseline.dimensionsJson(), baseline.passThreshold(), baseline.needHumanThreshold(),
+        baseline.maxRetry(), baseline.retryBackoffSec(), locked.status()) == 0) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "AI_REVIEW_RULE_NOT_FOUND", "ai review rule not found");
+    }
+    AiReviewRepository.AiReviewRuleRecord current = aiReviewRepository.findRule(ruleId)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "AI_REVIEW_RULE_NOT_FOUND",
+            "ai review rule not found"));
+    recordRuleVersion(operator, current, "从人工反馈优化 Prompt");
+    aiReviewRepository.recordOptimization(ruleId, current.version(), taskId, baseline.version(),
+        explanation, screeningJson);
+    sampleIdsByItem.forEach((itemId, sampleId) ->
+        aiReviewRepository.recordOptimizationSource(ruleId, current.version(), itemId, sampleId));
+    return toRuleResponse(current);
+  }
+
   @Transactional
   public void deleteRule(Authentication authentication, long ruleId) {
     requireRuleManager(authentication);

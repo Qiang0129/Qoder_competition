@@ -157,8 +157,16 @@ public class AiReviewEvalService {
     requireGoldScope(taskId, baseline);
     requireGoldScope(taskId, candidate);
 
+    aiReviewRepository.findOptimization(ruleId, candidateVersion).ifPresent(optimization -> {
+      if (optimization.taskId() != taskId || optimization.baselineVersion() != baselineVersion) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "AI_REVIEW_OPTIMIZATION_EVALUATION_MISMATCH",
+            "请选择本次优化对应的任务和基线版本");
+      }
+    });
+    Set<Long> optimizationItemIds = Set.copyOf(
+        aiReviewRepository.listOptimizationItemIds(ruleId, Math.max(baselineVersion, candidateVersion)));
     List<AiReviewEvalRepository.GoldSampleRecord> samples =
-        resolveGoldSamples(taskId, request == null ? null : request.sampleIds());
+        resolveGoldSamples(taskId, request == null ? null : request.sampleIds(), optimizationItemIds);
     if (samples.isEmpty()) {
       throw new ApiException(
           HttpStatus.CONFLICT,
@@ -371,10 +379,15 @@ public class AiReviewEvalService {
   }
 
   private List<AiReviewEvalRepository.GoldSampleRecord> resolveGoldSamples(
-      long taskId, List<String> sampleIds) {
+      long taskId, List<String> sampleIds, Set<Long> optimizationItemIds) {
     List<AiReviewEvalRepository.GoldSampleRecord> samples;
     if (sampleIds == null || sampleIds.isEmpty()) {
-      samples = evalRepository.listGoldSamples(taskId, MAX_GOLD_SAMPLES);
+      // 先补足窗口，再过滤已用于本规则优化的原题。
+      samples = evalRepository.listGoldSamples(taskId, MAX_GOLD_SAMPLES + optimizationItemIds.size())
+          .stream()
+          .filter(sample -> !optimizationItemIds.contains(sample.itemId()))
+          .limit(MAX_GOLD_SAMPLES)
+          .toList();
     } else {
       LinkedHashSet<Long> ids = new LinkedHashSet<>();
       for (String raw : sampleIds) {
@@ -395,6 +408,10 @@ public class AiReviewEvalService {
                 "AI_REVIEW_GOLD_SAMPLE_NOT_FOUND",
                 "gold sample not found for this task")));
       }
+    }
+    if (samples.stream().anyMatch(sample -> optimizationItemIds.contains(sample.itemId()))) {
+      throw new ApiException(HttpStatus.CONFLICT, "AI_REVIEW_OPTIMIZATION_HOLDOUT_OVERLAP",
+          "验证集包含已用于规则优化的原题，请更换金标样本");
     }
     return dedupeByItem(samples);
   }

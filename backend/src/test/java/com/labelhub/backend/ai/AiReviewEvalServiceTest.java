@@ -68,6 +68,23 @@ class AiReviewEvalServiceTest {
   }
 
   @Test
+  void goldEvaluationRejectsAnotherRevisionOfAnOptimizationSource() {
+    when(aiReviewRepository.findRuleVersion(RULE_ID, 1)).thenReturn(Optional.of(version(1)));
+    when(aiReviewRepository.findRuleVersion(RULE_ID, 2)).thenReturn(Optional.of(version(2)));
+    when(aiReviewRepository.findBatchTaskContext(9L))
+        .thenReturn(Optional.of(new AiReviewRepository.BatchTaskContextRecord(9L, "active", RULE_ID)));
+    when(aiReviewRepository.listOptimizationItemIds(RULE_ID, 2)).thenReturn(List.of(100L));
+    when(evalRepository.findGoldSample(999L, 9L)).thenReturn(Optional.of(
+        goldSample(999L, 99L, 100L, "approve", null, "{}", null)));
+
+    assertThatThrownBy(() -> service.createEvaluation(ownerAuth(), RULE_ID,
+        new AiReviewEvalCreateRequest(1, 2, "9", null, null, "gold", List.of("999"))))
+        .isInstanceOfSatisfying(ApiException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("AI_REVIEW_OPTIMIZATION_HOLDOUT_OVERLAP"));
+    verify(evalExecutor, never()).submit(anyLong());
+  }
+
+  @Test
   void createEvaluationExpandsEachSampleIntoTwoVersionItems() {
     when(aiReviewRepository.findRuleVersion(RULE_ID, 1)).thenReturn(Optional.of(version(1)));
     when(aiReviewRepository.findRuleVersion(RULE_ID, 2)).thenReturn(Optional.of(version(2)));
