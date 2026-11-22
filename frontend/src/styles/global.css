@@ -17699,44 +17699,21 @@ html.lh-public-page body {
   line-height: 1.6;
 }
 
-/* 工具执行过程:折叠条 + 展开后的明细,与气泡左对齐 */
+/* 工具调用逐条可见，每条独立展开，与气泡左对齐。 */
 .labeler-assistant-tools {
+  width: 100%;
   max-width: 90%;
-}
-
-.labeler-assistant-tools-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px dashed #dbe3ee;
-  background: #f8fafc;
-  color: #64748b;
-  font-size: 11px;
-  line-height: 1.6;
-  cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
-}
-
-.labeler-assistant-tools-toggle:hover {
-  border-color: var(--lh-primary);
-  background: var(--lh-primary-bg-4, rgba(47, 123, 255, 0.04));
-  color: var(--lh-primary);
-}
-
-.labeler-assistant-tools-list {
-  margin: 6px 0 0;
+  min-width: 0;
+  margin: 0;
   padding: 0;
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .labeler-assistant-tool {
-  padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: 6px;
   border: 1px solid #eef2f7;
   background: #fff;
 }
@@ -17747,25 +17724,88 @@ html.lh-public-page body {
 }
 
 .labeler-assistant-tool-head {
+  display: grid;
+  grid-template-columns: 8px 14px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  line-height: 1.4;
+  list-style: none;
+  cursor: pointer;
+}
+
+.labeler-assistant-tool-head::-webkit-details-marker {
+  display: none;
+}
+
+.labeler-assistant-tool-head:hover {
+  background: var(--lh-primary-bg-4, rgba(47, 123, 255, 0.04));
+}
+
+.labeler-assistant-tool-head:focus-visible {
+  outline: 2px solid var(--lh-primary);
+  outline-offset: 2px;
+}
+
+.labeler-assistant-tool-chevron {
+  color: #94a3b8;
+  font-size: 10px;
+  transform: rotate(-90deg);
+}
+
+.labeler-assistant-tool[open] > .labeler-assistant-tool-head .labeler-assistant-tool-chevron {
+  transform: rotate(0deg);
+}
+
+.labeler-assistant-tool-state {
+  display: flex;
+  justify-content: center;
+  color: #16a34a;
+  font-size: 12px;
+}
+
+.labeler-assistant-tool-heading {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  min-width: 0;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.labeler-assistant-tool-name,
+.labeler-assistant-tool-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.labeler-assistant-tool-id {
+  color: #64748b;
+  font-size: 10px;
+}
+
+.labeler-assistant-tool-details {
+  min-width: 0;
+  padding: 0 10px 10px;
 }
 
 .labeler-assistant-tool-name {
   color: #1f2a44;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .labeler-assistant-tool-meta {
-  flex: 0 0 auto;
   color: #94a3b8;
-  font-size: 11px;
+  font-size: 10px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
-.labeler-assistant-tool.is-error .labeler-assistant-tool-meta {
+.labeler-assistant-tool.is-error .labeler-assistant-tool-meta,
+.labeler-assistant-tool.is-error .labeler-assistant-tool-state {
   color: #991b1b;
 }
 
@@ -17800,6 +17840,13 @@ html.lh-public-page body {
 .labeler-assistant-tool-error {
   margin-top: 6px;
   color: #b91c1c;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.labeler-assistant-tool-hint {
+  margin: 6px 0 0;
+  color: #64748b;
   font-size: 11px;
 }
 
