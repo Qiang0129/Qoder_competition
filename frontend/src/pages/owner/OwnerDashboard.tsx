@@ -54,6 +54,7 @@ import { buildPublicUrl, getApiErrorMessage } from '../../api/client';
 import { authApi } from '../../api/auth';
 import { dashboardApi } from '../../api/dashboard';
 import { AiAssistantIcon } from '../../components/icons';
+import { CardHint } from '../../components/CardHint';
 import type {
   DashboardOverview,
   DashboardRoleUser,
@@ -617,6 +618,8 @@ type KpiCardBase = {
   value: number | string;
   bg: string;
   iconBg: string;
+  /** 悬浮问号显示的统计口径说明(不填则不显示问号) */
+  hint?: string;
 };
 
 type KpiMetricCard = KpiCardBase & {
@@ -662,6 +665,7 @@ function KpiRow({
       title: '活跃任务',
       value: kpis.activeTasks,
       delta: kpis.deltas.activeTasks,
+      hint: '处于发布 / 进行中且未截止的标注任务数。',
       bg: '#fff7ed',
       iconBg: '#f59e0b',
     },
@@ -683,6 +687,7 @@ function KpiRow({
       title: '待人工审核',
       value: kpis.pendingReview,
       delta: kpis.deltas.pendingReview,
+      hint: '已提交且等待 Reviewer 人工裁决的答案数。',
       bg: '#fffbeb',
       iconBg: '#eab308',
     },
@@ -704,6 +709,7 @@ function KpiRow({
       title: 'AI 通过率',
       value: `${(kpis.aiPassRate * 100).toFixed(1)}%`,
       delta: kpis.deltas.aiPassRate,
+      hint: 'AI 预审判「通过」的作业占已出结论作业的比例。',
       bg: '#fef2f2',
       iconBg: '#ef4444',
     },
@@ -751,7 +757,7 @@ function KpiRow({
               </div>
             )}
             <div className="dashboard-kpi-value">{card.value}</div>
-            <div className="dashboard-kpi-title">{card.title}</div>
+            <div className="dashboard-kpi-title">{card.title}{card.hint ? <CardHint text={card.hint} /> : null}</div>
             {card.kind === 'role' ? (
               <Typography.Text type="secondary" className="dashboard-kpi-note">
                 {card.note}
@@ -817,7 +823,7 @@ function IssueFeedbackDrawer({
 }) {
   return (
     <Drawer
-      title="题目反馈"
+      title={<span>题目反馈 <CardHint text="标注员在答题页提交的题目问题反馈，点击卡片可查看最近反馈明细。" /></span>}
       open={open}
       onClose={onClose}
       width={560}
@@ -1012,7 +1018,7 @@ function TaskProgressCard({ items }: { items: TaskProgress[] }) {
   return (
     <Card
       className="dashboard-card"
-      title="任务进度"
+      title={<span>任务进度 <CardHint text="各任务随时间的完成进度走势，可切换折线 / 柱状图。" /></span>}
       extra={
         <Space size={8} className="dashboard-chart-actions">
           <Segmented
@@ -1098,7 +1104,7 @@ function ReviewDistributionCard({
   return (
     <Card
       className="dashboard-card"
-      title="审核分布"
+      title={<span>审核分布 <CardHint text="所选年份内各任务的审核裁决分布对比，可切换年份。" /></span>}
       extra={
         <Select
           size="small"
@@ -1177,13 +1183,13 @@ function RoleDonutCard({ roles }: { roles: RoleBreakdown[] }) {
   }));
   if (total === 0) {
     return (
-      <Card className="dashboard-card" title="标注员任务类型分布">
+      <Card className="dashboard-card" title={<span>标注员任务类型分布 <CardHint text="各标注员参与的任务类型构成环图。" /></span>}>
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无任务类型分布" />
       </Card>
     );
   }
   return (
-    <Card className="dashboard-card" title="标注员任务类型分布">
+    <Card className="dashboard-card" title={<span>标注员任务类型分布 <CardHint text="各标注员参与的任务类型构成环图。" /></span>}>
       <div style={{ position: 'relative', width: '100%', height: 150 }}>
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
@@ -1247,13 +1253,13 @@ function DisputeStatsCard({
     disputes30.consistencyRate > 0;
   if (!hasDisputeData) {
     return (
-      <Card className="dashboard-card" title="争议样本 & 抽检">
+      <Card className="dashboard-card" title={<span>争议样本 & 抽检 <CardHint text="抽检比例：AI 通过样本中被抽检复核的比例；以及争议样本与 AI 一致率等质量概况。" /></span>}>
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无争议或抽检数据" />
       </Card>
     );
   }
   return (
-    <Card className="dashboard-card" title="争议样本 & 抽检">
+    <Card className="dashboard-card" title={<span>争议样本 & 抽检 <CardHint text="抽检比例：AI 通过样本中被抽检复核的比例；以及争议样本与 AI 一致率等质量概况。" /></span>}>
       <div className="dispute-grid">
         <div className="dispute-cell">
           <div className="dispute-label">抽检比例</div>
@@ -1298,13 +1304,13 @@ function TaskTimelineCard({ items }: { items: TaskMilestone[] }) {
   ];
   if (items.length === 0) {
     return (
-      <Card className="dashboard-card" title="任务关键节点">
+      <Card className="dashboard-card" title={<span>任务关键节点 <CardHint text="各任务当前所处的状态阶段（发布 → 标注 → 审核 → 结束）。" /></span>}>
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无任务节点数据" />
       </Card>
     );
   }
   return (
-    <Card className="dashboard-card" title="任务关键节点">
+    <Card className="dashboard-card" title={<span>任务关键节点 <CardHint text="各任务当前所处的状态阶段（发布 → 标注 → 审核 → 结束）。" /></span>}>
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         {items.map((task) => {
           const phaseIdx = Math.max(0, phases.findIndex((phase) => phase.key === task.currentPhase));
@@ -1341,13 +1347,13 @@ function DeadlineAlertCard({
 }) {
   if (items.length === 0) {
     return (
-      <Card className="dashboard-card" title="临近截止预警">
+      <Card className="dashboard-card" title={<span>临近截止预警 <CardHint text="按截止时间排序的任务预警列表，剩余时间越少警示越强。" /></span>}>
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无临近截止任务" />
       </Card>
     );
   }
   return (
-    <Card className="dashboard-card" title="临近截止预警">
+    <Card className="dashboard-card" title={<span>临近截止预警 <CardHint text="按截止时间排序的任务预警列表，剩余时间越少警示越强。" /></span>}>
       <Space direction="vertical" size={10} style={{ width: '100%' }}>
         {items.map((alert) => {
           const tone = alert.riskLevel === 'critical' || alert.riskLevel === 'warn'
@@ -1381,7 +1387,7 @@ function PerformanceCard({ performance }: { performance: LabelerPerformance[] })
   return (
     <Card
       className="dashboard-card"
-      title="标注员绩效"
+      title={<span>标注员绩效 <CardHint text="按时间窗口统计各标注员的提交量与准时率等绩效指标。" /></span>}
       extra={
         <Select
           size="small"
@@ -1533,7 +1539,7 @@ function SubmissionTimelineCard({ items }: { items: SubmissionTimelineMonth[] })
   return (
     <Card
       className="dashboard-card"
-      title="月度准时提交率"
+      title={<span>月度准时提交率 <CardHint text="按月统计标注员在截止时间前完成提交的比例。" /></span>}
     >
       <ResponsiveContainer width="100%" height={280}>
         <BarChart data={chartData} margin={{ top: 10, right: 12, left: -12, bottom: 0 }} barCategoryGap="28%">

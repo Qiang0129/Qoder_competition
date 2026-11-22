@@ -17062,15 +17062,15 @@ html.lh-public-page body {
 
 /* ========== AI 审核后台作业概览图表卡 ========== */
 
-/* 卡片含义悬浮提示问号:出现在 KPI 标签行与图表卡标题旁 */
-.ai-card-hint {
+/* 卡片含义悬浮提示问号:出现在各角色概览 KPI 标签行与图表卡标题旁(共用组件 components/CardHint) */
+.card-hint {
   margin-left: 4px;
   color: #94a3b8;
   font-size: 12px;
   cursor: help;
 }
 
-.ai-card-hint:hover {
+.card-hint:hover {
   color: var(--lh-primary);
 }
 

@@ -22,6 +22,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { getApiErrorMessage } from '../../api/client';
 import { reviewerApi } from '../../api/reviewer';
 import { AiAssistantIcon } from '../../components/icons';
+import { CardHint } from '../../components/CardHint';
 import { toAnswerDisplayEntries, type AnswerDisplayEntry } from '../../modules/schema/answerDisplay';
 import {
   AttachmentDisplayList,
@@ -671,19 +672,19 @@ export default function ReviewerAiWorkbench() {
             <div className="ai-wb-stat-grid">
               <div className="ai-wb-stat-card">
                 <span className="ai-wb-stat-num">{todayApproved + todayReturned}</span>
-                <span className="ai-wb-stat-label">今日已审</span>
+                <span className="ai-wb-stat-label">今日已审 <CardHint text="今日我完成裁决的总数 = 通过 + 打回。" /></span>
               </div>
               <div className="ai-wb-stat-card">
                 <span className="ai-wb-stat-num is-green">{todayApproved}</span>
-                <span className="ai-wb-stat-label">今日通过</span>
+                <span className="ai-wb-stat-label">今日通过 <CardHint text="今日我裁决为「通过」并入库的答案数。" /></span>
               </div>
               <div className="ai-wb-stat-card">
                 <span className="ai-wb-stat-num">{items.length}</span>
-                <span className="ai-wb-stat-label">待我审核</span>
+                <span className="ai-wb-stat-label">待我审核 <CardHint text="当前分组中已加载、等待我裁决的答案数，不含未加载页。" /></span>
               </div>
               <div className="ai-wb-stat-card">
                 <span className="ai-wb-stat-num is-amber">{todayReturned}</span>
-                <span className="ai-wb-stat-label">今日打回</span>
+                <span className="ai-wb-stat-label">今日打回 <CardHint text="今日我裁决为「打回」的答案数，标注员需修改后重提。" /></span>
               </div>
             </div>
 
@@ -941,12 +942,12 @@ function AnnotationDetail({
           <div className="ai-wb-score-row">
             {Object.entries(ai.scores ?? {}).map(([key, value]) => (
               <div key={key} className={`ai-wb-score ${scoreTone(value)}`}>
-                <span className="ai-wb-score-label">{scoreLabel(key)}</span>
+                <span className="ai-wb-score-label">{scoreLabel(key)}<CardHint text={scoreHint(key)} /></span>
                 <span className="ai-wb-score-num">{value ?? '-'}</span>
               </div>
             ))}
             <div className={`ai-wb-score is-total ${scoreTone(ai.total_score)}`}>
-              <span className="ai-wb-score-label">综合</span>
+              <span className="ai-wb-score-label">综合<CardHint text="AI 预审各维度按规则权重加权后的总分，决定建议通过 / 打回 / 转人工的阈值判断。" /></span>
               <span className="ai-wb-score-num">{ai.total_score}</span>
             </div>
           </div>
@@ -1256,6 +1257,17 @@ function scoreLabel(key: string): string {
     safety: '安全',
   };
   return map[key] ?? key;
+}
+
+/** AI 预审各评分维度的口径说明(悬浮在评分标签问号上) */
+function scoreHint(key: string): string {
+  const map: Record<string, string> = {
+    relevance: '相关性：答案与题目要求的匹配程度。',
+    accuracy: '准确性：答案内容是否正确、有无事实错误。',
+    format_compliance: '格式合规：答案是否满足模板对格式的要求。',
+    safety: '安全：答案是否包含有害或不适宜内容。',
+  };
+  return map[key] ?? 'AI 预审按当前生效规则对该维度的 0~100 打分。';
 }
 
 /**

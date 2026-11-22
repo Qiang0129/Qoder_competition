@@ -38,6 +38,7 @@ import {
 } from 'recharts';
 
 import { AiAssistantIcon } from '../../components/icons';
+import { CardHint } from '../../components/CardHint';
 
 import { getApiErrorMessage } from '../../api/client';
 import { reviewerApi } from '../../api/reviewer';
@@ -157,6 +158,7 @@ export default function ReviewerOverview() {
         title: '待审批次',
         value: overview.pendingBatches,
         accent: '#2f7bff',
+        hint: '状态为「待人工审核」、等待 Reviewer 裁决的批次数。',
       },
       {
         key: 'approved',
@@ -164,6 +166,7 @@ export default function ReviewerOverview() {
         title: '今日通过',
         value: overview.todayApproved,
         accent: '#22c55e',
+        hint: '今日我裁决为「通过」的答案数，通过后入库并计入标注员贡献分。',
       },
       {
         key: 'returned',
@@ -171,6 +174,7 @@ export default function ReviewerOverview() {
         title: '今日驳回',
         value: overview.todayReturned,
         accent: '#f59e0b',
+        hint: '今日我裁决为「打回」的答案数，打回后标注员需修改并重新提交。',
       },
       {
         key: 'disputes',
@@ -178,6 +182,7 @@ export default function ReviewerOverview() {
         title: '今日争议',
         value: overview.todayDisputes,
         accent: '#ef4444',
+        hint: '今日我升级为「争议样本」的数量，进入争议页终审。',
       },
     ],
     [overview],
@@ -191,6 +196,7 @@ export default function ReviewerOverview() {
         value: reportSummary ? `${(reportSummary.approveRate * 100).toFixed(1)}%` : '-',
         color: '#22c55e',
         icon: <CheckCircleFilled />,
+        hint: '统计窗口内我的人工裁决为「通过」的占比。',
       },
       {
         key: 'return',
@@ -198,6 +204,7 @@ export default function ReviewerOverview() {
         value: reportSummary ? `${(reportSummary.returnRate * 100).toFixed(1)}%` : '-',
         color: '#f59e0b',
         icon: <CloseCircleFilled />,
+        hint: '统计窗口内我的人工裁决为「打回」的占比。',
       },
       {
         key: 'dispute',
@@ -205,6 +212,7 @@ export default function ReviewerOverview() {
         value: reportSummary ? `${(reportSummary.disputeRate * 100).toFixed(1)}%` : '-',
         color: '#ef4444',
         icon: <ExclamationCircleFilled />,
+        hint: '统计窗口内我升级为「争议样本」的占比。',
       },
       {
         key: 'ai',
@@ -212,6 +220,7 @@ export default function ReviewerOverview() {
         value: reportSummary ? `${(reportSummary.aiConsistencyRate * 100).toFixed(1)}%` : '-',
         color: '#2f7bff',
         icon: <AiAssistantIcon />,
+        hint: '统计窗口内我的人工裁决与 AI 预审建议一致的占比。',
       },
     ];
   }, [reportSummary]);
@@ -266,7 +275,7 @@ export default function ReviewerOverview() {
                 {k.icon}
               </div>
               <div className="reviewer-kpi-value">{loading ? '-' : k.value}</div>
-              <div className="reviewer-kpi-title">{k.title}</div>
+              <div className="reviewer-kpi-title">{k.title}<CardHint text={k.hint} /></div>
             </Card>
           </Col>
         ))}
@@ -275,7 +284,7 @@ export default function ReviewerOverview() {
       <Row gutter={[16, 16]}>
         <Col xs={24} xl={15}>
           <Card
-            title="待审队列"
+            title={<span>待审队列<CardHint text="按标注任务分组的待审批次；每行显示待审 / 已审数量、AI 标记需人工复核的条数与抽检比例。" /></span>}
             extra={
               <Button type="link" onClick={() => navigate('/reviewer/ai')}>
                 查看全部 <ArrowRightOutlined />
@@ -332,7 +341,7 @@ export default function ReviewerOverview() {
         </Col>
 
         <Col xs={24} xl={9}>
-          <Card title="质量指标">
+          <Card title={<span>质量指标<CardHint text="AI 一致率：人工裁决与 AI 预审建议一致的比例；抽检覆盖率：AI 建议通过的样本中被抽检复核的比例；累计已审：历史人工裁决总数。" /></span>}>
             <Space direction="vertical" size={14} style={{ width: '100%' }}>
               <QualityRow
                 label="AI 一致率"
@@ -358,7 +367,7 @@ export default function ReviewerOverview() {
       </Row>
 
       <Card
-        title="审核报表"
+        title={<span>审核报表<CardHint text="按可切换的时间窗口统计我的人工裁决分布，支持导出审核明细 CSV。" /></span>}
         extra={
           <Button
             type="primary"
@@ -382,14 +391,14 @@ export default function ReviewerOverview() {
                     {stat.icon}
                   </div>
                   <div className="reviewer-kpi-value">{stat.value}</div>
-                  <div className="reviewer-kpi-title">{stat.label}</div>
+                  <div className="reviewer-kpi-title">{stat.label}<CardHint text={stat.hint} /></div>
                 </Card>
               </Col>
             ))}
           </Row>
 
           <Card
-            title="每日审核量趋势"
+            title={<span>每日审核量趋势<CardHint text="按天统计我的审核裁决量，可切换近 7 / 30 天与折线 / 柱状图。" /></span>}
             extra={
               <Space size={8}>
                 <Segmented

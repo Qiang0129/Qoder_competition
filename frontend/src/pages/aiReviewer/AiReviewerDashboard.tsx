@@ -23,7 +23,6 @@ import {
   Space,
   Spin,
   Tag,
-  Tooltip as AntdTooltip,
   Typography,
 } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -48,6 +47,7 @@ import {
 import { aiReviewApi } from '../../api/aiReview';
 import { aiDashboardApi } from '../../api/aiDashboard';
 import { JobsPanel } from '../owner/OwnerAiReview';
+import { CardHint } from '../../components/CardHint';
 import type { AiReviewJob } from '../../types/aiReview';
 import type {
   AiDailyTrend,
@@ -122,15 +122,6 @@ const CARD_HINTS = {
   taskVolumes: '各标注任务的预审作业量对比，按通过 / 人工复核 / 打回堆叠。',
   qualityGroups: '已有人工终审的样本按「AI 裁决 × 人工裁决」交叉统计，漏检与误杀堆叠展示；可按规则或任务分组，用于定位哪条规则或哪个任务的质量问题最大。',
 } as const;
-
-/** 悬浮含义提示:标题旁的小问号,悬浮显示该卡片的统计口径 */
-function CardHint({ text }: { text: string }) {
-  return (
-    <AntdTooltip title={text}>
-      <QuestionCircleOutlined className="ai-card-hint" />
-    </AntdTooltip>
-  );
-}
 
 /** 图表卡标题 + 悬浮含义提示 */
 function chartTitle(title: string, hint: string): ReactNode {
