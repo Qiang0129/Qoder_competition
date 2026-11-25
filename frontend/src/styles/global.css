@@ -5748,6 +5748,33 @@ html.lh-public-page body {
   color: #94a3b8;
 }
 
+.market-kpi-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  vertical-align: middle;
+  cursor: help;
+}
+
+.market-kpi-help:hover,
+.market-kpi-help:focus-visible {
+  color: var(--lh-primary);
+}
+
+.market-kpi-help:focus-visible {
+  outline: 2px solid var(--lh-primary);
+  outline-offset: 2px;
+  border-radius: 50%;
+}
+
 .market-kpi-value {
   font-size: 24px;
   font-weight: 700;
@@ -17273,10 +17300,40 @@ html.lh-public-page body {
 /* 历史对话下拉里的单行:标题单行省略,元信息弱化 */
 .labeler-assistant-history-item {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-width: 260px;
+  align-items: center;
+  gap: 6px;
+  width: 260px;
+  max-width: calc(100vw - 64px);
   padding: 2px 0;
+}
+
+.labeler-assistant-history-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+
+.labeler-assistant-history-delete.ant-btn {
+  flex: none;
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0;
+  font-size: 12px;
+  opacity: 0;
+}
+
+.labeler-assistant-history-item:hover .labeler-assistant-history-delete,
+.labeler-assistant-history-item:focus-within .labeler-assistant-history-delete {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .labeler-assistant-history-delete.ant-btn {
+    opacity: 1;
+  }
 }
 
 .labeler-assistant-history-title {
@@ -18233,6 +18290,16 @@ html.lh-public-page body {
 .labeler-assistant-skill-library-item:disabled {
   cursor: not-allowed;
   opacity: 0.5;
+}
+
+.labeler-assistant-skill-library-more {
+  flex: none;
+  min-width: 28px;
+}
+
+.labeler-assistant-skill-library-item:focus-visible {
+  outline: 2px solid var(--lh-primary);
+  outline-offset: 2px;
 }
 
 /* 抽屉右上角:当前视图按钮高亮,与其它文字图标按钮区分 */

@@ -3,9 +3,11 @@ package com.labelhub.backend.annotation;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -128,6 +130,61 @@ class LabelerAssistantConversationServiceTest {
         .isInstanceOf(ApiException.class)
         .extracting(error -> ((ApiException) error).getCode())
         .isEqualTo("FORBIDDEN");
+  }
+
+  @Test
+  void deleteOnlyUpdatesOwnedConversation() {
+    String key = "labeler-assistant:labeler-7:conv-owned";
+    when(repository.findByKey(key, 7L)).thenReturn(Optional.of(session(key)));
+    when(repository.markDeleted(key, 7L)).thenReturn(1);
+
+    service.delete(auth(7L), key);
+
+    verify(repository).markDeleted(key, 7L);
+  }
+
+  @Test
+  void deleteCannotTargetAnotherLabelersConversation() {
+    String key = "labeler-assistant:labeler-8:conv-private";
+    when(repository.findByKey(key, 7L)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service.delete(auth(7L), key))
+        .isInstanceOfSatisfying(ApiException.class, error -> {
+          assertThat(error.getCode()).isEqualTo("CONVERSATION_NOT_FOUND");
+          assertThat(error.getStatus()).isEqualTo(org.springframework.http.HttpStatus.NOT_FOUND);
+        });
+    verify(repository, never()).markDeleted(anyString(), anyLong());
+  }
+
+  @Test
+  void deleteRejectsRunningConversationWhenConditionalUpdateFails() {
+    String key = "labeler-assistant:labeler-7:conv-running";
+    when(repository.findByKey(key, 7L)).thenReturn(Optional.of(session(key)));
+    when(repository.markDeleted(key, 7L)).thenReturn(0);
+
+    assertThatThrownBy(() -> service.delete(auth(7L), key))
+        .isInstanceOfSatisfying(ApiException.class, error -> {
+          assertThat(error.getCode()).isEqualTo("CONVERSATION_BUSY");
+          assertThat(error.getStatus()).isEqualTo(org.springframework.http.HttpStatus.CONFLICT);
+        });
+  }
+
+  @Test
+  void deletedConversationCannotResolveForNewMessages() {
+    String key = "labeler-assistant:labeler-7:conv-deleted";
+    when(repository.findByKey(key, 7L)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service.resolveSessionKey(7L, key))
+        .isInstanceOfSatisfying(ApiException.class, error ->
+            assertThat(error.getCode()).isEqualTo("CONVERSATION_NOT_FOUND"));
+  }
+
+  @Test
+  void invalidDeleteKeyDoesNotReachStorage() {
+    assertThatThrownBy(() -> service.delete(auth(7L), "  "))
+        .isInstanceOfSatisfying(ApiException.class, error ->
+            assertThat(error.getCode()).isEqualTo("INVALID_CONVERSATION_KEY"));
+    verify(repository, never()).markDeleted(anyString(), anyLong());
   }
 
   private Authentication auth(long labelerId) {

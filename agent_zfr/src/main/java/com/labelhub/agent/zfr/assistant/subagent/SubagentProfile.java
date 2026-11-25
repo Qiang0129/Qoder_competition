@@ -19,7 +19,6 @@ import java.util.Optional;
  * @param displayName 面向标注员的中文名
  * @param focus       职责描述，写进子 Agent 任务
  * @param tools       允许使用的工具名
- * @param maxSteps    该角色的步骤上限（仍受全局上限约束）
  * @param skills      是否在提示词里附带规范目录
  */
 public record SubagentProfile(
@@ -27,7 +26,6 @@ public record SubagentProfile(
     String displayName,
     String focus,
     List<String> tools,
-    int maxSteps,
     boolean skills
 ) {
 
@@ -48,7 +46,6 @@ public record SubagentProfile(
           LoadSkillTool.NAME,
           "read_skill_resource"
       ),
-      3,
       true
   );
 
@@ -64,7 +61,6 @@ public record SubagentProfile(
           GetCurrentDraftTool.NAME,
           ValidateDraftAnswerTool.NAME
       ),
-      3,
       false
   );
 
@@ -79,7 +75,6 @@ public record SubagentProfile(
           GetFormSchemaTool.NAME,
           GetCurrentDraftTool.NAME
       ),
-      2,
       false
   );
 
@@ -93,10 +88,6 @@ public record SubagentProfile(
     if (focus == null || focus.isBlank()) {
       throw new IllegalArgumentException("focus must not be blank");
     }
-    if (maxSteps <= 0) {
-      throw new IllegalArgumentException("maxSteps must be positive");
-    }
-
     tools = List.copyOf(tools);
   }
 

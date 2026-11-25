@@ -86,11 +86,12 @@ export interface MarketTask {
   monthlyContributionCap?: number | null;
 }
 
-/** 任务市场顶部 KPI,由后端按当前标注员真实可领取状态统计 */
+/** 任务市场顶部 KPI，由后端按当前标注员的领取资格与待办作业统计 */
 export interface MarketTaskStats {
   availableTasks: number;
   /** 平均单条贡献分 */
   avgContributionPerItem: number;
+  /** 未来 48 小时内截止，可领取或有本人待做/返工作业的任务数 */
   expiringSoonTasks: number;
 }
 

@@ -206,6 +206,7 @@ public class AiReviewFeedbackRepository {
     }
     args.add(limit);
     args.add(offset);
+    // MySQL 8.0.12 不支持 CAST AS DOUBLE；DECIMAL 仍可通过 Number.doubleValue() 映射响应。
     String sql = """
         SELECT
           s.id,
@@ -225,7 +226,7 @@ public class AiReviewFeedbackRepository {
           s.input_source,
           s.dataset_role,
           JSON_UNQUOTE(JSON_EXTRACT(s.ai_result_snapshot_json, '$.decision')) AS ai_decision,
-          CAST(JSON_EXTRACT(s.ai_result_snapshot_json, '$.totalScore') AS DOUBLE) AS ai_total_score,
+          CAST(JSON_EXTRACT(s.ai_result_snapshot_json, '$.totalScore') AS DECIMAL(10,4)) AS ai_total_score,
           s.created_at
         FROM ai_review_feedback_samples s
         JOIN tasks t ON t.id = s.task_id

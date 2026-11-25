@@ -44,6 +44,7 @@ public class LabelerAssistantConversationRepository {
   private static final String SELECT_LATEST = SELECT_COLUMNS + """
        WHERE labeler_id = ?
          AND agent_code = ?
+         AND status <> 'deleted'
        ORDER BY COALESCE(last_event_at, created_at) DESC, id DESC
        LIMIT 1
       """;
@@ -52,6 +53,7 @@ public class LabelerAssistantConversationRepository {
        WHERE session_key = ?
          AND labeler_id = ?
          AND agent_code = ?
+         AND status <> 'deleted'
       """;
 
   private static final String INSERT_SESSION = """
@@ -77,6 +79,7 @@ public class LabelerAssistantConversationRepository {
         FROM agent_sessions s
        WHERE s.labeler_id = ?
          AND s.agent_code = ?
+         AND s.status <> 'deleted'
          AND s.revision > 0
        ORDER BY activity_at DESC, s.id DESC
        LIMIT ?
@@ -114,6 +117,7 @@ public class LabelerAssistantConversationRepository {
         JOIN agent_sessions s ON s.id = e.session_id
        WHERE s.labeler_id = ?
          AND s.agent_code = ?
+         AND s.status <> 'deleted'
          AND s.session_key <> ?
          AND e.event_type IN ('user/message', 'assistant/message')
          AND e.payload_json LIKE ?
@@ -128,6 +132,7 @@ public class LabelerAssistantConversationRepository {
         JOIN agent_sessions s ON s.id = e.session_id
        WHERE s.labeler_id = ?
          AND s.agent_code = ?
+         AND s.status <> 'deleted'
          AND s.session_key = ?
          AND e.seq = ?
        LIMIT 1
@@ -153,6 +158,17 @@ public class LabelerAssistantConversationRepository {
     List<SessionRow> rows = jdbcTemplate.query(
         SELECT_BY_KEY, this::mapSession, sessionKey, labelerId, AGENT_CODE);
     return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+  }
+
+  /** 保留事件用于追溯；条件更新同时防止其他窗口在生成期间删除会话。 */
+  int markDeleted(String sessionKey, long labelerId) {
+    return jdbcTemplate.update("""
+        UPDATE agent_sessions
+        SET status = 'deleted', updated_at = CURRENT_TIMESTAMP
+        WHERE session_key = ? AND labeler_id = ? AND agent_code = ?
+          AND status <> 'deleted'
+          AND (status <> 'active' OR revision = 0)
+        """, sessionKey, labelerId, AGENT_CODE);
   }
 
   List<SessionSummaryRow> findRecent(long labelerId) {

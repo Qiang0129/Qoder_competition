@@ -3,10 +3,10 @@ import {
   AppstoreOutlined,
   ClockCircleOutlined,
   CloseOutlined,
-  DollarCircleOutlined,
   FileTextOutlined,
   FireOutlined,
   PictureOutlined,
+  QuestionCircleOutlined,
   SearchOutlined,
   TagsOutlined,
   TeamOutlined,
@@ -125,6 +125,19 @@ const mediaMeta: Record<
   video: { label: 'Video', icon: <VideoCameraOutlined />, color: '#a855f7' },
   markdown: { label: 'Markdown', icon: <TagsOutlined />, color: '#f59e0b' },
 };
+
+function MarketStatLabel({ label, description }: { label: string; description: string }) {
+  return (
+    <div className="market-kpi-label">
+      {label}
+      <Tooltip title={description} trigger={['hover', 'focus', 'click']}>
+        <button type="button" className="market-kpi-help" aria-label={`${label}说明`}>
+          <QuestionCircleOutlined aria-hidden />
+        </button>
+      </Tooltip>
+    </div>
+  );
+}
 
 function TaskFeatureTags({
   task,
@@ -472,7 +485,7 @@ export default function TaskMarket() {
       </div>
 
       <Row gutter={[16, 16]} className="market-kpi-row">
-        <Col xs={24} sm={8}>
+        <Col xs={24} sm={12}>
           <Card className="market-kpi-card">
             <div
               className="market-kpi-icon"
@@ -481,26 +494,15 @@ export default function TaskMarket() {
               <AppstoreOutlined />
             </div>
             <div>
-              <div className="market-kpi-label">可领任务</div>
+              <MarketStatLabel
+                label="还可以领取的任务"
+                description="当前账号可认领的任务批次数，也包含已指派给你且仍有待做或返工项的任务。按任务计数，不是题目数；不随下方筛选变化。"
+              />
               <div className="market-kpi-value">{stats.availableTasks}</div>
             </div>
           </Card>
         </Col>
-        <Col xs={24} sm={8}>
-          <Card className="market-kpi-card">
-            <div
-              className="market-kpi-icon"
-              style={{ background: 'rgba(34, 197, 94, 0.12)', color: '#22c55e' }}
-            >
-              <DollarCircleOutlined />
-            </div>
-            <div>
-              <div className="market-kpi-label">平均贡献分</div>
-              <div className="market-kpi-value">{formatContributionText(stats.avgContributionPerItem)} 分</div>
-            </div>
-          </Card>
-        </Col>
-        <Col xs={24} sm={8}>
+        <Col xs={24} sm={12}>
           <Card className="market-kpi-card">
             <div
               className="market-kpi-icon"
@@ -509,7 +511,10 @@ export default function TaskMarket() {
               <ThunderboltFilled />
             </div>
             <div>
-              <div className="market-kpi-label">即将截止(48h)</div>
+              <MarketStatLabel
+                label="即将截止(48h)"
+                description="未来48小时内截止、当前账号还可领取或已领取待完成/待返工的任务批次数。配额已满但你仍有待做项的任务也计入；同一任务只计一次，不含已截止或已关闭任务。按服务器时间计算，不随下方筛选变化。"
+              />
               <div className="market-kpi-value">{stats.expiringSoonTasks}</div>
             </div>
           </Card>

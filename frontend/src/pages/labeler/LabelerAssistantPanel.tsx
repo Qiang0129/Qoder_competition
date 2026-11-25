@@ -8,6 +8,7 @@ import {
   CopyOutlined,
   DeleteOutlined,
   DownOutlined,
+  EllipsisOutlined,
   HistoryOutlined,
   MessageOutlined,
   PlusOutlined,
@@ -113,6 +114,7 @@ const SUGGESTED_PROMPTS = [
   '当前 Schema 字段分别表示什么意思?',
   '我应该从哪些维度判断这条标注的好坏?',
 ];
+const BUILTIN_SKILL_SHORTCUTS = new Set(['preference-compare', 'qa-quality']);
 const ASSISTANT_STREAM_TIMEOUT_MS = 300_000;
 const ASSISTANT_TRIGGER_SIZE = 48;
 const ASSISTANT_TRIGGER_EDGE_MARGIN = 0;
@@ -138,10 +140,13 @@ function readSelectedSessionKey(): string | null {
   }
 }
 
-function writeSelectedSessionKey(sessionKey: string) {
+function writeSelectedSessionKey(sessionKey: string | null) {
   try {
     const storageKey = selectedSessionStorageKey();
-    if (storageKey) window.localStorage.setItem(storageKey, sessionKey);
+    if (storageKey) {
+      if (sessionKey) window.localStorage.setItem(storageKey, sessionKey);
+      else window.localStorage.removeItem(storageKey);
+    }
   } catch {
     /* localStorage 不可用时忽略:只影响下次打开时的默认会话 */
   }
@@ -242,7 +247,7 @@ export default function LabelerAssistantPanel({
   onApplyPatches?: (items: AssistantDraftChange[], expected: AssistantDraftSnapshot) => AssistantDraftSnapshot | null;
   getDraftSnapshot?: () => AssistantDraftSnapshot;
 }) {
-  const { message } = AntdApp.useApp();
+  const { message, modal } = AntdApp.useApp();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
   const [pending, setPending] = useState(false);
@@ -258,6 +263,8 @@ export default function LabelerAssistantPanel({
   const [conversations, setConversations] = useState<AssistantConversationSummary[]>([]);
   const [conversationListLoading, setConversationListLoading] = useState(false);
   const [conversationListOpen, setConversationListOpen] = useState(false);
+  const [deletingConversation, setDeletingConversation] = useState<string | null>(null);
+  const conversationListVersion = useRef(0);
   /** 正在提交主动提问的答案,期间禁用卡片按钮避免重复提交 */
   const [submittingQuestion, setSubmittingQuestion] = useState(false);
   /** 正在提交字段建议决策的 proposalId,期间禁用该卡片按钮 */
@@ -769,7 +776,7 @@ export default function LabelerAssistantPanel({
    * 不删除旧数据,避免标注员误点后丢失历史。
    */
   const startNewConversation = useCallback(async () => {
-    if (pending || creatingConversation) return;
+    if (pending || creatingConversation || deletingConversation) return;
     setCreatingConversation(true);
     try {
       const conversation = await labelerApi.createAssistantConversation();
@@ -781,17 +788,19 @@ export default function LabelerAssistantPanel({
     } finally {
       setCreatingConversation(false);
     }
-  }, [creatingConversation, message, pending]);
+  }, [creatingConversation, deletingConversation, message, pending]);
 
   /** 历史对话列表:只在打开下拉时刷新,避免面板每次渲染都打一次接口 */
   const refreshConversations = useCallback(async () => {
+    const version = ++conversationListVersion.current;
     setConversationListLoading(true);
     try {
-      setConversations(await labelerApi.listAssistantConversations());
+      const records = await labelerApi.listAssistantConversations();
+      if (version === conversationListVersion.current) setConversations(records);
     } catch (error) {
       console.warn('labeler assistant conversation list load failed', error);
     } finally {
-      setConversationListLoading(false);
+      if (version === conversationListVersion.current) setConversationListLoading(false);
     }
   }, []);
 
@@ -807,7 +816,7 @@ export default function LabelerAssistantPanel({
   const openConversation = useCallback(
     async (key: string) => {
       setConversationListOpen(false);
-      if (pending || historyLoading || key === sessionKey) return;
+      if (pending || historyLoading || deletingConversation || key === sessionKey) return;
       setHistoryLoading(true);
       try {
         applyConversation(await labelerApi.getAssistantConversationByKey(key));
@@ -817,8 +826,40 @@ export default function LabelerAssistantPanel({
         setHistoryLoading(false);
       }
     },
-    [applyConversation, historyLoading, message, pending, sessionKey],
+    [applyConversation, deletingConversation, historyLoading, message, pending, sessionKey],
   );
+
+  const deleteConversation = useCallback(async (key: string) => {
+    if (pending || historyLoading || creatingConversation || deletingConversation) return;
+    const current = key === sessionKey;
+    setDeletingConversation(key);
+    if (current) setHistoryLoading(true);
+    try {
+      await labelerApi.deleteAssistantConversation(key);
+      // 使删除前发出的列表请求失效，避免旧响应把已删除会话重新填回列表。
+      conversationListVersion.current++;
+      setConversationListLoading(false);
+      setConversations((prev) => prev.filter((entry) => entry.sessionKey !== key));
+      if (current) {
+        writeSelectedSessionKey(null);
+        setSessionKey(null);
+        setMessages([]);
+        undoPatches.current.clear();
+        try {
+          applyConversation(await labelerApi.getAssistantConversation());
+        } catch (error) {
+          message.warning(getApiErrorMessage(error, '对话已删除，加载新对话失败，请重新打开助手。'));
+        }
+      }
+      message.success('对话已删除');
+    } catch (error) {
+      message.error(getApiErrorMessage(error, '删除对话失败，请稍后重试。'));
+      throw error; // 保持确认框打开，不把请求失败伪装成已删除。
+    } finally {
+      setDeletingConversation(null);
+      if (current) setHistoryLoading(false);
+    }
+  }, [applyConversation, creatingConversation, deletingConversation, historyLoading, message, pending, sessionKey]);
 
   const conversationMenuItems = useMemo(() => {
     if (conversations.length === 0) {
@@ -840,16 +881,42 @@ export default function LabelerAssistantPanel({
         key: conversation.sessionKey,
         label: (
           <div className={`labeler-assistant-history-item${active ? ' is-active' : ''}`}>
-            <span className="labeler-assistant-history-title">{text}</span>
-            <span className="labeler-assistant-history-meta">
-              {active ? '当前 · ' : ''}
-              {formatConversationTime(conversation.updatedAt)} · {conversation.turnCount} 轮
-            </span>
+            <div className="labeler-assistant-history-content">
+              <span className="labeler-assistant-history-title">{text}</span>
+              <span className="labeler-assistant-history-meta">
+                {active ? '当前 · ' : ''}
+                {formatConversationTime(conversation.updatedAt)} · {conversation.turnCount} 轮
+              </span>
+            </div>
+            <Button
+              type="text"
+              size="small"
+              danger
+              className="labeler-assistant-history-delete"
+              icon={<DeleteOutlined />}
+              aria-label={`删除对话：${text}`}
+              title="删除对话"
+              disabled={pending || historyLoading || creatingConversation || !!deletingConversation || !!decidingPatch || !!savingSkill || submittingQuestion}
+              onKeyDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                setConversationListOpen(false);
+                modal.confirm({
+                  title: '删除这段对话？',
+                  content: '删除后将从历史记录和历史检索中移除，不影响标注草稿或个人规范。',
+                  okText: '删除',
+                  cancelText: '取消',
+                  okButtonProps: { danger: true },
+                  onOk: () => deleteConversation(conversation.sessionKey),
+                });
+              }}
+            />
           </div>
         ),
       };
     });
-  }, [conversationListLoading, conversations, sessionKey]);
+  }, [conversationListLoading, conversations, creatingConversation, decidingPatch, deleteConversation,
+    deletingConversation, historyLoading, modal, pending, savingSkill, sessionKey, submittingQuestion]);
 
   /** 切到对话/规范库;进入规范库时刷新一次目录 */
   const toggleView = useCallback(() => {
@@ -882,6 +949,10 @@ export default function LabelerAssistantPanel({
     };
   }, [skillLibrary, skillQuery]);
 
+  // 快捷栏固定展示两个系统规范，个人规范统一从完整规范库进入。
+  const quickSkills = useMemo(() => skillLibrary.filter((skill) =>
+    skill.source !== 'mine' && BUILTIN_SKILL_SHORTCUTS.has(skill.name)), [skillLibrary]);
+
   const headerExtra = useMemo(
     () => (
       <div className="labeler-assistant-header-extra">
@@ -912,7 +983,7 @@ export default function LabelerAssistantPanel({
               type="text"
               size="small"
               icon={<HistoryOutlined />}
-              disabled={pending || creatingConversation}
+              disabled={pending || creatingConversation || !!deletingConversation}
             />
           </Tooltip>
         </Dropdown>
@@ -921,7 +992,7 @@ export default function LabelerAssistantPanel({
             type="text"
             size="small"
             icon={<PlusOutlined />}
-            disabled={pending || creatingConversation || historyLoading}
+            disabled={pending || creatingConversation || historyLoading || !!deletingConversation}
             onClick={() => void startNewConversation()}
           />
         </Tooltip>
@@ -931,6 +1002,7 @@ export default function LabelerAssistantPanel({
       conversationListOpen,
       conversationMenuItems,
       creatingConversation,
+      deletingConversation,
       handleConversationListOpenChange,
       historyLoading,
       openConversation,
@@ -1546,12 +1618,12 @@ export default function LabelerAssistantPanel({
               ) : null}
             </div>
 
-            {/* 规范库:常驻输入区上方,点一下把 /规范名 插进输入框 */}
+            {/* 系统规范快捷入口；省略号打开完整规范库，避免个人规范撑高输入区。 */}
             {skillLibrary.length > 0 ? (
               <div className="labeler-assistant-skill-library">
                 <span className="labeler-assistant-skill-library-label">规范库</span>
                 <div className="labeler-assistant-skill-library-list">
-                  {skillLibrary.map((skill) => (
+                  {quickSkills.map((skill) => (
                     <Tooltip
                       key={skill.name}
                       title={[skill.description, skill.whenToUse ? `适用：${skill.whenToUse}` : '']
@@ -1568,6 +1640,16 @@ export default function LabelerAssistantPanel({
                       </button>
                     </Tooltip>
                   ))}
+                  <Tooltip title="查看全部规范（含个人规范）">
+                    <button
+                      type="button"
+                      className="labeler-assistant-skill-library-item labeler-assistant-skill-library-more"
+                      aria-label="查看全部规范"
+                      onClick={toggleView}
+                    >
+                      <EllipsisOutlined aria-hidden />
+                    </button>
+                  </Tooltip>
                 </div>
               </div>
             ) : null}

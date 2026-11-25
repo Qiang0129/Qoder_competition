@@ -59,6 +59,18 @@ public class LabelerAssistantConversationService {
     return toResponse(requireConversation(normalizeSessionKey(sessionKey), labeler.id()));
   }
 
+  /** 删除只影响当前标注员的历史入口，不删除其标注答案或个人规范。 */
+  public void delete(Authentication authentication, String sessionKey) {
+    long labelerId = requireLabeler(authentication).id();
+    String key = requireConversation(normalizeSessionKey(sessionKey), labelerId).sessionKey();
+    if (repository.markDeleted(key, labelerId) == 0) {
+      // 条件更新失败时重新校验归属，避免把已不存在的会话误报为正在运行。
+      requireConversation(key, labelerId);
+      throw new ApiException(HttpStatus.CONFLICT, "CONVERSATION_BUSY",
+          "对话正在生成，请等待本轮结束后再删除。");
+    }
+  }
+
   /** 该标注员最近的会话，用于前端在多个对话之间切换。 */
   public List<AssistantConversationSummary> list(Authentication authentication) {
     AuthenticatedUser labeler = requireLabeler(authentication);

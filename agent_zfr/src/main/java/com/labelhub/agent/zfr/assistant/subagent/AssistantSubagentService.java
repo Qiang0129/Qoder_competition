@@ -342,7 +342,7 @@ public class AssistantSubagentService {
       ReactLoopAgent agent = new ReactLoopAgent(
           "labeler-assistant-subagent-" + profile.id(),
           owner,
-          loopOptions(config, profile),
+          loopOptions(config),
           session,
           llm,
           toolsWithBudget,
@@ -502,10 +502,10 @@ public class AssistantSubagentService {
     );
   }
 
-  private ReactLoopOptions loopOptions(ModelRuntimeConfig config, SubagentProfile profile) {
+  private ReactLoopOptions loopOptions(ModelRuntimeConfig config) {
     AgentZfrProperties.Zfr zfr = properties.getZfr();
-    int steps = Math.max(1,
-        Math.min(profile.maxSteps(), zfr.getSubagents().getMaxStepsPerRun()));
+    // 三个角色共用配置预算，不再被角色内的固定 2～3 步静默截断。
+    int steps = Math.max(1, zfr.getSubagents().getMaxStepsPerRun());
 
     return new ReactLoopOptions(
         PROVIDER,

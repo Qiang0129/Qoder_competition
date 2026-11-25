@@ -497,8 +497,8 @@ public class AgentZfrProperties {
     /** 一轮对话最多派发几次子 Agent。 */
     private int maxRunsPerTurn = 3;
 
-    /** 单个子 Agent 的步骤上限，实际取与角色上限的较小值。 */
-    private int maxStepsPerRun = 3;
+    /** 每个角色共用的单次步骤上限，包含读取工具和最后提交结构化结论的步骤。 */
+    private int maxStepsPerRun = 8;
 
     /** 单个子 Agent 的工具调用上限，超出后返回 TOOL_BUDGET_EXCEEDED。 */
     private int maxToolCallsPerRun = 6;

@@ -106,7 +106,7 @@ class AiReviewFeedbackRepositoryTest {
     // 列表只读冻结快照列，不关联后期可变的 ai_review_jobs。
     assertThat(sql.getValue()).contains(
         "JSON_UNQUOTE(JSON_EXTRACT(s.ai_result_snapshot_json, '$.decision')) AS ai_decision",
-        "CAST(JSON_EXTRACT(s.ai_result_snapshot_json, '$.totalScore') AS DOUBLE) AS ai_total_score");
+        "CAST(JSON_EXTRACT(s.ai_result_snapshot_json, '$.totalScore') AS DECIMAL(10,4)) AS ai_total_score");
     assertThat(sql.getValue()).doesNotContain("JOIN ai_review_jobs");
   }
 }

@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 标注助手会话的读取与新建。
+ * 标注助手会话的读取、新建与删除。
  *
  * 会话按标注员归属、跨作业共享：前端打开面板时拉取当前会话，
  * 切换作业不需要换会话；点「新对话」时才显式新建一条。
@@ -55,6 +55,14 @@ public class LabelerAssistantConversationController {
   @PostMapping("/conversation")
   public AssistantConversationResponse createConversation(Authentication authentication) {
     return conversationService.create(authentication);
+  }
+
+  @DeleteMapping("/conversation")
+  public ResponseEntity<Void> deleteConversation(
+      Authentication authentication,
+      @RequestParam("sessionKey") String sessionKey) {
+    conversationService.delete(authentication, sessionKey);
+    return ResponseEntity.noContent().build();
   }
 
   /** 最近的会话列表，用于在多个对话之间切换。 */

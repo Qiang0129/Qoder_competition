@@ -262,6 +262,14 @@ export const labelerApi = {
     });
   },
 
+  /** 删除本人整段历史对话；服务端会阻止生成中的会话被删除。 */
+  deleteAssistantConversation(sessionKey: string): Promise<void> {
+    return apiRequest<void>(
+      `/labeler/assistant/conversation?sessionKey=${encodeURIComponent(sessionKey)}`,
+      { method: 'DELETE' },
+    );
+  },
+
   /** AI 助手会话:该标注员最近的会话列表,用于在多个对话之间切换 */
   listAssistantConversations(): Promise<AssistantConversationSummary[]> {
     return apiRequest<AssistantConversationSummary[]>('/labeler/assistant/conversations');

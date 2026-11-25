@@ -37,6 +37,7 @@ public class JdbcSessionLogStore implements ISessionLogStore {
              last_error_code, last_error_message
         FROM agent_sessions
        WHERE session_key = ?
+         AND status <> 'deleted'
       """;
 
   private static final String SELECT_EVENTS = """
@@ -75,6 +76,7 @@ public class JdbcSessionLogStore implements ISessionLogStore {
              END
        WHERE session_key = ?
          AND revision = ?
+         AND status <> 'deleted'
       """;
 
   private static final String INSERT_EVENT = """
@@ -83,6 +85,7 @@ public class JdbcSessionLogStore implements ISessionLogStore {
       SELECT id, ?, ?, ?, ?, ?, ?
         FROM agent_sessions
        WHERE session_key = ?
+         AND status <> 'deleted'
       """;
 
   private static final String UPDATE_STATE = """
@@ -102,6 +105,7 @@ public class JdbcSessionLogStore implements ISessionLogStore {
                  ELSE NULL
              END
        WHERE session_key = ?
+         AND status <> 'deleted'
       """;
 
   private final JdbcTemplate jdbc;

@@ -340,13 +340,18 @@ public class TaskService {
     LocalDateTime soonBoundary = now.plusHours(48);
 
     for (TaskRecord task : candidates) {
-      TaskMetadata metadata = readMetadata(task.rewardRuleJson());
-      if (!isMarketTaskAvailableForLabeler(task, metadata, labeler.id())) {
+      if (!canCreateMoreAssignments(task)) {
         continue;
       }
-      availableTasks++;
-      rewardTotal += metadata.rewardPerItem() == null ? 0D : metadata.rewardPerItem();
-      if (task.deadline() != null && task.deadline().isAfter(now) && !task.deadline().isAfter(soonBoundary)) {
+      TaskMetadata metadata = readMetadata(task.rewardRuleJson());
+      boolean available = isMarketTaskAvailableForLabeler(task, metadata, labeler.id());
+      if (available) {
+        availableTasks++;
+        rewardTotal += metadata.rewardPerItem() == null ? 0D : metadata.rewardPerItem();
+      }
+      // 截止提醒也覆盖已领取的待做/返工作业，不能因配额或个人领取上限而漏计。
+      if (task.deadline() != null && task.deadline().isAfter(now) && !task.deadline().isAfter(soonBoundary)
+          && (available || hasPendingAssignmentForLabeler(task.id(), labeler.id()))) {
         expiringSoonTasks++;
       }
     }
@@ -1182,9 +1187,7 @@ public class TaskService {
     }
 
     if ("assigned".equals(metadata.resolvedStrategy())) {
-      return taskRepository.findAssignmentForLabelerTask(task.id(), labelerId)
-          .filter(assignment -> "claimed".equals(assignment.status()) || "returned".equals(assignment.status()))
-          .isPresent();
+      return hasPendingAssignmentForLabeler(task.id(), labelerId);
     }
 
     long taskRemaining = resolveAssignableRemaining(task.id(), task.quota());
@@ -1199,6 +1202,12 @@ public class TaskService {
       }
     }
     return !resolveRewardCapStatus(metadata, labelerId, estimateClaimBatchSize(task, metadata, labelerId)).exceeded();
+  }
+
+  private boolean hasPendingAssignmentForLabeler(long taskId, long labelerId) {
+    return taskRepository.findAssignmentForLabelerTask(taskId, labelerId)
+        .filter(assignment -> "claimed".equals(assignment.status()) || "returned".equals(assignment.status()))
+        .isPresent();
   }
 
   private boolean isDeadlineExpired(LocalDateTime deadline) {
