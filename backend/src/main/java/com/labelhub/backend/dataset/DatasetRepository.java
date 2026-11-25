@@ -26,7 +26,7 @@ public class DatasetRepository {
 
   public boolean taskBelongsToOwner(long taskId, long ownerId) {
     Integer count = jdbcTemplate.queryForObject(
-        "SELECT COUNT(*) FROM tasks WHERE id = ? AND owner_id = ?",
+        "SELECT COUNT(*) FROM tasks WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
         Integer.class,
         taskId,
         ownerId);
@@ -133,6 +133,29 @@ public class DatasetRepository {
         WHERE i.dataset_id = ?
         """,
         Integer.class,
+        datasetId);
+    return count == null ? 0 : count;
+  }
+
+  /** 当前绑定可能已被其他任务覆盖，删除前还须检查选题表与旧版题目绑定。 */
+  public int countActiveTaskReferences(long datasetId) {
+    Integer count = jdbcTemplate.queryForObject(
+        """
+        SELECT COUNT(*)
+        FROM tasks t
+        WHERE t.deleted_at IS NULL
+          AND (
+            EXISTS (SELECT 1 FROM datasets d WHERE d.id = ? AND d.task_id = t.id)
+            OR EXISTS (
+              SELECT 1
+              FROM items i
+              LEFT JOIN task_items ti ON ti.item_id = i.id
+              WHERE i.dataset_id = ? AND (i.task_id = t.id OR ti.task_id = t.id)
+            )
+          )
+        """,
+        Integer.class,
+        datasetId,
         datasetId);
     return count == null ? 0 : count;
   }
@@ -411,11 +434,12 @@ public class DatasetRepository {
         datasetId);
   }
 
+  /** 对外仅返回未删除的当前绑定；库内旧 task_id 保留，用于历史追溯。 */
   private List<DatasetRecord> queryDatasets(String whereClause, List<Object> args, String suffix) {
     String sql = """
         SELECT
           d.id,
-          d.task_id,
+          t.id AS task_id,
           t.title AS task_title,
           d.file_id,
           f.filename AS file_name,
@@ -429,7 +453,7 @@ public class DatasetRepository {
           d.created_at,
           d.updated_at
         FROM datasets d
-        LEFT JOIN tasks t ON t.id = d.task_id
+        LEFT JOIN tasks t ON t.id = d.task_id AND t.deleted_at IS NULL
         LEFT JOIN files f ON f.id = d.file_id
         """ + whereClause + " " + suffix;
 

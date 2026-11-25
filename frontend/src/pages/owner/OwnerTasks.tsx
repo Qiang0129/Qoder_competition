@@ -468,7 +468,7 @@ export default function OwnerTasks() {
   const submittedCount = rows.reduce((sum, row) => sum + row.quotaUsed, 0);
 
   const datasetOptions = datasets.map((dataset) => ({
-    label: `${dataset.name} · ${dataset.itemCount} 条 · 当前关联: ${dataset.taskTitle ?? '未命名任务'}`,
+    label: `${dataset.name} · ${dataset.itemCount} 条 · 当前关联: ${dataset.taskTitle || '未关联任务'}`,
     value: dataset.id,
   }));
 

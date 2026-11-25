@@ -764,7 +764,7 @@ export default function OwnerDatasets() {
             包含 {ds.itemCount} 条数据 · {formatSize(ds.size)}
           </div>
           <div style={{ marginTop: 8 }}>
-            删除后该数据集与其条目将不可恢复.若已被任务绑定,需先解绑或删除任务.
+            删除后该数据集与其条目将不可恢复。仅未被现有任务使用、且没有作业或标注记录的数据集可以删除；删除任务会保留历史记录。
           </div>
         </div>
       ),

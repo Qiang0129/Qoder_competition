@@ -95,17 +95,17 @@ public class DatasetService {
     AuthenticatedUser owner = requireOwner(authentication);
     DatasetRecord dataset = datasetRepository.findOwnerDataset(owner.id(), datasetId)
         .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "DATASET_NOT_FOUND", "dataset not found"));
-    if (dataset.taskId() != null) {
+    if (dataset.taskId() != null || datasetRepository.countActiveTaskReferences(datasetId) > 0) {
       throw new ApiException(
           HttpStatus.CONFLICT,
           "DATASET_IN_USE",
-          "dataset is associated with a task and cannot be deleted");
+          "数据集仍被未删除的任务使用，暂不能删除。");
     }
     if (datasetRepository.countAssignments(datasetId) > 0 || datasetRepository.countAnnotations(datasetId) > 0) {
       throw new ApiException(
           HttpStatus.CONFLICT,
           "DATASET_IN_USE",
-          "dataset has assignments or annotations and cannot be deleted");
+          "数据集已有作业或标注记录，删除任务后仍需保留历史数据，不能直接删除。");
     }
     int deleted = datasetRepository.deleteDataset(owner.id(), datasetId);
     if (deleted == 0) {
@@ -429,8 +429,9 @@ public class DatasetService {
       case "qa_quality" -> "模型答 vs 参考答的单条质量评估数据,保留多模态字段。";
       default -> "自定义数据集类型:" + kind + "。";
     };
-    String taskDesc = taskTitle == null || taskTitle.isBlank() ? "未关联任务" : taskTitle;
-    return typeDesc + "关联任务:" + taskDesc;
+    return taskTitle == null || taskTitle.isBlank()
+        ? typeDesc + "未关联任务。"
+        : typeDesc + "关联任务:" + taskTitle;
   }
 
   private String text(JsonNode node, String field) {
