@@ -3362,6 +3362,7 @@ html.lh-public-page body {
 
 .app-sider-menu {
   flex: 1 1 auto;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
