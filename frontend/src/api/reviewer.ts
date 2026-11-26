@@ -18,7 +18,7 @@ import type {
   ReviewerReviewDetailExportParams,
   SubmitReviewRequest,
 } from '../types/reviewer';
-import { repairUtf8Mojibake } from '../utils/textEncoding';
+import { repairAiReviewVersion, repairUtf8Mojibake } from '../utils/textEncoding';
 
 function repairText(value: string | undefined) {
   return value === undefined ? value : repairUtf8Mojibake(value);
@@ -37,7 +37,7 @@ function normalizeAiReviewResult(result: AiReviewResult | undefined): AiReviewRe
     comment: repairUtf8Mojibake(result.comment),
     risk_flags: (result.risk_flags ?? []).map(repairUtf8Mojibake),
     evidence: (result.evidence ?? []).map(repairUtf8Mojibake),
-    version: repairText(result.version),
+    version: repairAiReviewVersion(result.version),
     modelName: repairText(result.modelName),
   };
 }

@@ -36,7 +36,7 @@ import type {
   ListAiReviewJobsQuery,
   ListAiReviewRulesQuery,
 } from '../types/aiReview';
-import { repairUtf8Mojibake } from '../utils/textEncoding';
+import { repairAiReviewVersion, repairUtf8Mojibake } from '../utils/textEncoding';
 
 /**
  * AI 预审规则 / 作业 API。
@@ -115,7 +115,7 @@ function normalizeAiReviewResult(result: AiReviewResult): AiReviewResult {
     evidence: (result.evidence ?? []).map(repairUtf8Mojibake),
     promptSnapshot: normalizeRuleText(result.promptSnapshot),
     modelName: normalizeRuleText(result.modelName),
-    version: normalizeRuleText(result.version),
+    version: repairAiReviewVersion(result.version),
   };
 }
 

@@ -81,3 +81,8 @@ export function repairUtf8Mojibake(value: string) {
 
   return value;
 }
+
+/** 后端以“ · ”拼接规则和模型；分段修复，避免正常分隔符阻断历史乱码解码。 */
+export function repairAiReviewVersion(value: string | undefined) {
+  return value?.split(' · ').map(repairUtf8Mojibake).join(' · ');
+}
