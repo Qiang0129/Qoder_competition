@@ -59,10 +59,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      agent-zfr:
-        condition: service_started
     ports:
-      - "127.0.0.1:${LABELHUB_BACKEND_HOST_PORT:-8080}:8080"
+      - "127.0.0.1:${LABELHUB_BACKEND_HOST_PORT:-18082}:8080"
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       JAVA_OPTS: ${LABELHUB_BACKEND_JAVA_OPTS:--Duser.timezone=Asia/Shanghai -XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError}
@@ -92,6 +90,13 @@ services:
       LABELHUB_MAIL_STARTTLS_ENABLED: ${LABELHUB_MAIL_STARTTLS_ENABLED:-false}
       LABELHUB_AUTH_SERVICE_LOGIN_TOKEN: ${LABELHUB_AUTH_SERVICE_LOGIN_TOKEN:?set LABELHUB_AUTH_SERVICE_LOGIN_TOKEN}
       LABELHUB_DEMO_USERS_ENABLED: ${LABELHUB_DEMO_USERS_ENABLED:-false}
+      # 透传本机配置；未配置时沿用应用的演示模式默认行为。
+      LABELHUB_DEMO_OWNER_PASSWORD:
+      LABELHUB_DEMO_LABELER_PASSWORD:
+      LABELHUB_DEMO_REVIEWER_PASSWORD:
+      LABELHUB_DEMO_AI_REVIEWER_PASSWORD:
+      LABELHUB_DEMO_SYSTEM_AGENT_PASSWORD:
+      LABELHUB_DEMO_ALL_ROLES_PASSWORD:
       LABELHUB_INITIAL_OWNER_ENABLED: ${LABELHUB_INITIAL_OWNER_ENABLED:-true}
       LABELHUB_INITIAL_OWNER_USERNAME: ${LABELHUB_INITIAL_OWNER_USERNAME:?set LABELHUB_INITIAL_OWNER_USERNAME}
       LABELHUB_INITIAL_OWNER_DISPLAY_NAME: ${LABELHUB_INITIAL_OWNER_DISPLAY_NAME:-Owner}
@@ -160,7 +165,7 @@ services:
       LABELHUB_LLM_BASE_URL: ${LABELHUB_LLM_BASE_URL:?set LABELHUB_LLM_BASE_URL}
       LABELHUB_LLM_API_KEY: ${LABELHUB_LLM_API_KEY:?set LABELHUB_LLM_API_KEY}
       LABELHUB_LLM_MODEL: ${LABELHUB_LLM_MODEL:?set LABELHUB_LLM_MODEL}
-      LABELHUB_LLM_REASONING_EFFORT: ${LABELHUB_LLM_REASONING_EFFORT:-high}
+      LABELHUB_LLM_REASONING_EFFORT: ${LABELHUB_LLM_REASONING_EFFORT-high}
       # 运行中补充指令：SSE 上回传排队/领取/未执行，/steer 走独立请求
       LABELHUB_ZFR_INBOX_ENABLED: ${LABELHUB_ZFR_INBOX_ENABLED:-true}
       LABELHUB_ZFR_INBOX_MAX_PENDING: ${LABELHUB_ZFR_INBOX_MAX_PENDING:-16}
@@ -206,7 +211,8 @@ services:
       LABELHUB_LLM_BASE_URL: ${LABELHUB_LLM_BASE_URL:?set LABELHUB_LLM_BASE_URL}
       LABELHUB_LLM_API_KEY: ${LABELHUB_LLM_API_KEY:?set LABELHUB_LLM_API_KEY}
       LABELHUB_LLM_MODEL: ${LABELHUB_LLM_MODEL:?set LABELHUB_LLM_MODEL}
-      LABELHUB_LLM_REASONING_EFFORT: ${LABELHUB_LLM_REASONING_EFFORT:-high}
+      # 部分兼容模型拒绝推理档位参数，显式留空时让客户端省略它。
+      LABELHUB_LLM_REASONING_EFFORT: ${LABELHUB_LLM_REASONING_EFFORT-high}
       LABELHUB_LLM_WIRE_API: ${LABELHUB_LLM_WIRE_API:-responses}
       LABELHUB_LLM_TIMEOUT_MS: ${LABELHUB_LLM_TIMEOUT_MS:-120000}
       LABELHUB_LLM_PROMPT_MAX_RAW_PAYLOAD_CHARS: ${LABELHUB_LLM_PROMPT_MAX_RAW_PAYLOAD_CHARS:-60000}
@@ -219,13 +225,46 @@ services:
       - labelhub
 
   frontend:
-    image: ${LABELHUB_FRONTEND_IMAGE:?set LABELHUB_FRONTEND_IMAGE}
+    image: ${LABELHUB_FRONTEND_IMAGE:-labelhub-frontend:unused}
+    profiles:
+      - frontend
     restart: unless-stopped
     depends_on:
       backend:
         condition: service_started
     ports:
       - "127.0.0.1:${LABELHUB_FRONTEND_HOST_PORT:-18080}:80"
+    networks:
+      - labelhub
+
+  api-gateway:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+    volumes:
+      - ./nginx-qoder-sites.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks:
+      - labelhub
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.8.3
+    restart: unless-stopped
+    profiles:
+      - tunnel
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      # 使用命名 Tunnel 的环境变量，避免连接凭据进入容器启动命令。
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      api-gateway:
+        condition: service_healthy
     networks:
       - labelhub
 

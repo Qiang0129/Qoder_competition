@@ -1,0 +1,43 @@
+# 仅在 WSL 模型直连受限时与 docker-compose.yml 一起使用。
+# 绑定现有 LabelHub 网桥的网关并限制来源网段，避免把本机代理开放到公网。
+services:
+  model-proxy:
+    image: alpine/socat@sha256:5f275aa1b6e9889c851f61097142ee050fc6ac4615b4ea64ac1f2b0e81ff8d7f
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - TCP4-LISTEN:${LABELHUB_PROXY_PORT:-17897},bind=${LABELHUB_PROXY_GATEWAY:?set LABELHUB_PROXY_GATEWAY},range=${LABELHUB_PROXY_SUBNET:?set LABELHUB_PROXY_SUBNET},reuseaddr,fork
+      - TCP4:127.0.0.1:${LABELHUB_WSL_PROXY_PORT:-7897}
+    healthcheck:
+      # 显式绑定探测来源，避免 WSL 镜像网络选择其他源地址而触发来源限制。
+      test: ["CMD", "nc", "-z", "-w", "2", "-s", "${LABELHUB_PROXY_GATEWAY:?set LABELHUB_PROXY_GATEWAY}", "${LABELHUB_PROXY_GATEWAY:?set LABELHUB_PROXY_GATEWAY}", "${LABELHUB_PROXY_PORT:-17897}"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    # 此容器只转发 TCP，不需要 Linux 特权或可写根文件系统。
+    cap_drop:
+      - ALL
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+
+  backend:
+    depends_on:
+      model-proxy:
+        condition: service_healthy
+    environment:
+      JAVA_OPTS: ${LABELHUB_BACKEND_JAVA_OPTS:--Duser.timezone=Asia/Shanghai -XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError} -Dhttp.proxyHost=${LABELHUB_PROXY_GATEWAY:?set LABELHUB_PROXY_GATEWAY} -Dhttp.proxyPort=${LABELHUB_PROXY_PORT:-17897} -Dhttps.proxyHost=${LABELHUB_PROXY_GATEWAY:?set LABELHUB_PROXY_GATEWAY} -Dhttps.proxyPort=${LABELHUB_PROXY_PORT:-17897} -Dhttp.nonProxyHosts=localhost|127.*|[::1]|backend|agent|agent-zfr|mysql|redis|api-gateway|challenges.cloudflare.com
+
+  agent:
+    depends_on:
+      model-proxy:
+        condition: service_healthy
+    environment:
+      JAVA_OPTS: ${LABELHUB_AGENT_JAVA_OPTS:--Duser.timezone=Asia/Shanghai -XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError} -Dhttp.proxyHost=${LABELHUB_PROXY_GATEWAY:?set LABELHUB_PROXY_GATEWAY} -Dhttp.proxyPort=${LABELHUB_PROXY_PORT:-17897} -Dhttps.proxyHost=${LABELHUB_PROXY_GATEWAY:?set LABELHUB_PROXY_GATEWAY} -Dhttps.proxyPort=${LABELHUB_PROXY_PORT:-17897} -Dhttp.nonProxyHosts=localhost|127.*|[::1]|backend|agent|agent-zfr|mysql|redis|api-gateway|challenges.cloudflare.com
+
+  agent-zfr:
+    depends_on:
+      model-proxy:
+        condition: service_healthy
+    environment:
+      JAVA_OPTS: ${LABELHUB_AGENT_ZFR_JAVA_OPTS:--Duser.timezone=Asia/Shanghai -XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError} -Dhttp.proxyHost=${LABELHUB_PROXY_GATEWAY:?set LABELHUB_PROXY_GATEWAY} -Dhttp.proxyPort=${LABELHUB_PROXY_PORT:-17897} -Dhttps.proxyHost=${LABELHUB_PROXY_GATEWAY:?set LABELHUB_PROXY_GATEWAY} -Dhttps.proxyPort=${LABELHUB_PROXY_PORT:-17897} -Dhttp.nonProxyHosts=localhost|127.*|[::1]|backend|agent|agent-zfr|mysql|redis|api-gateway|challenges.cloudflare.com

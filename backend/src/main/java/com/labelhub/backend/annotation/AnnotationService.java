@@ -138,6 +138,54 @@ public class AnnotationService {
         itemHistory);
   }
 
+  /**
+   * 完成按钮仅核对当前已领取题目的提交状态；不能复用会结算或补领的题目详情入口。
+   * 即使题目已锁定，不同的修改草稿仍需要明确提示，不能静默当作已提交。
+   */
+  @Transactional(readOnly = true)
+  public TaskAssignmentProgressResponse getTaskAssignmentProgress(
+      Authentication authentication, long taskId) {
+    AuthenticatedUser labeler = requireLabeler(authentication);
+    List<AnnotationRepository.TaskAssignmentProgressRecord> progress =
+        annotationRepository.listTaskAssignmentProgress(taskId, labeler.id());
+    if (progress.isEmpty()) {
+      // 对不存在、已删除以及只有他人作业的任务采用相同响应，避免泄露任务归属。
+      throw new ApiException(
+          HttpStatus.NOT_FOUND, "ASSIGNMENT_NOT_FOUND", "当前任务没有可查看的本人作业");
+    }
+    int submittedCount = 0;
+    String firstPendingAssignmentId = null;
+    for (AnnotationRepository.TaskAssignmentProgressRecord record : progress) {
+      if (isSubmittedWithoutPendingChanges(record)) {
+        submittedCount += 1;
+      } else if (firstPendingAssignmentId == null) {
+        firstPendingAssignmentId = Long.toString(record.assignmentId());
+      }
+    }
+    return new TaskAssignmentProgressResponse(
+        Long.toString(taskId),
+        progress.size(),
+        submittedCount,
+        progress.size() - submittedCount,
+        firstPendingAssignmentId);
+  }
+
+  private boolean isSubmittedWithoutPendingChanges(
+      AnnotationRepository.TaskAssignmentProgressRecord record) {
+    String status = normalize(record.assignmentStatus());
+    if ((!"submitted".equals(status) && !"accepted".equals(status))
+        || record.latestAnswerJson() == null || record.latestAnswerJson().isBlank()) {
+      return false;
+    }
+    JsonNode submittedAnswer = readJson(record.latestAnswerJson());
+    if (!submittedAnswer.isObject()) {
+      return false;
+    }
+    // 只比较保存的答案本身；按当前模板过滤可能把尚未提交的真实差异隐藏掉。
+    return record.draftAnswerJson() == null
+        || submittedAnswer.equals(readJson(record.draftAnswerJson()));
+  }
+
   public DraftResponse getDraft(Authentication authentication, long assignmentId) {
     AuthenticatedUser labeler = requireLabeler(authentication);
     deadlineSettlementService.settleExpiredTasks();

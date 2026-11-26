@@ -9,6 +9,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -63,6 +64,7 @@ public class AiModelConfigService {
             "AI_MODEL_API_KEY_REQUIRED",
             "api key is required for the first model config");
       }
+      requireUnchangedKeyEndpoint(existing, input.apiBaseUrl(), input.useFullUrl());
       encryptedApiKey = existing.encryptedApiKey();
       apiKeyMask = existing.apiKeyMask();
     } else {
@@ -161,6 +163,7 @@ public class AiModelConfigService {
             "AI_MODEL_API_KEY_REQUIRED",
             "api key is required for this model config");
       }
+      requireUnchangedKeyEndpoint(existing, input.apiBaseUrl(), input.useFullUrl());
       encryptedApiKey = existing.encryptedApiKey();
       apiKeyMask = existing.apiKeyMask();
     } else {
@@ -270,19 +273,72 @@ public class AiModelConfigService {
     String requestBaseUrl = normalizeUrl(request == null ? null : request.apiBaseUrl());
     String requestApiKey = trimToNull(request == null ? null : request.apiKey());
     Boolean requestUseFullUrl = request == null ? null : request.useFullUrl();
-    if (requestBaseUrl != null && requestApiKey != null) {
+    AiModelConfigRepository.AiModelConfigRecord existing = null;
+    if (request != null && request.configId() != null) {
+      long configId = parseConfigId(request.configId());
+      // 编辑非启用配置时只能取该配置；错误 ID 不得回退到启用配置，避免跨配置使用凭据。
+      existing = repository.findById(configId)
+          .orElseThrow(() -> new ApiException(
+              HttpStatus.NOT_FOUND,
+              "AI_MODEL_CONFIG_NOT_FOUND",
+              "model config not found"));
+    } else if (requestBaseUrl != null && requestApiKey != null) {
       return new ModelConnection(requestBaseUrl, requestUseFullUrl != null && requestUseFullUrl, requestApiKey);
+    } else if (requestApiKey != null) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "AI_MODEL_CONFIG_REQUIRED",
+          "请同时填写 API 请求地址和 API Key");
     }
 
-    AiModelConfigRepository.AiModelConfigRecord existing = repository.findActive()
-        .orElseThrow(() -> new ApiException(
-            HttpStatus.BAD_REQUEST,
-            "AI_MODEL_CONFIG_REQUIRED",
-            "api base url and api key are required"));
-    String baseUrl = requestBaseUrl == null ? existing.apiBaseUrl() : requestBaseUrl;
+    if (existing == null) {
+      // 保留旧单配置调用，但下面仍验证完整端点，不能用覆盖地址取走启用配置的密钥。
+      existing = repository.findActive()
+          .orElseThrow(() -> new ApiException(
+              HttpStatus.BAD_REQUEST,
+              "AI_MODEL_CONFIG_REQUIRED",
+              "api base url and api key are required"));
+    }
+    String baseUrl = requestBaseUrl == null ? normalizeUrl(existing.apiBaseUrl()) : requestBaseUrl;
     boolean useFullUrl = requestUseFullUrl == null ? existing.useFullUrl() : requestUseFullUrl;
-    String apiKey = requestApiKey == null ? crypto.decrypt(existing.encryptedApiKey()) : requestApiKey;
+    String apiKey = requestApiKey;
+    if (apiKey == null) {
+      requireUnchangedKeyEndpoint(existing, baseUrl, useFullUrl);
+      if (existing.encryptedApiKey() == null || existing.encryptedApiKey().isBlank()) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "AI_MODEL_API_KEY_REQUIRED", "请填写 API Key");
+      }
+      apiKey = crypto.decrypt(existing.encryptedApiKey());
+    }
     return new ModelConnection(baseUrl, useFullUrl, apiKey);
+  }
+
+  private long parseConfigId(String value) {
+    String normalized = trimToNull(value);
+    if (normalized != null && normalized.matches("[1-9][0-9]*")) {
+      try {
+        return Long.parseLong(normalized);
+      } catch (NumberFormatException exception) {
+        // 超出 long 范围也属于无效配置 ID，不将原始输入带入错误响应。
+      }
+    }
+    throw new ApiException(
+        HttpStatus.BAD_REQUEST,
+        "INVALID_AI_MODEL_CONFIG_ID",
+        "模型配置 ID 必须为正整数");
+  }
+
+  private void requireUnchangedKeyEndpoint(
+      AiModelConfigRepository.AiModelConfigRecord existing,
+      String apiBaseUrl,
+      boolean useFullUrl) {
+    // 已保存密钥仅属于该配置的完整原端点；即使只改路径或请求模式，也必须显式重填密钥。
+    if (!Objects.equals(normalizeUrl(existing.apiBaseUrl()), normalizeUrl(apiBaseUrl))
+        || existing.useFullUrl() != useFullUrl) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "AI_MODEL_API_KEY_REQUIRED",
+          "修改 API 请求地址或完整 URL 模式后，请重新填写 API Key");
+    }
   }
 
   private RestClient buildProviderClient(String apiKey) {

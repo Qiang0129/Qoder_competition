@@ -26,11 +26,16 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
+/** 草稿和正式答案按结构比较，字段顺序不构成修改，数组顺序仍属于答案内容。 */
+export function sameAnswerValues(left: unknown, right: unknown): boolean {
+  return canonical(left) === canonical(right);
+}
+
 /** 整份表单版本校验：等待审计时的编辑、切题、Schema 变化及编辑后再改回都会使建议失效。 */
 export function matchesDraft(current: AssistantDraftSnapshot | undefined, expected: AssistantDraftSnapshot | undefined): boolean {
   return Boolean(current && expected && current.assignmentId === expected.assignmentId
     && current.itemId === expected.itemId && current.schemaDigest === expected.schemaDigest
-    && current.version === expected.version && canonical(current.values) === canonical(expected.values));
+    && current.version === expected.version && sameAnswerValues(current.values, expected.values));
 }
 
 /** 一次性合入所有字段；先校验再变更，不产生半组应用。 */

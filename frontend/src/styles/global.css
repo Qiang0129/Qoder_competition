@@ -9277,6 +9277,11 @@ html.lh-public-page body {
   line-height: 1.2;
 }
 
+/* 正式提交说明比旧百分比更长，窄屏允许换行，保留既有圆点与主色语义。 */
+.answer-progress {
+  flex-wrap: wrap;
+}
+
 /* 原题区 */
 .answer-section .ant-card-body {
   padding: 20px 22px;
@@ -19908,6 +19913,13 @@ html.lh-public-page body {
   .app-shell.is-mobile .answer-topbar {
     flex-wrap: wrap;
     gap: 10px;
+  }
+
+  /* 让操作组按顶栏可用宽度收缩，Space 内按钮才能换行，避免“重新修改”被容器裁切。 */
+  .app-shell.is-mobile .answer-topbar > .ant-space {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
   }
 
   /* 答题页底部分页导航条:窄屏允许换行,按钮不被压扁 */

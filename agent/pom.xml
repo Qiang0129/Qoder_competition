@@ -13,7 +13,7 @@
 
   <groupId>com.labelhub</groupId>
   <artifactId>labelhub-agent</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.5</version>
   <name>labelhub-agent</name>
   <description>Independent LabelHub AI review worker</description>
 

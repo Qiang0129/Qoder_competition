@@ -1,6 +1,6 @@
 # LabelHub Docker Compose 生产部署说明
 
-本文面向 `https://www.scu-gpt.top/labelhub` 子路径部署。目标服务器为 Ubuntu 24.04、Docker Compose v5、宿主机 Nginx 已管理 HTTPS 证书的场景。
+本文说明传统的前后端同机部署：前端容器和后端服务都运行在同一台服务器，由宿主机 Nginx 提供 `https://www.scu-gpt.top/labelhub` 子路径入口。目标服务器为 Ubuntu 24.04、Docker Compose v5，且宿主机 Nginx 已管理 HTTPS 证书。此路线与 Qoder Sites 托管前端、WSL2 本机后端的部署方式不同；后者请参阅仓库内的 [Qoder 前端发布说明](qoder-sites-frontend-release.md)及 [0.1.6 WSL 发布记录](release-0.1.6-qoder-sites.md)。
 
 ## 1. 镜像构建与推送
 
@@ -16,6 +16,10 @@ docker buildx build --platform linux/amd64 -f backend/Dockerfile \
 
 docker buildx build --platform linux/amd64 -f agent/Dockerfile \
   -t docker.io/$DOCKERHUB_USER/labelhub-agent:$LABELHUB_IMAGE_TAG \
+  --push .
+
+docker buildx build --platform linux/amd64 -f agent_zfr/Dockerfile \
+  -t docker.io/$DOCKERHUB_USER/labelhub-agent-zfr:$LABELHUB_IMAGE_TAG \
   --push .
 
 docker buildx build --platform linux/amd64 -f frontend/Dockerfile \
@@ -47,12 +51,13 @@ sudo chown "$USER:$USER" /opt/labelhub
 cd /opt/labelhub
 ```
 
-确保部署目录内包含仓库中的 `infra/docker-compose.yml`、`infra/nginx.conf`、`infra/.env`，以及数据库迁移目录 `infra/db/migration/V*.sql`。如果从仓库根目录复制，可以执行：
+确保部署目录内包含仓库中的 `infra/docker-compose.yml`、`infra/nginx.conf`、`infra/nginx-qoder-sites.conf`、`infra/.env`，以及数据库迁移目录 `infra/db/migration/V*.sql`。如果从仓库根目录复制，可以执行：
 
 ```bash
 mkdir -p /opt/labelhub/infra/db
 cp infra/docker-compose.yml /opt/labelhub/infra/
 cp infra/nginx.conf /opt/labelhub/infra/
+cp infra/nginx-qoder-sites.conf /opt/labelhub/infra/
 cp -a backend/src/main/resources/db/migration /opt/labelhub/infra/db/
 ```
 
@@ -65,10 +70,11 @@ chmod 600 infra/.env
 
 必须替换的值包括：
 
-- `LABELHUB_BACKEND_IMAGE` / `LABELHUB_AGENT_IMAGE` / `LABELHUB_FRONTEND_IMAGE`
+- `LABELHUB_BACKEND_IMAGE` / `LABELHUB_AGENT_IMAGE` / `LABELHUB_AGENT_ZFR_IMAGE` / `LABELHUB_FRONTEND_IMAGE`
 - `LABELHUB_MYSQL_ROOT_PASSWORD` / `LABELHUB_DB_PASSWORD` / `LABELHUB_REDIS_PASSWORD`
 - `LABELHUB_AUTH_TURNSTILE_SECRET_KEY`
 - `LABELHUB_AUTH_SERVICE_LOGIN_TOKEN`
+- `LABELHUB_AGENT_INTERNAL_TOKEN`
 - `LABELHUB_INITIAL_OWNER_USERNAME` / `LABELHUB_INITIAL_OWNER_PASSWORD`
 - `LABELHUB_SYSTEM_AGENT_PASSWORD`
 - `LABELHUB_MODEL_CONFIG_SECRET`
@@ -77,17 +83,21 @@ chmod 600 infra/.env
 
 agent_zfr 的会话库（`agent_sessions` / `agent_session_events`）与 backend 是同一个 `labelhub` 库。容器内由 `docker-compose.yml` 把 `LABELHUB_DB_USERNAME` / `LABELHUB_DB_PASSWORD` 透传给 `LABELHUB_ZFR_DB_*`；本地直跑时 agent_zfr 也会回落到这两个变量，因此只要给 backend 配好数据库密码，agent 不需要重复配置。若只给 backend 配了密码，agent 会用空密码连接，聊天仍然可用但历史不会落盘，启动日志会打印 `assistant session store unavailable` 并给出对应动作。
 
+`LABELHUB_AGENT_INTERNAL_TOKEN` 是 backend 与 agent_zfr 共用的服务间令牌；agent_zfr 的其余选项（例如 `LABELHUB_AGENT_ASSISTANT_ENABLED`、`LABELHUB_ZFR_*` 和 `LABELHUB_AGENT_ZFR_JAVA_OPTS`）见 `infra/env.example`，按需调整即可。
+
 ## 3. 首次初始化与启动
 
-从 `infra/` 目录执行：
+从 `infra/` 目录执行。首次启动应用栈时显式列出 backend、两个 Agent、前端与 API 网关；前端位于 `frontend` profile，命令需启用该 profile。`api-gateway` 用于网关接入，`cloudflared` 位于 `tunnel` profile，默认不会启动：
 
 ```bash
 cd /opt/labelhub/infra
-docker compose --env-file .env pull
+docker compose --env-file .env --profile frontend pull
 docker compose --env-file .env up -d mysql redis
 docker compose --env-file .env --profile migrate run --rm db-migrate
-docker compose --env-file .env up -d backend agent frontend
+docker compose --env-file .env --profile frontend up -d backend agent agent-zfr frontend api-gateway
 ```
+
+`api-gateway` 没有指定 profile；本指南显式列出它以确保启动。若使用不带服务名的 `docker compose up -d`，Compose 也会启动该默认服务。`cloudflared` 属于 `tunnel` profile，除非显式启用，否则不会启动。
 
 `db-migrate` 使用官方 `mysql:8.0` 客户端镜像，并从部署目录挂载 `/opt/labelhub/infra/db/migration/V*.sql`。迁移会显式选择 `labelhub` 数据库，并按版本号顺序执行尚未记录的迁移。迁移容器会创建 `schema_migrations` 运维表，记录已执行版本，避免后续升级时重复运行旧 SQL。当 `LABELHUB_DEMO_USERS_ENABLED=false` 时，迁移结束后会禁用 `owner`、`labeler`、`reviewer`、`demo` 演示账号，后端首次启动会创建正式 Owner，并独立 upsert `system_agent` 机器账号。
 
@@ -95,8 +105,14 @@ docker compose --env-file .env up -d backend agent frontend
 
 ```bash
 cd /opt/labelhub/infra
-docker compose --env-file .env pull
-docker compose --env-file .env up -d
+docker compose --env-file .env --profile frontend pull
+docker compose --env-file .env --profile frontend up -d backend agent agent-zfr frontend api-gateway
+```
+
+如果此前启用了 Cloudflare Tunnel，再单独启用 `tunnel` profile 启动或更新它；未配置 Tunnel token 时不要执行此命令：
+
+```bash
+docker compose --env-file .env --profile tunnel up -d cloudflared
 ```
 
 新增迁移后，再单独执行一次：
@@ -156,9 +172,9 @@ sudo systemctl reload nginx
 该片段只新增：
 
 - `/labelhub/` -> `127.0.0.1:18080`
-- `/labelhub/api/` -> `127.0.0.1:8080/api/`
+- `/labelhub/api/` -> `127.0.0.1:18082/api/`
 
-MySQL、Redis、backend、frontend 只绑定本机或 Docker 内网，不需要对公网开放。
+MySQL、Redis、Agent、API 网关只在 Docker 网络内通信；backend 宿主机端口统一为 `18082`，frontend 宿主机端口为 `18080`，二者均只绑定本机，不需要对公网开放。Qoder Sites 的构建参数见 [Qoder 前端发布说明](qoder-sites-frontend-release.md)；现有 API 网关、Cloudflare Tunnel 和 WSL 部署状态见 [0.1.6 发布记录](release-0.1.6-qoder-sites.md)。
 
 ## 5. 验证
 
@@ -183,3 +199,14 @@ curl -I https://www.scu-gpt.top/labelhub/login
 - 当前单次数据集导入和附件上传仍按后端限制保持 20 MB；5 GB 仅按累计容量规划。
 - 1.6 GiB 内存只适合演示部署；长期运行建议升级到至少 4 GiB 内存并增加数据盘。
 - `LABELHUB_MODEL_CONFIG_SECRET` 首次保存模型配置后必须长期固定，不能随意更换。
+
+
+## WSL 模型代理出口（可选）
+
+仅在 WSL/容器直连模型供应商受限、而本机已有可用 HTTP 代理时，叠加 `infra/docker-compose.wsl-proxy.yml`。标准 Compose 继续适用于直连环境。该覆盖文件复用已有 socat 镜像的固定摘要，不安装或改变全机代理。
+
+先检查现有 `labelhub_labelhub` Docker 网络的网关与子网，填写本机 `.env` 的 `LABELHUB_PROXY_GATEWAY` 和 `LABELHUB_PROXY_SUBNET`。WSL 当前实例分别为 `172.25.0.1` 与 `172.25.0.0/16`，其他机器不能照抄。`LABELHUB_PROXY_PORT` 默认 17897，`LABELHUB_WSL_PROXY_PORT` 默认 7897；将 `COMPOSE_FILE=docker-compose.yml:docker-compose.wsl-proxy.yml` 写入 WSL `.env` 后，常规 `docker compose --env-file .env` 会包含该覆盖文件。显式指定 `-f` 时必须同时指定这两个文件。
+
+`model-proxy` 使用宿主机网络，但仅绑定 LabelHub 网桥网关并限制来源网段，转发到 WSL 回环代理，不配置公网端口映射。三个应用通过已有 `JAVA_OPTS` 设置 HTTP/HTTPS JVM 代理；内部服务、回环地址与 Turnstile 验证主机保持直连，原有内存参数保留。这些 JVM 参数作用于未列入绕过名单的外部 HTTP/HTTPS 请求，不限定为模型地址。
+
+模型连通性应从 LabelHub Docker 网络内验证：未携带认证访问供应商返回 401 可以证明网络可达，但不能代替有效 Key 和模型生成验收。代理健康检查只检查监听；必须保持本机 Clash 运行。网桥重建导致网关或网段变化时，更新上述变量并重建代理与三个应用。本轮实际部署、备份和回滚边界见 `docs/release-0.1.5-qoder-sites.md`。

@@ -222,6 +222,8 @@ export interface AiModelModelsRequest {
   apiBaseUrl?: string;
   useFullUrl?: boolean;
   apiKey?: string;
+  /** 编辑时绑定具体配置，避免误用其他已启用配置的密钥。 */
+  configId?: string;
 }
 
 export interface AiModelModelsResponse {

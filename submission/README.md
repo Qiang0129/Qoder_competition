@@ -27,7 +27,7 @@ LabelHub 是一个面向数据标注项目的协作平台，目标是把任务�
 2. 部署状态：
 
    - 线上环境使用宿主机 Nginx 的 `/labelhub/` 子路径提供 HTTPS 访问。
-   - 最终参赛版的新版 AI Reviewer 已在本地完成 V36 迁移和部署核验。线上验收该功能前需确认数据库已应用 V31–V36，且后端、AI Reviewer Agent 和前端已同步到参赛版。
+   - 本机 WSL2 backend 已部署 0.1.6，AI Reviewer Agent 与 agent-zfr 保持 0.1.5，部署库仍为 V1–V37，本轮没有迁移。Qoder Sites 本轮只读核对仍为 0.1.5；新增完成标注入口、正式提交进度、保存保护与已有 configId 修复需通过 `output/frontend-0.1.6-handoff/` 的完整源码或生产静态包同步发布 0.1.6。真实模型调用另用有效密钥验收，详见 `docs/release-0.1.6-qoder-sites.md`。
    - 前端静态资源通过容器内 Nginx 提供，宿主机 Nginx 负责 HTTPS、子路径转发和反向代理。
    - 后端 API 通过 `/labelhub/api/` 反向代理到 Spring Boot 后端服务。
    - MySQL、Redis、后端、Agent、前端静态服务均由 Docker Compose 编排。
@@ -388,3 +388,6 @@ docker compose --env-file .env up -d
 5. Swagger UI 主要作为本地或内网开发调试入口，公开生产访问以 Web 前端和 `/labelhub/api/` 业务调用为准。
 6. `LABELHUB_MODEL_CONFIG_SECRET` 更换会影响已保存模型 API Key 的解密，生产中不得随意轮换。
 7. `infra/.env` 是生产部署关键配置文件，必须妥善保存并限制访问权限。
+
+
+> 当前 WSL 安全修复版本：`0.1.5`，backend 和两个 Agent 已上线，公网 API/CORS、机器账号登录和代理出站检查通过。模型配置查询绑定具体配置 ID，换端点必须重新填写密钥。Qoder Sites 已显示 0.1.5，但模型列表请求的 configId 修复仍需同步；真实模型认证与生成仍待业务验收。完整发布记录见 `docs/release-0.1.5-qoder-sites.md`。

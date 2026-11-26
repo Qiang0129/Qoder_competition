@@ -1,7 +1,9 @@
 package com.labelhub.backend.annotation;
 
 import com.fasterxml.jackson.databind.node.NullNode;
+import com.labelhub.backend.auth.ApiException;
 import com.labelhub.backend.task.PageResponse;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -93,6 +95,26 @@ public class AnnotationController {
       Authentication authentication,
       @PathVariable long taskId) {
     return annotationService.submitTaskAssignments(authentication, taskId);
+  }
+
+  @GetMapping("/tasks/{taskId}/assignments/progress")
+  public ResponseEntity<TaskAssignmentProgressResponse> getTaskAssignmentProgress(
+      Authentication authentication,
+      @PathVariable String taskId) {
+    // 将非法路径限定为请求错误，避免通用异常处理把类型转换失败报告为服务器故障。
+    if (taskId.length() > 19 || !taskId.matches("[1-9][0-9]*")) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_TASK_ID", "任务编号必须为有效的正整数");
+    }
+    long parsedTaskId;
+    try {
+      parsedTaskId = Long.parseLong(taskId);
+    } catch (NumberFormatException exception) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_TASK_ID", "任务编号必须为有效的正整数");
+    }
+    // 完成检查必须读取当前状态，浏览器或中间网关不能复用旧的完成结果。
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(annotationService.getTaskAssignmentProgress(authentication, parsedTaskId));
   }
 
   @PostMapping("/assignments/{assignmentId}/issues")

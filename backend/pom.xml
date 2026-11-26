@@ -13,7 +13,7 @@
 
   <groupId>com.labelhub</groupId>
   <artifactId>labelhub-backend</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.6</version>
   <name>labelhub-backend</name>
   <description>LabelHub backend API service</description>
 

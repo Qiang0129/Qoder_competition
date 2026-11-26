@@ -30,7 +30,7 @@ import {
 } from 'antd';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
-import { ApiError, getApiErrorMessage } from '../../api/client';
+import { ApiError, getApiErrorMessage, getAuthToken } from '../../api/client';
 import { labelerApi } from '../../api/labeler';
 import {
   filterVisibleAnswer,
@@ -41,10 +41,15 @@ import {
   resolveSemanticType,
 } from '../../modules/schema';
 import LabelerAssistantPanel from './LabelerAssistantPanel';
-import { mergeDraft, snapshotDraft } from './assistantDraftGuard';
+import { mergeDraft, sameAnswerValues, snapshotDraft } from './assistantDraftGuard';
+import { createAnswerDraftSaveRuntime } from './answerDraftSaveQueue';
+import type { AnswerDraftSaveSnapshot } from './answerDraftSaveQueue';
+import { checkAnswerCompletion, isAssignmentSubmissionProgress, isCurrentAnswerPageContext, isCurrentSavedDraft, submissionProgressPercent } from './answerCompletion';
+import type { AnswerPageContext } from './answerCompletion';
 import type { AssistantDraftChange, AssistantDraftSnapshot } from './assistantDraftGuard';
 import type {
   AssignmentItem,
+  AssignmentSubmissionProgress,
   BatchSubmitInvalidItem,
   LabelerItemHistory,
   ReportIssueCategory,
@@ -65,6 +70,11 @@ import type {
 /** 草稿保存节流(连续输入字段:文本 / 富文本 / JSON);
  *  离散选择(单选 / 多选 / tags / file)走另一路立即保存 */
 const DRAFT_TYPING_DEBOUNCE_MS = 400;
+
+// 同一标签页离开再进入仍等待旧保存；会话校验在队列真正发出请求时同步执行。
+const answerDraftSaveRuntime = createAnswerDraftSaveRuntime(getAuthToken, async (snapshot) => {
+  await labelerApi.saveDraft(snapshot.assignmentId, snapshot.answer, snapshot.schemaDigest);
+});
 
 /** 分栏左侧宽度持久化:键名与默认值 */
 const SPLIT_STORAGE_KEY = 'labelhub:answer:split-left-percent';
@@ -162,16 +172,18 @@ export default function AnswerPage() {
   const { message } = AntdApp.useApp();
   const labelerNavKey = useMemo(() => resolveLabelerAnswerNavKey(location.state), [location.state]);
   const navigateToAnswer = useCallback(
-    (targetAssignmentId: string, options?: { replace?: boolean }) => {
+    (targetAssignmentId: string, options?: { replace?: boolean; resumeDraft?: boolean }) => {
       const currentState = location.state && typeof location.state === 'object'
         ? (location.state as Record<string, unknown>)
         : {};
+      const { resumePendingAssignmentId: _consumedPendingId, ...baseState } = currentState;
       navigate(`/labeler/answer/${targetAssignmentId}`, {
-        ...options,
+        replace: options?.replace,
         state: {
-          ...currentState,
+          ...baseState,
           assignmentId: targetAssignmentId,
           labelerNavKey,
+          ...(options?.resumeDraft ? { resumePendingAssignmentId: targetAssignmentId } : {}),
         },
       });
     },
@@ -185,6 +197,11 @@ export default function AnswerPage() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [savingDraft, setSavingDraft] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [activeOperation, setActiveOperation] = useState<'submit' | 'complete' | 'navigate' | null>(null);
+  const [submissionProgress, setSubmissionProgress] = useState<AssignmentSubmissionProgress | null>(null);
+  const [progressLoading, setProgressLoading] = useState(true);
+  const [progressError, setProgressError] = useState<string | null>(null);
+  const [pendingLockNotice, setPendingLockNotice] = useState<string | null>(null);
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [editCurrentSchema, setEditCurrentSchema] = useState(false);
@@ -218,14 +235,50 @@ export default function AnswerPage() {
   const [reportSubmitting, setReportSubmitting] = useState(false);
   const [reportForm] = Form.useForm<ReportIssueRequest>();
 
-  // 用 ref 把答案与 assignmentId 同步给 setTimeout 回调,避免闭包问题
+  // 用 ref 把答案与页面身份同步给异步回调，避免切题后继续读写旧页面。
   const answerRef = useRef(answer);
   const draftRevisionRef = useRef(0);
   const draftIdentityRef = useRef('');
   const itemRef = useRef<AssignmentItem | null>(null);
-  const assignmentIdRef = useRef(assignmentId);
   const editableRef = useRef(false);
   const dirtyRef = useRef(false);
+  const pageContextRef = useRef<AnswerPageContext>({ assignmentId, locationKey: location.key, version: 0 });
+  const operationRef = useRef<{ operation: NonNullable<typeof activeOperation>; context: AnswerPageContext } | null>(null);
+  const draftTimerRef = useRef<number | undefined>(undefined);
+  const mountedRef = useRef(true);
+  const progressRequestRef = useRef(0);
+  const pendingSaveCountRef = useRef(new Map<AnswerPageContext, number>());
+  const flushDraftRef = useRef<() => Promise<boolean>>(async () => true);
+  const restoredPendingLocationRef = useRef<string | null>(null);
+  const skipReloadAfterRestoreRef = useRef<{ assignmentId: string; locationKey: string } | null>(null);
+  const routePendingRef = useRef<{ key: string; assignmentId: string } | null>(null);
+  const currentLocationKeyRef = useRef<string | null>(null);
+  if (pageContextRef.current.assignmentId !== assignmentId || pageContextRef.current.locationKey !== location.key) {
+    pageContextRef.current = { assignmentId, locationKey: location.key, version: pageContextRef.current.version + 1 };
+    operationRef.current = null;
+  }
+  if (currentLocationKeyRef.current !== location.key) {
+    currentLocationKeyRef.current = location.key;
+    const target = location.state && typeof location.state === 'object'
+      ? (location.state as { resumePendingAssignmentId?: unknown }).resumePendingAssignmentId
+      : undefined;
+    routePendingRef.current = typeof target === 'string' && target === assignmentId
+      ? { key: location.key, assignmentId: target }
+      : null;
+  }
+  const draftQueue = useMemo(() => answerDraftSaveRuntime.createSource(), []);
+  const isCurrentPageContext = useCallback((context: AnswerPageContext) => (
+    isCurrentAnswerPageContext(context, pageContextRef.current, mountedRef.current) && draftQueue.isCurrentSession()
+  ), [draftQueue]);
+
+  useEffect(() => {
+    // busy 状态属于发起操作的历史项，旧请求结束时不得影响另一题的新操作。
+    setActiveOperation(null);
+    setSubmitting(false);
+    setSavingDraft((pendingSaveCountRef.current.get(pageContextRef.current) ?? 0) > 0);
+    setReportSubmitting(false);
+    setReportOpen(false);
+  }, [assignmentId, location.key]);
   /**
    * 记录已经完成"自动定位到第一道未完成题"的任务 ID。
    * 同一任务只在首次进入时自动跳转,避免用户随后手动点上一题 / 进度点 / 已完成题
@@ -239,8 +292,13 @@ export default function AnswerPage() {
   const renderFields = showSubmittedSnapshot && submittedSnapshotFields?.length
     ? submittedSnapshotFields
     : item?.fields ?? [];
-  const renderReadonly = !canEdit || showSubmittedSnapshot;
+  const operationBusy = activeOperation !== null;
+  const renderReadonly = !canEdit || showSubmittedSnapshot || operationBusy;
   const activeSchemaDigest = showSubmittedSnapshot ? undefined : item?.schemaDigest;
+  const renderFieldsRef = useRef(renderFields);
+  renderFieldsRef.current = renderFields;
+  const hasPendingRevision = !!item?.draft && !!item.latestAnnotation
+    && !sameAnswerValues(item.draft.answerJson, item.latestAnnotation.answerJson);
   const invalidIndexes = useMemo(
     () => new Set(batchInvalidItems.map((invalidItem) => invalidItem.index)),
     [batchInvalidItems],
@@ -274,8 +332,8 @@ export default function AnswerPage() {
   draftIdentityRef.current = draftIdentity;
   answerRef.current = answer;
   itemRef.current = item;
-  assignmentIdRef.current = assignmentId;
-  editableRef.current = canEdit;
+  // 提交快照虽然允许“重新修改”，查看时本身不能写草稿，否则会抹掉隐藏的修改。
+  editableRef.current = canEdit && !showSubmittedSnapshot;
   dirtyRef.current = dirty;
 
   const applyAssignmentItem = useCallback((data: AssignmentItem) => {
@@ -284,12 +342,26 @@ export default function AnswerPage() {
       status: data.status ?? (data.latestAnnotation ? 'submitted' : 'claimed'),
     };
     setItem(normalized);
-    setEditCurrentSchema(false);
+    const pendingRoute = routePendingRef.current;
+    const resumeDraft = pendingRoute?.assignmentId === normalized.assignmentId;
+    if (resumeDraft) {
+      routePendingRef.current = null;
+      restoredPendingLocationRef.current = pendingRoute.key;
+      entryRedirectedTaskRef.current = normalized.taskId;
+      setMobilePane('form');
+    }
+    const mayEdit = normalized.editable ?? isEditableStatus(normalized.status);
+    setEditCurrentSchema(resumeDraft && mayEdit);
+    setPendingLockNotice(resumeDraft && !mayEdit
+      ? `${lockReasonText(normalized.lockReason)} 仍有未提交内容，请联系 Owner 或 Reviewer 处理；也可通过“退出”离开。`
+      : null);
     if (itemRef.current?.taskId && itemRef.current.taskId !== normalized.taskId) {
       setBatchInvalidItems([]);
     }
     // 可编辑时优先恢复草稿;已锁定时优先展示正式提交答案。
-    const initial = normalized.latestAnnotation && normalized.status === 'submitted'
+    const initial = resumeDraft && mayEdit
+      ? normalized.draft?.answerJson ?? normalized.latestAnnotation?.answerJson ?? {}
+      : normalized.latestAnnotation && normalized.status === 'submitted'
       ? normalized.latestAnnotation.answerJson
       : normalized.editable === false
         ? normalized.latestAnnotation?.answerJson ?? normalized.draft?.answerJson ?? {}
@@ -301,48 +373,103 @@ export default function AnswerPage() {
     setAnswer(initial);
     setDraftSavedAt(normalized.draft?.updatedAt ?? null);
     setDirty(false);
+    dirtyRef.current = false;
   }, []);
+
+  /** 待办恢复标记只消费一次，避免浏览器后退再次把历史查看页变成编辑页。 */
+  useEffect(() => {
+    if (restoredPendingLocationRef.current !== location.key) return;
+    restoredPendingLocationRef.current = null;
+    const currentState = location.state as Record<string, unknown>;
+    const { resumePendingAssignmentId: _consumedPendingId, ...state } = currentState;
+    if (assignmentId) skipReloadAfterRestoreRef.current = { assignmentId, locationKey: location.key };
+    navigate(location.pathname, { replace: true, state });
+  }, [assignmentId, item?.assignmentId, location.key, location.pathname, location.state, navigate]);
+
+  const refreshSubmissionProgress = useCallback(async (taskId: string) => {
+    const context = pageContextRef.current;
+    const current = itemRef.current;
+    if (!isCurrentPageContext(context) || !current || current.assignmentId !== context.assignmentId
+      || current.taskId !== taskId) return;
+    const requestId = ++progressRequestRef.current;
+    setProgressLoading(true);
+    setProgressError(null);
+    try {
+      const result = await labelerApi.getTaskAssignmentProgress(taskId);
+      if (!isAssignmentSubmissionProgress(result, taskId)) {
+        throw new Error('提交进度返回异常，请刷新后重试');
+      }
+      if (isCurrentPageContext(context) && requestId === progressRequestRef.current
+        && itemRef.current?.taskId === taskId && !dirtyRef.current) {
+        setSubmissionProgress(result);
+      }
+    } catch (error) {
+      if (isCurrentPageContext(context) && requestId === progressRequestRef.current) {
+        setSubmissionProgress(null);
+        setProgressError(getApiErrorMessage(error, '提交进度读取失败，请稍后重试'));
+      }
+    } finally {
+      if (isCurrentPageContext(context) && requestId === progressRequestRef.current) setProgressLoading(false);
+    }
+  }, [isCurrentPageContext]);
+
+  useEffect(() => {
+    setSubmissionProgress(null);
+    setProgressError(null);
+    if (item?.assignmentId === assignmentId && item?.taskId && !usingFallback) void refreshSubmissionProgress(item.taskId);
+    else setProgressLoading(false);
+  }, [assignmentId, item?.assignmentId, location.key, usingFallback, refreshSubmissionProgress]);
 
   /** 拉取题目 */
   useEffect(() => {
     if (!assignmentId) return;
+    const skipReload = skipReloadAfterRestoreRef.current;
+    skipReloadAfterRestoreRef.current = null;
+    // 消费一次性恢复标记只更新历史项，不能重新 GET 后把刚恢复的修改切回正式快照。
+    if (skipReload?.assignmentId === assignmentId && skipReload.locationKey !== location.key
+      && itemRef.current?.assignmentId === assignmentId) return;
     let cancelled = false;
+    const context = pageContextRef.current;
+    const isCurrentLoad = () => !cancelled && isCurrentPageContext(context);
     setLoading(true);
     setErrors({});
 
     (async () => {
       try {
+        // 新实例与旧实例的保存共享时序，必须先落完旧 PUT 再读取可恢复的最新草稿。
+        await draftQueue.settle();
+        if (!isCurrentLoad()) return;
         const data = await labelerApi.getAssignmentItem(assignmentId);
-        if (cancelled) return;
+        if (!isCurrentLoad()) return;
         applyAssignmentItem(data);
         setUsingFallback(false);
       } catch (error) {
+        if (!isCurrentLoad()) return;
         if (error instanceof ApiError) {
-          if (!cancelled) {
-            message.error(getApiErrorMessage(error, '加载题目失败'));
-            setItem(null);
-            setUsingFallback(false);
-          }
+          message.error(getApiErrorMessage(error, '加载题目失败'));
+          setItem(null);
+          setUsingFallback(false);
           return;
         }
         try {
           const res = await fetch('/sample-datasets/labeler-assignment.json');
+          if (!isCurrentLoad()) return;
           const data = (await res.json()) as AssignmentItem;
-          if (cancelled) return;
+          if (!isCurrentLoad()) return;
           applyAssignmentItem({ ...data, assignmentId });
           setUsingFallback(true);
         } catch {
-          if (!cancelled) message.error('加载题目失败');
+          if (isCurrentLoad()) message.error('加载题目失败');
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (isCurrentLoad()) setLoading(false);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [applyAssignmentItem, assignmentId]);
+  }, [applyAssignmentItem, assignmentId, draftQueue, isCurrentPageContext, location.key]);
 
   /**
    * 自动定位到第一道未完成题:
@@ -404,82 +531,135 @@ export default function AnswerPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item?.taskId, item?.assignmentId, item?.position.statuses]);
 
-  /**
-   * 草稿自动保存:
-   *   - 离散字段(单选 / 多选 / tags / file)变更:立即保存,无防抖,体感"点完即落库";
-   *   - 连续字段(文本 / 富文本 / JSON)变更:400ms 节流,避免高频请求。
-   * 用 lastChangeIsDiscreteRef 区分这两条路径,默认按"输入中"节流时间走以保证安全。
-   */
-  useEffect(() => {
-    if (!assignmentId) return;
-    if (!item) return;
-    if (!canEdit) return;
-    if (!dirty) return;
-    if (Object.keys(answer).length === 0) return;
-    const delay = lastChangeIsDiscreteRef.current ? 0 : DRAFT_TYPING_DEBOUNCE_MS;
-    const timer = window.setTimeout(() => {
-      void persistDraft();
-    }, delay);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [answer, canEdit, dirty]);
-
-  /** 离开页面前主动保存一次 */
-  useEffect(() => {
-    return () => {
-      // 卸载时:同步发一次草稿(浏览器关闭走 sendBeacon 更靠谱,这里走普通请求)
-      const aid = assignmentIdRef.current;
-      if (!aid) return;
-      if (!editableRef.current) return;
-      if (!dirtyRef.current) return;
-      const payload = answerRef.current;
-      if (Object.keys(payload).length === 0) return;
-      const currentItem = itemRef.current;
-      const draftPayload = currentItem ? filterVisibleAnswer(currentItem.fields, payload) : payload;
-      void labelerApi.saveDraft(aid, draftPayload, currentItem?.schemaDigest).catch(() => {
-        /* 演示模式下静默失败 */
-      });
-    };
+  const cancelDraftTimer = useCallback(() => {
+    if (draftTimerRef.current !== undefined) {
+      window.clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = undefined;
+    }
   }, []);
 
-  const saveCurrentDraft = useCallback(async (force: boolean) => {
-    if (!assignmentId) return;
-    if (!editableRef.current) return;
-    if (!force && !dirtyRef.current) return true;
-    if (!force && Object.keys(answer).length === 0) return true;
-    const draftAnswer = item ? filterVisibleAnswer(renderFields, answer) : answer;
-    setSavingDraft(true);
+  /** 所有保存共用单条队列；只有当前身份的最新修订成功，才能清除待保存标记。 */
+  const saveCurrentDraft = useCallback(async () => {
+    cancelDraftTimer();
+    const context = pageContextRef.current;
+    const current = itemRef.current;
+    if (!current || current.assignmentId !== context.assignmentId) return false;
+    const snapshot: AnswerDraftSaveSnapshot | null = editableRef.current && dirtyRef.current
+      ? {
+          assignmentId: current.assignmentId,
+          itemId: current.itemId,
+          schemaDigest: current.schemaDigest,
+          revision: draftRevisionRef.current,
+          answer: filterVisibleAnswer(renderFieldsRef.current, answerRef.current),
+        }
+      : null;
+    const saveCounts = pendingSaveCountRef.current;
+    saveCounts.set(context, (saveCounts.get(context) ?? 0) + 1);
+    if (isCurrentPageContext(context)) setSavingDraft(true);
     try {
-      await labelerApi.saveDraft(assignmentId, draftAnswer, activeSchemaDigest);
-      setDraftSavedAt(new Date().toLocaleTimeString());
-      setDirty(false);
-      return true;
-    } catch (error) {
-      if (error instanceof ApiError) {
-        message.error(getApiErrorMessage(error, '保存草稿失败'));
-        setItem((prev) => (prev ? { ...prev, editable: false, lockReason: error.code ?? prev.lockReason } : prev));
+      if (snapshot) await draftQueue.enqueue(snapshot);
+      await draftQueue.drain(current);
+      if (!isCurrentPageContext(context)) return false;
+      if (snapshot && itemRef.current
+        && isCurrentSavedDraft(snapshot, {
+          assignmentId: itemRef.current.assignmentId,
+          itemId: itemRef.current.itemId,
+          schemaDigest: itemRef.current.schemaDigest,
+          revision: draftRevisionRef.current,
+        })) {
+        const updatedAt = new Date().toISOString();
+        const updated = { ...itemRef.current, draft: { answerJson: structuredClone(snapshot.answer), updatedAt } };
+        itemRef.current = updated;
+        dirtyRef.current = false;
+        setItem(updated);
+        setDraftSavedAt(new Date(updatedAt).toLocaleTimeString());
         setDirty(false);
+        void refreshSubmissionProgress(updated.taskId);
+      }
+      if (dirtyRef.current) {
+        // 保存期间又有修改时，调用方必须再次等待最新值；不能带着未落库内容跳转。
+        if (!editableRef.current) throw new Error('当前修改尚未保存，题目已锁定，请联系 Owner 或 Reviewer 处理');
         return false;
       }
-      // 演示模式:仍然标记本地保存时间
-      setDraftSavedAt(`${new Date().toLocaleTimeString()} (本地)`);
-      setDirty(false);
       return true;
+    } catch (error) {
+      if (isCurrentPageContext(context) && itemRef.current?.assignmentId === current.assignmentId
+        && itemRef.current.itemId === current.itemId && itemRef.current.schemaDigest === current.schemaDigest) {
+        message.error(getApiErrorMessage(error, '保存草稿失败，请重试后再继续'));
+        setSubmissionProgress(null);
+        setProgressLoading(false);
+        setProgressError('草稿尚未保存，提交进度暂不可确认');
+        const lockCodes = new Set(['ASSIGNMENT_NOT_EDITABLE', 'ASSIGNMENT_VOIDED', 'TASK_DELETED',
+          'TASK_EXPIRED', 'TASK_NOT_PUBLISHED', 'RETURN_REWORK_EXPIRED', 'SCHEMA_WITHDRAWN']);
+        if (error instanceof ApiError && error.code && lockCodes.has(error.code)) {
+          editableRef.current = false;
+          setItem((previous) => previous && current && previous.assignmentId === current.assignmentId
+            ? { ...previous, editable: false, lockReason: error.code }
+            : previous);
+        }
+      }
+      return false;
     } finally {
-      setSavingDraft(false);
+      const remaining = (saveCounts.get(context) ?? 1) - 1;
+      if (remaining > 0) saveCounts.set(context, remaining);
+      else saveCounts.delete(context);
+      if (isCurrentPageContext(context)) setSavingDraft(remaining > 0);
     }
-  }, [activeSchemaDigest, answer, assignmentId, item, message, renderFields]);
+  }, [cancelDraftTimer, draftQueue, isCurrentPageContext, message, refreshSubmissionProgress]);
+  flushDraftRef.current = saveCurrentDraft;
 
-  const persistDraft = useCallback(async () => {
-    return saveCurrentDraft(false);
-  }, [saveCurrentDraft]);
+  /** 输入只负责标记新修订；自动保存与离开操作在同一队列中消费它。 */
+  function markDraftChanged(next: Record<string, unknown>, revision = draftRevisionRef.current + 1) {
+    answerRef.current = next;
+    draftRevisionRef.current = revision;
+    dirtyRef.current = true;
+    progressRequestRef.current++;
+    setAnswer(next);
+    setDirty(true);
+    setSubmissionProgress(null);
+    setProgressLoading(true);
+    setProgressError(null);
+  }
+
+  useEffect(() => {
+    if (!assignmentId || item?.assignmentId !== assignmentId || !editableRef.current || !dirty || operationRef.current) return;
+    const delay = lastChangeIsDiscreteRef.current ? 0 : DRAFT_TYPING_DEBOUNCE_MS;
+    draftTimerRef.current = window.setTimeout(() => {
+      draftTimerRef.current = undefined;
+      void saveCurrentDraft();
+    }, delay);
+    return cancelDraftTimer;
+  }, [answer, assignmentId, canEdit, dirty, item?.assignmentId, cancelDraftTimer, saveCurrentDraft]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelDraftTimer();
+      // 外部导航卸载时仍复用队列，不能另发并行 PUT 覆盖正在保存的修订。
+      if (dirtyRef.current && editableRef.current) void flushDraftRef.current();
+    };
+  }, [cancelDraftTimer]);
+
+  function beginOperation(operation: Exclude<typeof activeOperation, null>) {
+    const context = pageContextRef.current;
+    if (operationRef.current || !isCurrentPageContext(context)
+      || itemRef.current?.assignmentId !== context.assignmentId) return null;
+    operationRef.current = { operation, context };
+    setActiveOperation(operation);
+    cancelDraftTimer();
+    return context;
+  }
+
+  function endOperation(context: AnswerPageContext) {
+    if (!isCurrentPageContext(context) || operationRef.current?.context !== context) return;
+    operationRef.current = null;
+    setActiveOperation(null);
+  }
 
   function updateField(fieldName: string, value: unknown) {
-    if (!canEdit) return;
-    answerRef.current = { ...answerRef.current, [fieldName]: value };
-    draftRevisionRef.current++;
-    setAnswer(answerRef.current);
-    setDirty(true);
+    if (!editableRef.current || operationRef.current) return;
+    markDraftChanged({ ...answerRef.current, [fieldName]: value });
     // 编辑后清掉该字段的旧报错
     setErrors((prev) => {
       if (!prev[fieldName]) return prev;
@@ -490,14 +670,21 @@ export default function AnswerPage() {
   }
 
   /** 校验:必填 + maxLength + JSON 解析 */
-  function handleEditCurrentSchema() {
-    if (!item || !canEdit) return;
+  function restoreCurrentDraft(current: AssignmentItem) {
     setEditCurrentSchema(true);
-    answerRef.current = item.draft?.answerJson ?? item.latestAnnotation?.answerJson ?? {};
+    answerRef.current = current.draft?.answerJson ?? current.latestAnnotation?.answerJson ?? {};
     draftRevisionRef.current++;
     setAnswer(answerRef.current);
     setDirty(false);
+    dirtyRef.current = false;
+    editableRef.current = true;
     setErrors({});
+    setMobilePane('form');
+  }
+
+  function handleEditCurrentSchema() {
+    if (!item || !canEdit || operationRef.current) return;
+    restoreCurrentDraft(item);
   }
 
   function validate(): boolean {
@@ -553,95 +740,156 @@ export default function AnswerPage() {
   }
 
   async function handleSubmit() {
-    if (!item) return;
+    if (!item || operationRef.current) return;
     if (!canEdit) {
-      message.info('当前题目已超过截止时间或已完成审核,只能查看答案。');
+      message.info('当前题目已锁定，只能查看答案。');
       return;
     }
-    const currentErrors = collectValidationErrors();
-    setErrors(currentErrors);
-    markCurrentValidation(Object.keys(currentErrors).length === 0, currentErrors);
-    const saved = await saveCurrentDraft(true);
-    if (!saved) {
+    if (showSubmittedSnapshot) {
+      message.info('请先点击“重新修改”，再提交修改后的答案。');
       return;
     }
+    const context = beginOperation('submit');
+    if (!context) return;
     setSubmitting(true);
+    let sent = false;
     try {
-      await labelerApi.submitAnnotation(item.assignmentId, {
+      const currentErrors = collectValidationErrors();
+      setErrors(currentErrors);
+      markCurrentValidation(Object.keys(currentErrors).length === 0, currentErrors);
+      if (!await saveCurrentDraft()) return;
+      if (!isCurrentPageContext(context)) return;
+      if (Object.keys(currentErrors).length > 0) {
+        message.warning('当前题还有未完成项，请修正后再提交审核。');
+        return;
+      }
+      const annotation = await labelerApi.submitAnnotation(item.assignmentId, {
         schemaVersionId: item.schemaVersionId,
-        schemaDigest: activeSchemaDigest,
-        answerJson: filterVisibleAnswer(renderFields, answer),
+        schemaDigest: item.schemaDigest,
+        answerJson: filterVisibleAnswer(renderFields, answerRef.current),
       });
+      sent = true;
+      if (!isCurrentPageContext(context)) return;
+      // 先更新本地正式快照，后续详情刷新失败也不能把已经送审的答案误当作未提交。
+      applyAssignmentItem({ ...item, status: 'submitted', draft: undefined, latestAnnotation: annotation });
       setBatchInvalidItems([]);
-      message.success(
-        showReworkSubmit
-          ? '返修已提交,等待 AI 预审与人工审核'
-          : '当前题已提交审核',
-      );
+      message.success(showReworkSubmit ? '返修已提交，等待 AI 预审与人工审核' : '当前题已提交审核');
+      await refreshSubmissionProgress(item.taskId);
+      if (!isCurrentPageContext(context)) return;
       if (item.position.nextAssignmentId) {
         navigateToAnswer(item.position.nextAssignmentId);
       } else {
         const refreshed = await labelerApi.getAssignmentItem(item.assignmentId);
+        if (!isCurrentPageContext(context)) return;
         applyAssignmentItem(refreshed);
         setUsingFallback(false);
+        await refreshSubmissionProgress(refreshed.taskId);
       }
     } catch (error) {
-      const invalidItems = getBatchInvalidItems(error);
-      if (invalidItems.length > 0) {
-        setBatchInvalidItems(invalidItems);
-        const firstInvalid = invalidItems[0];
-        message.error(firstInvalid.reason || getSubmitErrorMessage(error));
-        if (firstInvalid.assignmentId && firstInvalid.assignmentId !== item.assignmentId) {
-          navigateToAnswer(firstInvalid.assignmentId);
-        }
+      if (!isCurrentPageContext(context)) return;
+      if (sent) {
+        message.warning('答案已提交，页面刷新失败，请刷新页面确认最新状态。');
       } else {
-        message.error(getSubmitErrorMessage(error));
+        const invalidItems = getBatchInvalidItems(error);
+        if (invalidItems.length > 0) {
+          setBatchInvalidItems(invalidItems);
+          const firstInvalid = invalidItems[0];
+          message.error(firstInvalid.reason || getSubmitErrorMessage(error));
+          if (firstInvalid.assignmentId && firstInvalid.assignmentId !== item.assignmentId) {
+            navigateToAnswer(firstInvalid.assignmentId);
+          }
+        } else message.error(getSubmitErrorMessage(error));
       }
     } finally {
-      setSubmitting(false);
+      if (isCurrentPageContext(context)) setSubmitting(false);
+      endOperation(context);
     }
   }
 
   async function handleSkip() {
-    if (item?.position.nextAssignmentId) {
-      if (canEdit) {
+    if (!item?.position.nextAssignmentId) return;
+    const context = beginOperation('navigate');
+    if (!context) return;
+    try {
+      let valid = true;
+      if (editableRef.current) {
         const currentErrors = collectValidationErrors();
-        const valid = Object.keys(currentErrors).length === 0;
+        valid = Object.keys(currentErrors).length === 0;
         setErrors(currentErrors);
         markCurrentValidation(valid, currentErrors);
-        const saved = await saveCurrentDraft(true);
-        if (!saved) return;
-        if (!valid) {
-          message.warning('当前题还有未完成项，已保存草稿，可稍后回来修正。');
-        }
       }
+      if (!await saveCurrentDraft()) return;
+      if (!isCurrentPageContext(context)) return;
+      if (!valid) message.warning('当前题还有未完成项，已保存草稿，可稍后回来修正。');
       navigateToAnswer(item.position.nextAssignmentId);
-    } else {
-      message.info('已经是最后一题');
+    } finally {
+      endOperation(context);
     }
   }
 
   async function handlePrev() {
-    if (item?.position.prevAssignmentId) {
-      if (canEdit) {
-        const saved = await saveCurrentDraft(true);
-        if (!saved) return;
-      }
+    if (!item?.position.prevAssignmentId) return;
+    const context = beginOperation('navigate');
+    if (!context) return;
+    try {
+      if (!await saveCurrentDraft()) return;
+      if (!isCurrentPageContext(context)) return;
       navigateToAnswer(item.position.prevAssignmentId);
-    } else {
-      message.info('已经是第一题');
+    } finally {
+      endOperation(context);
     }
   }
 
-  /** 进度条点击任意题:与上/下一题一致先保存草稿,再跳转到目标 assignment */
+  /** 切题前只冲刷真实编辑；查看提交快照不会把旧答案覆盖到修改草稿。 */
   async function handleJump(targetAssignmentId: string) {
-    if (!item) return;
-    if (targetAssignmentId === item.assignmentId) return;
-    if (canEdit) {
-      const saved = await saveCurrentDraft(true);
-      if (!saved) return;
+    if (!item || targetAssignmentId === item.assignmentId) return;
+    const context = beginOperation('navigate');
+    if (!context) return;
+    try {
+      if (!await saveCurrentDraft()) return;
+      if (!isCurrentPageContext(context)) return;
+      navigateToAnswer(targetAssignmentId);
+    } finally {
+      endOperation(context);
     }
-    navigateToAnswer(targetAssignmentId);
+  }
+
+  async function handleComplete() {
+    if (!item) return;
+    const context = beginOperation('complete');
+    if (!context) return;
+    try {
+      if (usingFallback) throw new Error('当前为演示数据，无法确认真实提交状态，请恢复连接后重试。');
+      const progress = await checkAnswerCompletion(item.taskId, saveCurrentDraft, labelerApi.getTaskAssignmentProgress);
+      if (!progress) return;
+      if (!isCurrentPageContext(context)) return;
+      progressRequestRef.current++;
+      setSubmissionProgress(progress);
+      setProgressLoading(false);
+      setProgressError(null);
+      if (progress.pendingCount > 0) {
+        message.warning(`还有 ${progress.pendingCount} 题未提交或修改后未重新提交`);
+        if (progress.firstPendingAssignmentId === item.assignmentId) {
+          entryRedirectedTaskRef.current = item.taskId;
+          setMobilePane('form');
+          if (canEdit) restoreCurrentDraft(itemRef.current ?? item);
+          else setPendingLockNotice(`${lockReasonText(item.lockReason)} 仍有未提交内容，请联系 Owner 或 Reviewer 处理；也可通过“退出”离开。`);
+        } else if (progress.firstPendingAssignmentId) {
+          navigateToAnswer(progress.firstPendingAssignmentId, { resumeDraft: true });
+        }
+        return;
+      }
+      message.success('当前已领取题目均已提交');
+      navigate('/labeler/my-tasks');
+    } catch (error) {
+      if (!isCurrentPageContext(context)) return;
+      setSubmissionProgress(null);
+      setProgressLoading(false);
+      setProgressError(getApiErrorMessage(error, '完成检查失败，请重试'));
+      message.error(getApiErrorMessage(error, '完成检查失败，请重试'));
+    } finally {
+      endOperation(context);
+    }
   }
 
   function markCurrentValidation(valid: boolean, fieldErrors: Record<string, string>) {
@@ -665,24 +913,37 @@ export default function AnswerPage() {
   }
 
   function handleClose() {
-    if (!canEdit) {
+    const openedContext = pageContextRef.current;
+    if (operationRef.current || !isCurrentPageContext(openedContext)) return;
+    if (!editableRef.current) {
+      // 已锁定题的修改只能由管理员处理；退出始终可用，且不覆盖服务端草稿。
       navigate('/labeler/my-tasks');
       return;
     }
     Modal.confirm({
-      title: '退出答题?',
-      content: '当前草稿已自动保存,可在「草稿箱」继续作答。',
-      okText: '退出',
-      onOk: () => {
-        void persistDraft();
-        navigate('/labeler/my-tasks');
+      title: '退出答题？',
+      content: '退出前会保存当前修改；尚未提交的答案可在“草稿箱”继续作答。',
+      okText: '保存并退出',
+      cancelText: '继续答题',
+      onOk: async () => {
+        if (!isCurrentPageContext(openedContext)) return;
+        const context = beginOperation('navigate');
+        if (!context) return;
+        try {
+          const saved = await saveCurrentDraft();
+          if (!isCurrentPageContext(context)) return;
+          if (!saved) throw new Error('草稿保存失败，已保留当前页面');
+          navigate('/labeler/my-tasks');
+        } finally {
+          endOperation(context);
+        }
       },
     });
   }
 
   /** 打开「报告问题」Drawer:重置表单并展示当前 assignment 信息 */
   function openReportDialog() {
-    if (!item) return;
+    if (!item || operationRef.current) return;
     reportForm.resetFields();
     reportForm.setFieldsValue({ category: 'data_error', description: '' });
     setReportOpen(true);
@@ -694,25 +955,29 @@ export default function AnswerPage() {
    *   - 接口失败时保留抽屉,展示真实错误,不再做演示成功兜底。
    */
   async function submitReport() {
-    if (!item) return;
+    if (!item || operationRef.current) return;
+    const context = pageContextRef.current;
+    if (!isCurrentPageContext(context) || item.assignmentId !== context.assignmentId) return;
     let values: ReportIssueRequest;
     try {
       values = await reportForm.validateFields();
     } catch {
       return;
     }
+    if (!isCurrentPageContext(context)) return;
     setReportSubmitting(true);
     try {
       await labelerApi.reportIssue(item.assignmentId, {
         category: values.category,
         description: values.description.trim(),
       });
+      if (!isCurrentPageContext(context)) return;
       message.success('问题已上报,Owner 将尽快处理');
       setReportOpen(false);
     } catch (error) {
-      message.error(getApiErrorMessage(error, '上报失败,请稍后重试'));
+      if (isCurrentPageContext(context)) message.error(getApiErrorMessage(error, '上报失败,请稍后重试'));
     } finally {
-      setReportSubmitting(false);
+      if (isCurrentPageContext(context)) setReportSubmitting(false);
     }
   }
 
@@ -760,10 +1025,14 @@ export default function AnswerPage() {
     );
   }
 
-  const progressPct =
-    item.position.total === 0
-      ? 0
-      : Math.round((item.position.index / item.position.total) * 100);
+  const visibleProgress = submissionProgress?.taskId === item.taskId
+    && !progressLoading && !savingDraft && !dirty
+    ? submissionProgress
+    : null;
+  const progressPct = visibleProgress ? submissionProgressPercent(visibleProgress) : null;
+  const progressText = visibleProgress
+    ? `提交进度 ${visibleProgress.submittedCount}/${visibleProgress.total} · ${progressPct}%`
+    : progressLoading || savingDraft || dirty ? '提交进度同步中…' : '提交进度 —';
   const statusLabel = assignmentStatusText(item.status);
   const submitReviewText =
     showReworkSubmit || item.status === 'submitted' ? '重新提交审核' : '提交审核';
@@ -773,7 +1042,7 @@ export default function AnswerPage() {
       {/* 顶部:面包屑 + 进度 + 操作 */}
       <div className="answer-topbar">
         <Space size={12} wrap>
-          <Button icon={<CloseOutlined />} onClick={handleClose}>
+          <Button icon={<CloseOutlined />} onClick={handleClose} disabled={operationBusy}>
             退出
           </Button>
           <Breadcrumb
@@ -798,6 +1067,9 @@ export default function AnswerPage() {
           index={item.position.index}
           total={item.position.total}
           percent={progressPct}
+          progressText={progressText}
+          progressTitle={progressError ?? '圆点表示填写完整度，百分比表示正式提交完成度；修改后尚未重新提交的题目不计为完成。'}
+          disabled={operationBusy}
           invalidIndexes={invalidIndexes}
           assignmentIds={item.position.assignmentIds}
           statuses={item.position.statuses}
@@ -836,6 +1108,7 @@ export default function AnswerPage() {
               icon={<FlagOutlined />}
               onClick={openReportDialog}
               className="answer-report-btn"
+              disabled={operationBusy}
             >
               报告问题
             </Button>
@@ -843,7 +1116,7 @@ export default function AnswerPage() {
           {showSubmittedSnapshot && (
             <Button
               type="primary"
-              disabled={!canEdit}
+              disabled={!canEdit || operationBusy}
               onClick={handleEditCurrentSchema}
             >
               {canEdit ? '重新修改' : '已锁定'}
@@ -851,6 +1124,19 @@ export default function AnswerPage() {
           )}
         </Space>
       </div>
+
+      {pendingLockNotice ? (
+        <Alert type="warning" showIcon message="仍有未提交内容，暂不能完成标注" description={pendingLockNotice} />
+      ) : hasPendingRevision ? (
+        <Alert
+          type="info"
+          showIcon
+          message="修改已保存，尚未重新提交审核"
+          description={canEdit
+            ? '正式审核仍使用上次提交的答案，请重新提交修改后再完成标注。'
+            : '该题已锁定，未提交的修改尚未生效。请联系 Owner 或 Reviewer 处理；也可通过“退出”离开。'}
+        />
+      ) : null}
 
       {currentInvalidItem && (
         <Alert
@@ -944,7 +1230,9 @@ export default function AnswerPage() {
           >
             <div className="answer-form-content">
               <Space direction="vertical" size={20} style={{ width: '100%' }}>
+                {/* Formily 会保留字段的禁用状态；权限切换时重建表单，并从受控答案恢复当前值。 */}
                 <LabelHubFormRenderer
+                  key={JSON.stringify([item.assignmentId, activeSchemaDigest ?? null, renderReadonly])}
                   schema={renderFields}
                   tabs={item.tabs}
                   rawPayload={safeRawPayload ?? item.rawPayload}
@@ -953,6 +1241,7 @@ export default function AnswerPage() {
                   assignmentId={item.assignmentId}
                   previewMode={false}
                   onChange={(next) => {
+                    if (!editableRef.current || operationRef.current) return;
                     const nextAnswer = filterVisibleAnswer(renderFields, next);
                     // diff 出本次变更的字段名,根据 semanticType 决定走"立即保存"还是"节流保存"。
                     // 离散字段(单选 / 多选 / tags / file)→ 立即保存(0ms);
@@ -962,10 +1251,7 @@ export default function AnswerPage() {
                       answer,
                       nextAnswer,
                     );
-                    answerRef.current = nextAnswer;
-                    draftRevisionRef.current++;
-                    setAnswer(nextAnswer);
-                    setDirty(true);
+                    markDraftChanged(nextAnswer);
                     setErrors({});
                   }}
                 />
@@ -990,7 +1276,7 @@ export default function AnswerPage() {
                 <Button
                   size="middle"
                   onClick={handlePrev}
-                  disabled={!item.position.prevAssignmentId}
+                  disabled={!item.position.prevAssignmentId || operationBusy}
                 >
                   <ArrowLeftOutlined /> 上一题
                 </Button>
@@ -1000,21 +1286,28 @@ export default function AnswerPage() {
                   size="middle"
                   type="primary"
                   loading={submitting}
-                  disabled={!canEdit}
+                  disabled={!canEdit || showSubmittedSnapshot || operationBusy}
                   onClick={() => void handleSubmit()}
                 >
                   {submitReviewText}
                 </Button>
               </div>
               <div className="answer-pager-side answer-pager-side-right">
-                <Button
-                  size="middle"
-                  type="primary"
-                  onClick={() => void handleSkip()}
-                  disabled={!item.position.nextAssignmentId}
-                >
-                  下一题 <ArrowRightOutlined />
-                </Button>
+                {item.position.nextAssignmentId ? (
+                  <Button size="middle" type="primary" onClick={() => void handleSkip()} disabled={operationBusy}>
+                    下一题 <ArrowRightOutlined />
+                  </Button>
+                ) : (
+                  <Button
+                    size="middle"
+                    type="primary"
+                    onClick={() => void handleComplete()}
+                    loading={activeOperation === 'complete'}
+                    disabled={operationBusy}
+                  >
+                    {activeOperation === 'complete' ? '检查中…' : '完成标注'}
+                  </Button>
+                )}
               </div>
             </div>
           </Card>
@@ -1105,15 +1398,12 @@ export default function AnswerPage() {
             values: answerRef.current,
           })}
           onApplyPatches={(changes: AssistantDraftChange[], expected: AssistantDraftSnapshot) => {
-            if (!editableRef.current || !itemRef.current) return null;
+            if (!editableRef.current || !itemRef.current || operationRef.current) return null;
             if (changes.some((change) => !itemRef.current?.fields.some((field) => field.fieldName === change.fieldPath))) return null;
             const next = mergeDraft({ assignmentId: itemRef.current.assignmentId, itemId: itemRef.current.itemId,
               schemaDigest: itemRef.current.schemaDigest, version: draftRevisionRef.current, values: answerRef.current }, expected, changes);
             if (!next) return null;
-            answerRef.current = next.values;
-            draftRevisionRef.current = next.version;
-            setAnswer(next.values);
-            setDirty(true);
+            markDraftChanged(next.values, next.version);
             setErrors({});
             return snapshotDraft(next);
           }}
@@ -1135,6 +1425,9 @@ function SegmentedProgress({
   index,
   total,
   percent,
+  progressText,
+  progressTitle,
+  disabled,
   invalidIndexes,
   assignmentIds,
   statuses,
@@ -1142,7 +1435,10 @@ function SegmentedProgress({
 }: {
   index: number;
   total: number;
-  percent: number;
+  percent: number | null;
+  progressText: string;
+  progressTitle: string;
+  disabled: boolean;
   invalidIndexes: Set<number>;
   assignmentIds?: string[];
   statuses?: Array<'completed' | 'incomplete' | 'empty'>;
@@ -1150,7 +1446,7 @@ function SegmentedProgress({
 }) {
   const [hovered, setHovered] = useState<number | null>(null);
 
-  const clickable = !!assignmentIds && assignmentIds.length > 0 && !!onJump;
+  const clickable = !disabled && !!assignmentIds && assignmentIds.length > 0 && !!onJump;
   const dots = buildProgressDots(total, assignmentIds);
 
   // 距悬停点的距离 -> 缩放与上浮量,实现波浪效果(幅度较克制,避免拥挤)。
@@ -1166,7 +1462,10 @@ function SegmentedProgress({
     <div
       className="answer-progress"
       role="progressbar"
-      aria-valuenow={percent}
+      aria-label="正式提交进度"
+      aria-valuenow={percent ?? undefined}
+      aria-valuetext={progressText}
+      aria-busy={percent === null}
       aria-valuemin={0}
       aria-valuemax={100}
     >
@@ -1213,7 +1512,7 @@ function SegmentedProgress({
           );
         })}
       </div>
-      <span className="answer-progress-pct">{percent}%</span>
+      <span className="answer-progress-pct" title={progressTitle}>{progressText}</span>
     </div>
   );
 }

@@ -248,6 +248,38 @@ public class AnnotationRepository {
         labelerId);
   }
 
+  /**
+   * 仅查询当前已领取的作业及最新有效正式答案，不补领、不锁行。
+   * 最新修订通过标量子查询取得，避免同一题的多个历史版本放大题目总数。
+   */
+  public List<TaskAssignmentProgressRecord> listTaskAssignmentProgress(long taskId, long labelerId) {
+    return jdbcTemplate.query(
+        """
+        SELECT a.id AS assignment_id,
+               a.status AS assignment_status,
+               CAST(d.answer_json AS CHAR) AS draft_answer_json,
+               (
+                 SELECT CAST(an.answer_json AS CHAR)
+                 FROM annotations an
+                 WHERE an.assignment_id = a.id AND an.status <> 'voided'
+                 ORDER BY an.revision_no DESC, an.id DESC
+                 LIMIT 1
+               ) AS latest_answer_json
+        FROM assignments a
+        JOIN tasks t ON t.id = a.task_id AND t.deleted_at IS NULL
+        LEFT JOIN drafts d ON d.assignment_id = a.id
+        WHERE a.task_id = ? AND a.labeler_id = ? AND a.status <> 'voided'
+        ORDER BY a.id ASC
+        """,
+        (rs, rowNum) -> new TaskAssignmentProgressRecord(
+            rs.getLong("assignment_id"),
+            rs.getString("assignment_status"),
+            rs.getString("draft_answer_json"),
+            rs.getString("latest_answer_json")),
+        taskId,
+        labelerId);
+  }
+
   /** 只读取当前退回版本最后一次人工裁决，防止串入旧版本的打回意见。 */
   public Optional<AssistantReworkRecord> findCurrentAssistantRework(long assignmentId) {
     return jdbcTemplate.query(
@@ -874,6 +906,13 @@ public class AnnotationRepository {
       long assignmentId,
       String assignmentStatus,
       String answerJson) {}
+
+  /** 完成检查只比较已保存草稿和正式答案，不依赖填写完整度或审核锁定状态。 */
+  public record TaskAssignmentProgressRecord(
+      long assignmentId,
+      String assignmentStatus,
+      String draftAnswerJson,
+      String latestAnswerJson) {}
 
   public record IssueRecord(
       long id,

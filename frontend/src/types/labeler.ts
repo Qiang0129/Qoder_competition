@@ -227,6 +227,15 @@ export interface SubmitAnnotationRequest {
   draftVersion?: number;
 }
 
+/** 当前任务的正式提交进度；完整草稿及未重提的修改均不算完成。 */
+export interface AssignmentSubmissionProgress {
+  taskId: string;
+  total: number;
+  submittedCount: number;
+  pendingCount: number;
+  firstPendingAssignmentId: string | null;
+}
+
 export interface BatchSubmitResponse {
   taskId: string;
   submittedCount: number;

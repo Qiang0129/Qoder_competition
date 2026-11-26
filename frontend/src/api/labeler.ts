@@ -31,6 +31,7 @@ import type {
   AssistantToolEvent,
   AssistantUsageEvent,
   AssignmentItem,
+  AssignmentSubmissionProgress,
   BatchSubmitResponse,
   Draft,
   LabelerDraft,
@@ -172,6 +173,14 @@ export const labelerApi = {
   /** 获取作业题目内容(原题 + Schema 字段定义),Renderer 渲染时调用 */
   getAssignmentItem(assignmentId: string): Promise<AssignmentItem> {
     return apiRequest<AssignmentItem>(`/assignments/${assignmentId}/item`);
+  },
+
+  /** 完成检查只读现有作业，禁止用缓存结果代替本次服务端确认。 */
+  getTaskAssignmentProgress(taskId: string): Promise<AssignmentSubmissionProgress> {
+    return apiRequest<AssignmentSubmissionProgress>(
+      `/tasks/${encodeURIComponent(taskId)}/assignments/progress`,
+      { cache: 'no-store' },
+    );
   },
 
   /** 拉取草稿(进入答题页时调用) */

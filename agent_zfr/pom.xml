@@ -13,7 +13,7 @@
 
   <groupId>com.labelhub</groupId>
   <artifactId>labelhub-agent-zfr</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.5</version>
   <name>labelhub-agent-zfr</name>
   <description>LabelHub AI labeling assistant driven by the ReAct loop</description>
 

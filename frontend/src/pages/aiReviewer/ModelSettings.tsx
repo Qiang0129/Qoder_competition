@@ -40,6 +40,7 @@ import { getApiErrorMessage } from '../../api/client';
 import type { AiModelConfig, AiModelConfigRequest } from '../../types/aiReview';
 import { AiAssistantIcon } from '../../components/icons';
 import ModelRoutingCard from './ModelRoutingCard';
+import { buildModelListRequest } from './modelListRequest';
 
 const { Paragraph, Text, Title } = Typography;
 type ReasoningEffort = AiModelConfigRequest['reasoningEffort'];
@@ -341,11 +342,9 @@ export default function ModelSettings() {
     }
     setFetchingModels(true);
     try {
-      const result = await aiReviewApi.listProviderModels({
-        apiBaseUrl: form.apiBaseUrl.trim(),
-        useFullUrl: form.useFullUrl,
-        apiKey: form.apiKey.trim() || undefined,
-      });
+      const result = await aiReviewApi.listProviderModels(
+        buildModelListRequest(form, editing?.configId),
+      );
       setModelIds(result.modelIds);
       if (result.modelIds.length === 0) {
         message.info('供应商返回了空模型列表，可手动填写');
