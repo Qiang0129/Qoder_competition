@@ -252,11 +252,13 @@ body {
   pointer-events: none;
 }
 
-.login-page.is-entering-from-landing {
+.login-page.is-entering-from-landing,
+.landing-page.is-entering-from-login {
   pointer-events: none;
 }
 
-.login-page.is-entering-from-landing::before {
+.login-page.is-entering-from-landing::before,
+.landing-page.is-entering-from-login::before {
   content: '';
   position: fixed;
   inset: 0;
@@ -278,7 +280,10 @@ body {
     linear-gradient(135deg, rgba(226, 236, 246, 0.9), rgba(241, 248, 255, 0.74));
 }
 
-.login-page.is-entering-from-landing .login-content {
+.login-page.is-entering-from-landing .login-content,
+.landing-page.is-entering-from-login .landing-header,
+.landing-page.is-entering-from-login .landing-hero-content,
+.landing-page.is-entering-from-login .landing-footer {
   animation: login-content-enter 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -774,13 +779,15 @@ html.lh-public-page body {
   border-color: transparent !important;
 }
 
-.landing-page.is-route-transitioning {
+.landing-page.is-route-transitioning,
+.login-page.is-returning-home {
   pointer-events: none;
 }
 
 .landing-page.is-route-transitioning .landing-header,
 .landing-page.is-route-transitioning .landing-hero-content,
-.landing-page.is-route-transitioning .landing-footer {
+.landing-page.is-route-transitioning .landing-footer,
+.login-page.is-returning-home .login-content {
   animation: landing-route-page-fade 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -3120,6 +3127,10 @@ html.lh-public-page body {
 
 .login-footer a:first-child {
   margin-left: 0;
+}
+
+.login-home-link {
+  margin-top: 12px;
 }
 
 .login-footer-separator {

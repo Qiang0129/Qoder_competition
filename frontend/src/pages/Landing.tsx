@@ -58,6 +58,7 @@ const LOGIN_ENDPOINTS = ['/login', '/login#signup'] as const;
 const LOGIN_ENDPOINT_CYCLE = [...LOGIN_ENDPOINTS, LOGIN_ENDPOINTS[0]];
 const ENDPOINT_SWITCH_INTERVAL = 4000;
 const LANDING_ROUTE_ANIMATION_MS = 500;
+const HOME_ENTRY_ANIMATION_MS = 560;
 const PUBLIC_NAV_ANIMATION_MS = 360;
 const DOCS_FULLSCREEN_ANIMATION_MS = 320;
 const ABOUT_DOCUMENT_PREVIEWED_STORAGE_KEY = 'labelhub.about.document.previewed';
@@ -1069,6 +1070,10 @@ function LandingFooter() {
 
 export default function Landing() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const [enteringFromLogin, setEnteringFromLogin] = useState(
+    () => (location.state as { fromLoginHomeTransition?: boolean } | null)?.fromLoginHomeTransition === true,
+  );
   const { message } = App.useApp();
   const resetFrameRef = useRef<number | null>(null);
   const resetReleaseFrameRef = useRef<number | null>(null);
@@ -1080,6 +1085,19 @@ export default function Landing() {
   const currentEndpoint = LOGIN_ENDPOINTS[endpointStep % LOGIN_ENDPOINTS.length];
   const currentLoginUrl = buildPublicUrl(currentEndpoint);
   const landingBaseUrl = currentLoginUrl.slice(0, -currentEndpoint.length);
+
+  useEffect(() => {
+    if (!enteringFromLogin) return undefined;
+    const timer = window.setTimeout(() => {
+      setEnteringFromLogin(false);
+      if (transitionLockRef.current) return;
+      navigate(`${location.pathname}${location.search}${location.hash}`, {
+        replace: true,
+        state: null,
+      });
+    }, HOME_ENTRY_ANIMATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [enteringFromLogin, location.hash, location.pathname, location.search, navigate]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1152,7 +1170,9 @@ export default function Landing() {
   };
 
   return (
-    <main className={`landing-page${routeTransition ? ' is-route-transitioning' : ''}`}>
+    <main className={`landing-page${routeTransition ? ' is-route-transitioning' : ''}${
+      enteringFromLogin ? ' is-entering-from-login' : ''
+    }`}>
       <PublicHeader activeKey="home" />
 
       <section className="landing-hero" aria-labelledby="landing-title">

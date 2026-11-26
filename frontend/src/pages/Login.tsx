@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   KeyOutlined,
   MailOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import { App, Button, Form, Input } from 'antd';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 import { authApi, clearStoredAuthUser, getStoredAuthUser } from '../api/auth';
 import { clearAuthToken, getAuthToken } from '../api/client';
@@ -35,6 +36,7 @@ const SIGNUP_HASH = '#signup';
 const FORGOT_HASH = '#forgot';
 const LOGIN_HASH = '#login';
 const LOGIN_ENTRY_ANIMATION_MS = 560;
+const HOME_ROUTE_ANIMATION_MS = 500;
 const REVIEWER_INVITE_QUERY_KEY = 'reviewerInvite';
 const OWNER_INVITE_QUERY_KEY = 'ownerInvite';
 const DEFAULT_TURNSTILE_SITE_KEY = '1x00000000000000000000AA';
@@ -105,6 +107,9 @@ export default function Login() {
   const [entryKind, setEntryKind] = useState<LandingAuthMode | null>(initialEntryKind);
   // 登录成功后的离场动画状态:开启后页面淡出,过渡结束再跳转
   const [leaving, setLeaving] = useState(false);
+  const [homeTransition, setHomeTransition] = useState<{ x: number; y: number } | null>(null);
+  const homeTransitionTimerRef = useRef<number | null>(null);
+  const homeTransitionLockRef = useRef(false);
   const [signingIn, setSigningIn] = useState(false);
   const [sendingResetCode, setSendingResetCode] = useState(false);
   const [resettingPassword, setResettingPassword] = useState(false);
@@ -191,6 +196,8 @@ export default function Login() {
 
     const timer = window.setTimeout(() => {
       setEntryKind(null);
+      // 返回首页已经开始时，不让入场清理导航覆盖返程导航。
+      if (homeTransitionLockRef.current) return;
       navigate(`${location.pathname}${location.search}${location.hash}`, {
         replace: true,
         state: null,
@@ -201,6 +208,12 @@ export default function Login() {
       window.clearTimeout(timer);
     };
   }, [entryKind, location.hash, location.pathname, location.search, navigate]);
+
+  useEffect(() => () => {
+    if (homeTransitionTimerRef.current !== null) {
+      window.clearTimeout(homeTransitionTimerRef.current);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -265,6 +278,7 @@ export default function Login() {
   };
 
   const switchAuthMode = (nextMode: AuthMode) => {
+    if (homeTransitionLockRef.current) return;
     replaceAuthHash(nextMode);
     setMode(nextMode);
     if (nextMode !== 'forgot') {
@@ -274,7 +288,38 @@ export default function Login() {
     }
   };
 
+  const handleReturnHome = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    event.preventDefault();
+    if (homeTransitionLockRef.current || leaving || signingIn || sendingResetCode || resettingPassword) {
+      return;
+    }
+
+    homeTransitionLockRef.current = true;
+    const rect = event.currentTarget.getBoundingClientRect();
+    setHomeTransition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+    homeTransitionTimerRef.current = window.setTimeout(() => {
+      navigate('/', { state: { fromLoginHomeTransition: true } });
+      homeTransitionTimerRef.current = null;
+    }, HOME_ROUTE_ANIMATION_MS);
+  };
+
+  const returnHomeLink = (
+    <div className="login-footer login-home-link">
+      <Link
+        to="/"
+        onClick={handleReturnHome}
+        aria-disabled={leaving || signingIn || sendingResetCode || resettingPassword || !!homeTransition}
+      >
+        返回首页
+      </Link>
+    </div>
+  );
+
   const handleLoginFinish = async (values: LoginFormValues) => {
+    if (homeTransitionLockRef.current) return;
     if (!loginTurnstileToken) {
       message.warning('请先完成人机验证');
       return;
@@ -302,6 +347,7 @@ export default function Login() {
   };
 
   const handleSignupFinish = async (values: SignupFormValues) => {
+    if (homeTransitionLockRef.current) return;
     if (!signupTurnstileToken) {
       message.warning('请先完成人机验证');
       return;
@@ -337,6 +383,7 @@ export default function Login() {
   const handlePasswordResetCodeFinish = async (
     values: Pick<PasswordResetFormValues, 'username' | 'email'>,
   ) => {
+    if (homeTransitionLockRef.current) return;
     if (!passwordResetTurnstileToken) {
       message.warning('请先完成人机验证');
       return;
@@ -366,6 +413,7 @@ export default function Login() {
   const handlePasswordResetConfirmFinish = async (
     values: Pick<PasswordResetFormValues, 'code' | 'newPassword' | 'confirmPassword'>,
   ) => {
+    if (homeTransitionLockRef.current) return;
     if (!passwordResetIdentity) {
       setPasswordResetStep('request');
       message.warning('请先发送邮箱验证码');
@@ -396,7 +444,7 @@ export default function Login() {
     <main
       className={`login-page${leaving ? ' is-leaving' : ''}${
         entryKind ? ` is-entering-from-landing is-entering-${entryKind}` : ''
-      }`}
+      }${homeTransition ? ' is-returning-home' : ''}`}
     >
       {/* 右上角装饰圆球 */}
       <span className="login-blob login-blob-large" aria-hidden />
@@ -531,6 +579,7 @@ export default function Login() {
                   注册
                 </a>
               </div>
+              {returnHomeLink}
             </section>
 
             {/* 背面:注册 / 找回密码 */}
@@ -801,10 +850,23 @@ export default function Login() {
                   </div>
                 </>
               )}
+              {returnHomeLink}
             </section>
           </div>
         </div>
       </div>
+      {/* portal 保持视口坐标，避免 main 的 transform 令移动端扩散中心偏移。 */}
+      {homeTransition ? createPortal(
+        <div
+          className="landing-route-transition"
+          style={{
+            '--landing-transition-x': `${homeTransition.x}px`,
+            '--landing-transition-y': `${homeTransition.y}px`,
+          } as CSSProperties}
+          aria-hidden="true"
+        />,
+        document.body,
+      ) : null}
     </main>
   );
 }
