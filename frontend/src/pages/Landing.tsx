@@ -53,7 +53,6 @@ import videoIconUrl from '../../images/视频.svg';
 import '../styles/landing-docs.css';
 
 const APP_VERSION = import.meta.env.VITE_APP_VERSION?.trim() || '0.1.0';
-const DEMO_VIDEO_URL = import.meta.env.VITE_DEMO_VIDEO_URL as string | undefined;
 const LOGIN_ENDPOINTS = ['/login', '/login#signup'] as const;
 const LOGIN_ENDPOINT_CYCLE = [...LOGIN_ENDPOINTS, LOGIN_ENDPOINTS[0]];
 const ENDPOINT_SWITCH_INTERVAL = 4000;
@@ -73,7 +72,7 @@ type LandingRouteTransition = {
   y: number;
 };
 
-type DocsCategoryKey = 'readme' | 'video' | 'related' | 'guide' | 'api';
+type DocsCategoryKey = 'readme' | 'related' | 'guide' | 'api';
 type DocsResourceKind = 'markdown' | 'docx' | 'image' | 'video' | 'external' | 'missing';
 type DocsPanelMode = 'categories' | 'resources' | 'document-toc';
 type DocsPanelTransition = 'forward' | 'back';
@@ -415,13 +414,6 @@ const docsCategories: DocsCategory[] = [
     resourceId: 'readme',
   },
   {
-    key: 'video',
-    label: '演示视频',
-    description: '系统演示视频',
-    action: 'resource',
-    resourceId: 'demo-video',
-  },
-  {
     key: 'related',
     label: '相关文档',
     description: '过程记录、技术文档与截图',
@@ -456,20 +448,6 @@ const docsResources: DocsResource[] = [
     source: readmeSource,
     downloadName: 'README.md',
     meta: 'submission',
-  },
-  {
-    id: 'demo-video',
-    category: 'video',
-    title: '系统演示.mp4',
-    description: DEMO_VIDEO_URL
-      ? '提交资料中的系统演示视频，可在文档中心直接预览和下载。'
-      : '演示视频文件未打包进前端镜像，可通过 VITE_DEMO_VIDEO_URL 配置外部访问地址。',
-    kind: DEMO_VIDEO_URL ? 'video' : 'missing',
-    status: DEMO_VIDEO_URL ? 'available' : 'missing',
-    badge: 'MP4',
-    fileUrl: DEMO_VIDEO_URL,
-    downloadName: '系统演示.mp4',
-    meta: 'submission/演示视频',
   },
   {
     id: 'implementation-plan-docx',
