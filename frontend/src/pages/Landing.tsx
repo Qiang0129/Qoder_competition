@@ -41,7 +41,6 @@ import { buildPublicUrl } from '../api/client';
 import deliveryGuideSource from '../../../submission/演示说明.md?raw';
 import readmeSource from '../../../submission/README.md?raw';
 import aboutSource from '../../../关于.md?raw';
-import implementationPlanDocxUrl from '../../../submission/相关文档/项目实施计划书.docx?url';
 import basicTechDocxUrl from '../../../submission/相关文档/基础技术文档.docx?url';
 import architectureDiagramUrl from '../../../submission/相关文档/系统架构图.png?url';
 import docsCenterPreviewUrl from '../../images/文档中心.png';
@@ -95,7 +94,6 @@ type DocsResource = {
   downloadName?: string;
   meta?: string;
   groupLabel?: string;
-  directorySegments?: string[];
 };
 
 type DocsCategory = {
@@ -114,8 +112,6 @@ type DocsResourceListItem =
 type DocsDownloadableResource = DocsResource & {
   downloadPathSegments: string[];
 };
-
-type DemoScreenshotModule = string;
 
 type DocsPreviewStatus = 'idle' | 'loading' | 'success' | 'error';
 type DocsPreviewStage = 'prepare' | 'fetch' | 'parse' | 'render' | 'layout' | 'done';
@@ -387,23 +383,6 @@ const ABOUT_DOCUMENT_PARENT_HEADING_ID_BY_ID =
   createAboutDocumentParentHeadingIdMap(ABOUT_DOCUMENT_TOC_GROUPS);
 const SWAGGER_URL = buildPublicUrl('/swagger-ui/index.html');
 const SWAGGER_META = `${import.meta.env.BASE_URL.replace(/\/$/, '') || ''}/swagger-ui`;
-const demoScreenshotModules = import.meta.glob<DemoScreenshotModule>(
-  '../../../submission/相关文档/Demo截图/**/*.png',
-  {
-    eager: true,
-    query: '?url',
-    import: 'default',
-  },
-);
-const DEMO_SCREENSHOT_ROOT = '../../../submission/相关文档/Demo截图/';
-const DEMO_SCREENSHOT_GROUP_LABEL = 'Demo 截图';
-const DEMO_SCREENSHOT_SEGMENT_LABELS: Record<string, string> = {
-  public: '公共页面',
-  owner: '负责人端',
-  labeler: '标注员端',
-  reviewer: '审核员端',
-  agent: 'AI Agent',
-};
 
 const docsCategories: DocsCategory[] = [
   {
@@ -416,7 +395,7 @@ const docsCategories: DocsCategory[] = [
   {
     key: 'related',
     label: '相关文档',
-    description: '过程记录、技术文档与截图',
+    description: '过程记录、技术文档与架构图',
     action: 'group',
   },
   {
@@ -434,8 +413,6 @@ const docsCategories: DocsCategory[] = [
   },
 ];
 
-const demoScreenshotResources = createDemoScreenshotResources(demoScreenshotModules);
-
 const docsResources: DocsResource[] = [
   {
     id: 'readme',
@@ -448,19 +425,6 @@ const docsResources: DocsResource[] = [
     source: readmeSource,
     downloadName: 'README.md',
     meta: 'submission',
-  },
-  {
-    id: 'implementation-plan-docx',
-    category: 'related',
-    title: '项目实施计划书.docx',
-    description: '项目实施计划、阶段目标和范围的 Word 原文档。',
-    kind: 'docx',
-    status: 'available',
-    badge: 'DOCX',
-    fileUrl: implementationPlanDocxUrl,
-    downloadName: '项目实施计划书.docx',
-    meta: 'submission/相关文档',
-    groupLabel: 'AI Coding 过程记录',
   },
   {
     id: 'phase-plan',
@@ -525,7 +489,6 @@ const docsResources: DocsResource[] = [
     downloadName: '系统架构图.png',
     meta: 'submission/相关文档',
   },
-  ...demoScreenshotResources,
   {
     id: 'key-tech-points',
     category: 'related',
@@ -584,96 +547,11 @@ function getDocsCategoryResourceCount(category: DocsCategory) {
   return docsResources.filter((resource) => resource.category === category.key).length;
 }
 
-function createDemoScreenshotResources(modules: Record<string, DemoScreenshotModule>): DocsResource[] {
-  return Object.entries(modules)
-    .map(([modulePath, fileUrl]) => {
-      const relativePath = modulePath.replace(DEMO_SCREENSHOT_ROOT, '');
-      const rawSegments = relativePath.split('/').filter(Boolean);
-      const filename = rawSegments[rawSegments.length - 1] ?? relativePath;
-      const directorySegments = rawSegments.slice(0, -1).map(formatDemoScreenshotSegment);
-      const title = filename || 'Demo 截图.png';
-      const id = `demo-screenshot-${createHeadingBaseId([...directorySegments, title].join('-'))}`;
-
-      return {
-        id,
-        category: 'related' as DocsCategoryKey,
-        title,
-        description: `${[...directorySegments, title].join(' / ')} 预览图。`,
-        kind: 'image' as DocsResourceKind,
-        status: 'available' as const,
-        badge: 'PNG',
-        fileUrl,
-        downloadName: title,
-        meta: ['submission/相关文档/Demo截图', ...directorySegments].join('/'),
-        groupLabel: DEMO_SCREENSHOT_GROUP_LABEL,
-        directorySegments,
-      };
-    })
-    .sort((left, right) => {
-      const leftPath = [...(left.directorySegments ?? []), left.title].join('/');
-      const rightPath = [...(right.directorySegments ?? []), right.title].join('/');
-      return leftPath.localeCompare(rightPath, 'zh-CN');
-    });
-}
-
-function formatDemoScreenshotSegment(segment: string) {
-  return DEMO_SCREENSHOT_SEGMENT_LABELS[segment] ?? segment;
-}
-
-function isSameDocsPath(left: string[], right: string[]) {
-  return left.length === right.length && left.every((segment, index) => segment === right[index]);
-}
-
-function isDemoScreenshotResource(resource: DocsResource) {
-  return resource.groupLabel === DEMO_SCREENSHOT_GROUP_LABEL && resource.directorySegments !== undefined;
-}
-
 function createDocsResourceListItems(resources: DocsResource[], currentPath: string[] = []): DocsResourceListItem[] {
   const items: DocsResourceListItem[] = [];
   let currentGroupLabel: string | undefined;
-  const folderByKey = new Map<string, { label: string; path: string[]; count: number }>();
-  const demoRootCount = resources.filter(isDemoScreenshotResource).length;
-  let demoRootFolderAdded = false;
 
   resources.forEach((resource) => {
-    if (isDemoScreenshotResource(resource)) {
-      const directorySegments = resource.directorySegments ?? [];
-      if (currentPath[0] === DEMO_SCREENSHOT_GROUP_LABEL) {
-        const relativePath = currentPath.slice(1);
-        if (!isSameDocsPath(directorySegments.slice(0, relativePath.length), relativePath)) {
-          return;
-        }
-        if (directorySegments.length > relativePath.length) {
-          const label = directorySegments[relativePath.length];
-          const folderPath = [DEMO_SCREENSHOT_GROUP_LABEL, ...relativePath, label];
-          const key = folderPath.join('/');
-          const existingFolder = folderByKey.get(key);
-          folderByKey.set(key, {
-            label,
-            path: folderPath,
-            count: (existingFolder?.count ?? 0) + 1,
-          });
-          return;
-        }
-        items.push({ type: 'resource', resource });
-        return;
-      }
-
-      if (currentPath.length === 0) {
-        if (!demoRootFolderAdded) {
-          demoRootFolderAdded = true;
-          items.push({
-            type: 'folder',
-            id: 'folder-demo-screenshots',
-            label: DEMO_SCREENSHOT_GROUP_LABEL,
-            path: [DEMO_SCREENSHOT_GROUP_LABEL],
-            count: demoRootCount,
-          });
-        }
-      }
-      return;
-    }
-
     if (currentPath.length > 0) {
       return;
     }
@@ -694,28 +572,11 @@ function createDocsResourceListItems(resources: DocsResource[], currentPath: str
     items.push({ type: 'resource', resource });
   });
 
-  if (folderByKey.size > 0) {
-    Array.from(folderByKey.values())
-      .sort((left, right) => left.label.localeCompare(right.label, 'zh-CN'))
-      .forEach((folder) => {
-        items.push({
-          type: 'folder',
-          id: `folder-${createHeadingBaseId(folder.path.join('-'))}`,
-          label: folder.label,
-          path: folder.path,
-          count: folder.count,
-        });
-      });
-  }
-
   return items;
 }
 
 function getDocsResourceNavigationSegments(resource: DocsResource) {
   const categoryLabel = getDocsCategoryLabel(resource.category);
-  if (isDemoScreenshotResource(resource)) {
-    return [categoryLabel, DEMO_SCREENSHOT_GROUP_LABEL, ...(resource.directorySegments ?? [])];
-  }
   if (resource.category === 'related' && resource.groupLabel) {
     return [categoryLabel, resource.groupLabel];
   }
