@@ -16,6 +16,7 @@ import {
   ArrowLeftOutlined,
   CopyOutlined,
   DownloadOutlined,
+  FilePdfOutlined,
   FileTextOutlined,
   FileWordOutlined,
   FolderOpenOutlined,
@@ -42,7 +43,7 @@ import deliveryGuideSource from '../../../submission/演示说明.md?raw';
 import readmeSource from '../../../submission/README.md?raw';
 import aboutSource from '../../../关于.md?raw';
 import basicTechDocxUrl from '../../../submission/相关文档/基础技术文档.docx?url';
-import architectureDiagramUrl from '../../../submission/相关文档/系统架构图.png?url';
+import architectureDiagramUrl from '../../../docs/LabelHub_frame.pdf?url';
 import docsCenterPreviewUrl from '../../images/文档中心.png';
 import imageIconUrl from '../../images/图片.svg';
 import loginIconUrl from '../../images/登陆账号.svg';
@@ -72,7 +73,7 @@ type LandingRouteTransition = {
 };
 
 type DocsCategoryKey = 'readme' | 'related' | 'guide' | 'api';
-type DocsResourceKind = 'markdown' | 'docx' | 'image' | 'video' | 'external' | 'missing';
+type DocsResourceKind = 'markdown' | 'docx' | 'pdf' | 'image' | 'video' | 'external' | 'missing';
 type DocsPanelMode = 'categories' | 'resources' | 'document-toc';
 type DocsPanelTransition = 'forward' | 'back';
 type DocsFullscreenTransition = 'entering' | 'leaving' | null;
@@ -480,14 +481,14 @@ const docsResources: DocsResource[] = [
   {
     id: 'architecture-diagram',
     category: 'related',
-    title: '系统架构图.png',
-    description: 'LabelHub 系统架构图图片预览。',
-    kind: 'image',
+    title: '系统架构图.pdf',
+    description: 'LabelHub 最新系统架构图，支持 PDF 在线预览与下载。',
+    kind: 'pdf',
     status: 'available',
-    badge: 'PNG',
+    badge: 'PDF',
     fileUrl: architectureDiagramUrl,
-    downloadName: '系统架构图.png',
-    meta: 'submission/相关文档',
+    downloadName: '系统架构图.pdf',
+    meta: 'docs/LabelHub_frame.pdf',
   },
   {
     id: 'key-tech-points',
@@ -2113,6 +2114,17 @@ export function DocsPlaceholder() {
                     {isDocsPreviewFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
                     {isDocsPreviewFullscreen ? '退出全屏' : '全屏'}
                   </button>
+                  {activeResource.kind === 'pdf' && activeResource.fileUrl ? (
+                    <a
+                      className="landing-docs-action-link"
+                      href={activeResource.fileUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <LinkOutlined />
+                      新窗口打开 PDF
+                    </a>
+                  ) : null}
                   {activeResource.externalUrl ? (
                     <a
                       className="landing-docs-action-link"
@@ -2145,6 +2157,8 @@ export function DocsPlaceholder() {
 
               <div className={`landing-docs-preview-body${
                 activeResource.kind === 'image' && activePreviewState.status === 'success' ? ' is-image-preview' : ''
+              }${
+                activeResource.kind === 'pdf' ? ' is-pdf-preview' : ''
               }`}
               >
                 <DocsPreview
@@ -2319,6 +2333,11 @@ function DocsPreview({
     );
   }
 
+  // PDF 交由浏览器直接预览，不经过仅供 Markdown、Word 等资源使用的手动解析流程。
+  if (resource.kind === 'pdf' && resource.fileUrl) {
+    return <PdfDocsPreview key={resource.fileUrl} title={resource.title} fileUrl={resource.fileUrl} />;
+  }
+
   if (resource.kind === 'docx' && resource.fileUrl) {
     return (
       <DocxPreviewPane
@@ -2392,6 +2411,28 @@ function DocsPreview({
   }
 
   return <MissingDocsPreview resource={resource} />;
+}
+
+function PdfDocsPreview({ title, fileUrl }: { title: string; fileUrl: string }) {
+  return (
+    <div className="landing-docs-pdf-preview">
+      <object
+        className="landing-docs-pdf-document"
+        data={`${fileUrl}#view=FitH`}
+        type="application/pdf"
+        aria-label={`${title} 预览`}
+      >
+        <div className="landing-docs-external-preview">
+          <FilePdfOutlined />
+          <h3>当前浏览器无法内嵌显示 PDF</h3>
+          <p>请在新窗口打开架构图，或通过上方“下载”保存文件后查看。</p>
+          <a href={fileUrl} target="_blank" rel="noreferrer">
+            新窗口打开 PDF
+          </a>
+        </div>
+      </object>
+    </div>
+  );
 }
 
 function VideoDocsPreview({ title, fileUrl }: { title: string; fileUrl: string }) {
@@ -3774,6 +3815,7 @@ function MissingDocsPreview({ resource }: { resource: DocsResource }) {
 
 function getDocsResourceIcon(kind: DocsResourceKind) {
   if (kind === 'docx') return <FileWordOutlined />;
+  if (kind === 'pdf') return <FilePdfOutlined />;
   if (kind === 'image') return <PictureOutlined />;
   if (kind === 'video') return <VideoCameraOutlined />;
   if (kind === 'external') return <ApiOutlined />;

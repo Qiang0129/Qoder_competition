@@ -1356,6 +1356,35 @@
   overflow: hidden;
 }
 
+.landing-docs-preview-body.is-pdf-preview {
+  display: flex;
+  flex-direction: column;
+}
+
+.landing-docs-pdf-preview {
+  flex: 1 1 auto;
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 320px;
+  background: #f8fafc;
+}
+
+.landing-docs-pdf-document {
+  flex: 1 1 auto;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 320px;
+  border: 0;
+}
+
+.landing-docs-pdf-document > .landing-docs-external-preview {
+  box-sizing: border-box;
+  min-height: 320px;
+  padding: 24px 20px;
+}
+
 .landing-docs-markdown.landing-about-markdown {
   max-width: 900px;
   padding-top: 34px;

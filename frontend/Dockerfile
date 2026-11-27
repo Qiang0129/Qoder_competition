@@ -9,6 +9,7 @@ RUN --mount=type=cache,target=/root/.npm cd frontend && npm ci
 COPY frontend frontend
 COPY submission submission
 COPY 关于.md 关于.md
+COPY docs/LabelHub_frame.pdf docs/LabelHub_frame.pdf
 
 ARG VITE_APP_BASE_PATH=/labelhub/
 ARG VITE_API_BASE_URL=/labelhub/api
