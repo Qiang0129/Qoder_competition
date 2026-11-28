@@ -38,7 +38,8 @@ import JSZip from 'jszip';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import remarkGfm from 'remark-gfm';
-import { buildPublicUrl } from '../api/client';
+import { buildApiUrl, buildPublicUrl } from '../api/client';
+import { resolveBackendDocsUrls } from '../api/backendDocs';
 import deliveryGuideSource from '../../../submission/演示说明.md?raw';
 import readmeSource from '../../../submission/README.md?raw';
 import aboutSource from '../../../关于.md?raw';
@@ -92,6 +93,7 @@ type DocsResource = {
   loadSource?: () => Promise<string>;
   fileUrl?: string;
   externalUrl?: string;
+  openApiUrl?: string;
   downloadName?: string;
   meta?: string;
   groupLabel?: string;
@@ -382,8 +384,10 @@ const ABOUT_DOCUMENT_HEADINGS = createAboutDocumentHeadings(aboutSource);
 const ABOUT_DOCUMENT_TOC_GROUPS = createAboutDocumentTocGroups(ABOUT_DOCUMENT_HEADINGS);
 const ABOUT_DOCUMENT_PARENT_HEADING_ID_BY_ID =
   createAboutDocumentParentHeadingIdMap(ABOUT_DOCUMENT_TOC_GROUPS);
-const SWAGGER_URL = buildPublicUrl('/swagger-ui/index.html');
-const SWAGGER_META = `${import.meta.env.BASE_URL.replace(/\/$/, '') || ''}/swagger-ui`;
+const { swaggerUiUrl: SWAGGER_URL, openApiUrl: OPENAPI_URL } = resolveBackendDocsUrls(
+  buildApiUrl(''),
+  window.location.origin,
+);
 
 const docsCategories: DocsCategory[] = [
   {
@@ -531,12 +535,13 @@ const docsResources: DocsResource[] = [
     id: 'swagger',
     category: 'api',
     title: 'Swagger UI',
-    description: '后端 OpenAPI 调试和接口浏览入口。',
+    description: '后端实时生成的接口文档，按当前 API 配置访问。',
     kind: 'external',
     status: 'external',
     badge: 'HTTP',
     externalUrl: SWAGGER_URL,
-    meta: SWAGGER_META,
+    openApiUrl: OPENAPI_URL,
+    meta: SWAGGER_URL,
   },
 ];
 
@@ -2325,11 +2330,18 @@ function DocsPreview({
     return (
       <div className="landing-docs-external-preview">
         <ApiOutlined />
-        <h3>外部接口文档</h3>
-        <p>Swagger UI 由后端服务提供。为了避免 iframe 跨域或安全策略限制，这里使用新标签页打开。</p>
-        <a href={resource.externalUrl} target="_blank" rel="noreferrer">
-          打开 Swagger UI
-        </a>
+        <h3>{resource.title}</h3>
+        <p>Swagger UI 与 OpenAPI JSON 由当前 API 后端实时生成。受保护接口需要 Bearer token；当前 Swagger 未配置令牌输入入口，可使用 API 客户端携带令牌调试。</p>
+        <div className="landing-docs-preview-state-actions">
+          <a href={resource.externalUrl} target="_blank" rel="noreferrer">
+            打开 Swagger UI
+          </a>
+          {resource.openApiUrl && (
+            <a href={resource.openApiUrl} target="_blank" rel="noreferrer">
+              查看 OpenAPI JSON
+            </a>
+          )}
+        </div>
       </div>
     );
   }

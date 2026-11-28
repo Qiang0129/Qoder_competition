@@ -16,6 +16,7 @@ export default defineConfig(async ({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const appBasePath = env.VITE_APP_BASE_PATH ?? '/';
   const appVersion = env.VITE_APP_VERSION?.trim() || pkg.version;
+  const devBackendTarget = process.env.VITE_DEV_PROXY_TARGET ?? 'http://127.0.0.1:8080';
 
   const config: UserConfig = {
     plugins: [react()],
@@ -33,7 +34,16 @@ export default defineConfig(async ({ command, mode }) => {
       proxy: {
         '/api': {
           // 后端端口可用 VITE_DEV_PROXY_TARGET 覆盖，默认沿用 compose 约定的 8080
-          target: process.env.VITE_DEV_PROXY_TARGET ?? 'http://127.0.0.1:8080',
+          target: devBackendTarget,
+          changeOrigin: true,
+        },
+        // 同源开发入口也需代理 SpringDoc 页面、静态资源及其 JSON 配置。
+        '/swagger-ui': {
+          target: devBackendTarget,
+          changeOrigin: true,
+        },
+        '/v3/api-docs': {
+          target: devBackendTarget,
           changeOrigin: true,
         },
       },
