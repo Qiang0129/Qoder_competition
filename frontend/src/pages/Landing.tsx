@@ -419,7 +419,7 @@ const docsResources: DocsResource[] = [
     id: 'readme',
     category: 'readme',
     title: 'README.md',
-    description: '仓库根目录说明文档，包含项目状态、环境要求和启动方式。',
+    description: '比赛提交包入口，包含系统能力、资料索引、部署方式和验收建议。',
     kind: 'markdown',
     status: 'available',
     badge: 'MD',
