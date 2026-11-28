@@ -2061,6 +2061,7 @@ export function DocsPlaceholder() {
 
         <article
           ref={docsPreviewRef}
+          data-docs-resource-id={activeResource.id}
           className={`landing-docs-preview${isDocsPreviewFullscreen ? ' is-fullscreen' : ''}${
             shouldShowFullscreenToc ? ' has-fullscreen-toc' : ''
           }${isDocsFullscreenTocCollapsed ? ' is-fullscreen-toc-collapsed' : ''}${

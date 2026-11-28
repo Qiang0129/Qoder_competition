@@ -1390,6 +1390,16 @@
   padding-top: 34px;
 }
 
+/* Markdown 原文不保存字体，仅为这份文档统一预览字体。 */
+.landing-docs-preview[data-docs-resource-id="key-tech-points"] .landing-docs-markdown {
+  font-family: "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans SC", sans-serif;
+}
+
+.landing-docs-preview[data-docs-resource-id="key-tech-points"] .landing-docs-markdown pre,
+.landing-docs-preview[data-docs-resource-id="key-tech-points"] .landing-docs-markdown code {
+  font-family: inherit;
+}
+
 .landing-docs-markdown.is-section-preview {
   min-height: 100%;
 }
