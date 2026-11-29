@@ -44,6 +44,9 @@ class AiModelConfigCredentialBindingTest {
   private AiModelConfigRepository repository;
 
   @Mock
+  private AiReviewModelRoutingRepository routingRepository;
+
+  @Mock
   private AiModelConfigCrypto crypto;
 
   private AiModelConfigService service;
@@ -56,7 +59,7 @@ class AiModelConfigCredentialBindingTest {
 
   @BeforeEach
   void setUp() throws IOException {
-    service = new AiModelConfigService(repository, crypto);
+    service = new AiModelConfigService(repository, routingRepository, crypto);
     providerStatus = 200;
     // 仅本机模拟服务接收合成凭据，回归不访问供应商或正式数据库。
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

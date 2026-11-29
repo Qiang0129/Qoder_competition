@@ -57,6 +57,10 @@ public class AiReviewModelRoutingService {
     if (current.revision() != input.expectedRevision()) {
       throw revisionConflict();
     }
+    // 获取行锁后再次校验，避免并发删除备用模型后写入已不存在的配置 ID。
+    if (input.fallbackConfigId() != null) {
+      validateFallbackReference(input.fallbackConfigId());
+    }
     int updated = routingRepository.update(
         input.fallbackConfigId(),
         input.fallbackOnFailure(),

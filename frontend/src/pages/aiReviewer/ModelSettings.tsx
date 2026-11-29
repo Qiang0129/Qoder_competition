@@ -55,7 +55,7 @@ interface ModelSettingsLocationState {
  *
  * - 页面主体是配置卡片列表,每张卡显示供应商名 + API 地址 + 模型名 + 状态;
  * - 同一时间只有一个配置是 active(Agent 运行时使用),其余为 inactive;
- * - 点「启用」切换激活配置;点「编辑」打开右侧 Drawer 修改;点「删除」移除(不能删激活的);
+ * - 点「启用」切换激活配置;点「编辑」打开右侧 Drawer 修改;删除任何配置前均显示影响确认;
  * - 点「新建配置」打开空白 Drawer 创建新配置。
  *
  * 后端接口:
@@ -318,7 +318,9 @@ export default function ModelSettings() {
   async function handleDelete(config: AiModelConfig) {
     try {
       await aiReviewApi.deleteModelConfig(config.configId);
-      message.success('配置已删除');
+      message.success(config.status === 'active'
+        ? '当前启用配置已删除；请启用其他模型以恢复 AI 预审'
+        : '配置已删除');
       await loadConfigs();
     } catch (error) {
       if (usingFallback) {
@@ -658,6 +660,7 @@ function ModelConfigCard({
       danger
       icon={<DeleteOutlined />}
       className="model-config-icon-action"
+      aria-label={`删除${config.providerName}模型配置`}
     />
   );
 
@@ -718,18 +721,18 @@ function ModelConfigCard({
           )}
           {isMobile ? duplicateButton : <Tooltip title="复制配置">{duplicateButton}</Tooltip>}
           {isMobile ? editButton : <Tooltip title="编辑">{editButton}</Tooltip>}
-          {!isActive && (
-            <Popconfirm
-              title="确认删除此配置?"
-              description="删除后不可恢复,当前激活的配置不允许删除。"
-              okText="删除"
-              okButtonProps={{ danger: true }}
-              cancelText="取消"
-              onConfirm={onDelete}
-            >
-              {isMobile ? deleteButton : <Tooltip title="删除">{deleteButton}</Tooltip>}
-            </Popconfirm>
-          )}
+          <Popconfirm
+            title={isActive ? '确认删除当前启用的模型配置？' : '确认删除此模型配置？'}
+            description={isActive
+              ? '删除后将没有主模型，AI 预审会暂停，直到启用其他模型。此操作不可撤销。'
+              : '如果此配置是备用模型，删除后会清除备用路由并关闭切换和核验开关。此操作不可撤销。'}
+            okText="删除"
+            okButtonProps={{ danger: true }}
+            cancelText="取消"
+            onConfirm={onDelete}
+          >
+            {isMobile ? deleteButton : <Tooltip title="删除">{deleteButton}</Tooltip>}
+          </Popconfirm>
         </div>
       </div>
     </Card>

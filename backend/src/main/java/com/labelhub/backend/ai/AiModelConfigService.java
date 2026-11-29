@@ -27,12 +27,15 @@ public class AiModelConfigService {
   private static final List<String> SUPPORTED_REASONING_EFFORTS = List.of("low", "medium", "high", "xhigh");
 
   private final AiModelConfigRepository repository;
+  private final AiReviewModelRoutingRepository routingRepository;
   private final AiModelConfigCrypto crypto;
 
   public AiModelConfigService(
       AiModelConfigRepository repository,
+      AiReviewModelRoutingRepository routingRepository,
       AiModelConfigCrypto crypto) {
     this.repository = repository;
+    this.routingRepository = routingRepository;
     this.crypto = crypto;
   }
 
@@ -195,19 +198,32 @@ public class AiModelConfigService {
 
   @Transactional
   public void deleteConfig(Authentication authentication, long configId) {
-    requireModelManager(authentication);
+    AuthenticatedUser operator = requireModelManager(authentication);
+    AiReviewModelRoutingRepository.RoutingRecord routing = routingRepository.findForUpdate()
+        .orElseThrow(() -> new ApiException(
+            HttpStatus.CONFLICT,
+            "AI_REVIEW_ROUTING_CONFIG_INVALID",
+            "model routing config is not initialized"));
     AiModelConfigRepository.AiModelConfigRecord existing = repository.findById(configId)
         .orElseThrow(() -> new ApiException(
             HttpStatus.NOT_FOUND,
             "AI_MODEL_CONFIG_NOT_FOUND",
             "model config not found"));
-    if ("active".equalsIgnoreCase(existing.status())) {
-      throw new ApiException(
-          HttpStatus.CONFLICT,
-          "AI_MODEL_CONFIG_ACTIVE",
-          "active model config cannot be deleted");
+
+    // 删除备用配置时同步关闭依赖它的路由策略，避免保留“已启用但没有备用模型”的无效路由。
+    if (routing.fallbackConfigId() != null && routing.fallbackConfigId() == configId) {
+      int updated = routingRepository.update(null, false, false, routing.revision(), operator.id());
+      if (updated == 0) {
+        throw new ApiException(
+            HttpStatus.CONFLICT,
+            "AI_REVIEW_ROUTING_REVISION_CONFLICT",
+            "model routing config was modified, please retry");
+      }
     }
-    repository.delete(configId);
+
+    if (repository.delete(configId) == 0) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "AI_MODEL_CONFIG_NOT_FOUND", "model config not found");
+    }
   }
 
   @Transactional

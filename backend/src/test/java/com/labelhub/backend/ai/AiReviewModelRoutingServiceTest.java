@@ -132,6 +132,18 @@ class AiReviewModelRoutingServiceTest {
   }
 
   @Test
+  void updateRoutingRechecksFallbackAfterAcquiringLock() {
+    when(modelConfigRepository.findById(7L))
+        .thenReturn(Optional.of(inactiveConfig(7L)))
+        .thenReturn(Optional.empty());
+    when(routingRepository.findForUpdate()).thenReturn(Optional.of(routing(1L, null, false, false, 1)));
+
+    assertInvalidRouting(() -> service.updateRouting(ownerAuth(), request("7", true, false, 1)));
+
+    verify(routingRepository, never()).update(any(), anyBoolean(), anyBoolean(), anyInt(), anyLong());
+  }
+
+  @Test
   void runtimeReturnsDecryptedFallbackWhenEnabled() {
     when(routingRepository.find()).thenReturn(Optional.of(routing(1L, 7L, true, false, 2)));
     when(modelConfigRepository.findActive()).thenReturn(Optional.of(activeConfig()));
