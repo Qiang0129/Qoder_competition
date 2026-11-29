@@ -4497,19 +4497,19 @@ export function AboutPlaceholder() {
           <p>{intro}</p>
           <div className="landing-about-summary-grid" aria-label="平台能力摘要">
             <article>
-              <span>核心流程</span>
-              <strong>Owner / Labeler / Reviewer</strong>
-              <p>覆盖任务创建、认领、标注、审核和角色切换的核心协作链路。</p>
+              <span>角色协作</span>
+              <strong>四类角色，各司其职</strong>
+              <p>Owner 组织任务，Labeler 完成标注，Reviewer 人工裁决，AI Reviewer 管理预审。</p>
             </article>
             <article>
-              <span>质量保障</span>
-              <strong>AI 预审 + 人工复核</strong>
-              <p>把机器初筛和人工裁决放在同一流程里，降低漏审和返工成本。</p>
+              <span>双 AI 辅助</span>
+              <strong>标注助手 + 异步预审</strong>
+              <p>作答时解释规范、提出字段建议；启用预审时提供评分与证据，辅助人工判断。</p>
             </article>
             <article>
-              <span>演示闭环</span>
-              <strong>从导入到导出</strong>
-              <p>支持从数据准备、协作标注、审核追踪到结果导出的完整演示。</p>
+              <span>质量改进</span>
+              <strong>反馈、评测与规则发布</strong>
+              <p>以人工反馈生成规则候选，经独立金标评测后由 Owner 确认发布。</p>
             </article>
           </div>
         </div>
@@ -4592,7 +4592,7 @@ export function AboutPlaceholder() {
               <div className="landing-about-readme-heading">
                 <span>About Document</span>
                 <h2 id="about-readme-title">LabelHub 平台介绍</h2>
-                <p>以下内容来自仓库根目录 关于.md，用更简洁的方式介绍平台能力和演示价值。</p>
+                <p>了解角色分工、双 AI 辅助、质量改进和从任务准备到结果交付的完整流程。</p>
               </div>
               <div className="landing-about-readme-actions">
                 <button
@@ -4703,7 +4703,7 @@ function AboutDocumentPreviewCard({ onPreview }: { onPreview: () => void }) {
         <FileTextOutlined />
       </span>
       <strong>关于.md</strong>
-      <p>面向参赛评委和普通访客的平台介绍文档。</p>
+      <p>了解四类角色、标注助手、AI 预审与质量改进流程。</p>
       <div className="landing-docs-preview-state-actions">
         <button type="button" className="landing-docs-preview-primary-action" onClick={onPreview}>
           <ReadOutlined />
