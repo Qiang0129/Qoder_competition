@@ -10,6 +10,8 @@ COPY frontend frontend
 COPY submission submission
 COPY 关于.md 关于.md
 COPY docs/LabelHub_frame.pdf docs/LabelHub_frame.pdf
+COPY docs/QoderCN开发记录截图xhq.zip docs/QoderCN开发记录截图xhq.zip
+COPY docs/QoderCN开发记录截图zfr.zip docs/QoderCN开发记录截图zfr.zip
 
 ARG VITE_APP_BASE_PATH=/labelhub/
 ARG VITE_API_BASE_URL=/labelhub/api

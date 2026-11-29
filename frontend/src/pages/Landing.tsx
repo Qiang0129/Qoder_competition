@@ -45,6 +45,10 @@ import readmeSource from '../../../submission/README.md?raw';
 import aboutSource from '../../../关于.md?raw';
 import basicTechDocxUrl from '../../../submission/相关文档/基础技术文档.docx?url';
 import architectureDiagramUrl from '../../../docs/LabelHub_frame.pdf?url';
+import xhqDevelopmentArchiveUrl from '../../../docs/QoderCN开发记录截图xhq.zip?url';
+import zfrDevelopmentArchiveUrl from '../../../docs/QoderCN开发记录截图zfr.zip?url';
+import DevelopmentProcessGallery from '../components/DevelopmentProcessGallery';
+import { DEVELOPMENT_SCREENSHOT_COUNT } from '../data/developmentProcess';
 import docsCenterPreviewUrl from '../../images/文档中心.png';
 import imageIconUrl from '../../images/图片.svg';
 import loginIconUrl from '../../images/登陆账号.svg';
@@ -74,7 +78,7 @@ type LandingRouteTransition = {
 };
 
 type DocsCategoryKey = 'readme' | 'related' | 'guide' | 'api';
-type DocsResourceKind = 'markdown' | 'docx' | 'pdf' | 'image' | 'video' | 'external' | 'missing';
+type DocsResourceKind = 'markdown' | 'docx' | 'pdf' | 'image' | 'video' | 'gallery' | 'archive' | 'external' | 'missing';
 type DocsPanelMode = 'categories' | 'resources' | 'document-toc';
 type DocsPanelTransition = 'forward' | 'back';
 type DocsFullscreenTransition = 'entering' | 'leaving' | null;
@@ -97,6 +101,7 @@ type DocsResource = {
   downloadName?: string;
   meta?: string;
   groupLabel?: string;
+  folderPath?: string[];
 };
 
 type DocsCategory = {
@@ -418,6 +423,9 @@ const docsCategories: DocsCategory[] = [
   },
 ];
 
+const PROCESS_SCREENSHOTS_FOLDER = '过程截图';
+const PROCESS_GALLERY_ID = 'development-process';
+
 const docsResources: DocsResource[] = [
   {
     id: 'readme',
@@ -507,6 +515,43 @@ const docsResources: DocsResource[] = [
     meta: 'submission/相关文档',
   },
   {
+    id: PROCESS_GALLERY_ID,
+    category: 'related',
+    title: '过程截图',
+    description: '两位开发人员的 31 张开发过程截图，合并浏览、在线放大并保留原始记录下载。',
+    kind: 'gallery',
+    status: 'available',
+    badge: `${DEVELOPMENT_SCREENSHOT_COUNT} 张截图`,
+    folderPath: [PROCESS_SCREENSHOTS_FOLDER],
+    meta: '相关文档 / 过程截图',
+  },
+  {
+    id: 'development-archive-xhq',
+    category: 'related',
+    title: 'xhq 开发过程原 ZIP',
+    description: '开发人员提供的原始记录，包含 7 个主题、28 张截图；压缩包保持原样。',
+    kind: 'archive',
+    status: 'available',
+    badge: 'ZIP · 28 张',
+    fileUrl: xhqDevelopmentArchiveUrl,
+    downloadName: 'QoderCN开发记录截图xhq.zip',
+    folderPath: [PROCESS_SCREENSHOTS_FOLDER],
+    meta: '相关文档 / 过程截图',
+  },
+  {
+    id: 'development-archive-zfr',
+    category: 'related',
+    title: 'zfr 开发过程原 ZIP',
+    description: '开发人员提供的原始记录，包含 3 张完整长截图；压缩包保持原样。',
+    kind: 'archive',
+    status: 'available',
+    badge: 'ZIP · 3 张',
+    fileUrl: zfrDevelopmentArchiveUrl,
+    downloadName: 'QoderCN开发记录截图zfr.zip',
+    folderPath: [PROCESS_SCREENSHOTS_FOLDER],
+    meta: '相关文档 / 过程截图',
+  },
+  {
     id: 'delivery-guide',
     category: 'guide',
     title: '演示说明',
@@ -550,15 +595,36 @@ function getDocsCategoryResourceCount(category: DocsCategory) {
     return category.resourceId ? 1 : 0;
   }
 
-  return docsResources.filter((resource) => resource.category === category.key).length;
+  const resources = docsResources.filter((resource) => resource.category === category.key);
+  const folders = new Set(resources.flatMap((resource) => resource.folderPath?.slice(0, 1) ?? []));
+  return resources.filter((resource) => !resource.folderPath?.length).length + folders.size;
 }
 
 function createDocsResourceListItems(resources: DocsResource[], currentPath: string[] = []): DocsResourceListItem[] {
   const items: DocsResourceListItem[] = [];
   let currentGroupLabel: string | undefined;
+  const addedFolders = new Set<string>();
 
   resources.forEach((resource) => {
-    if (currentPath.length > 0) {
+    const folderPath = resource.folderPath ?? [];
+    if (!currentPath.every((segment, index) => folderPath[index] === segment)) {
+      return;
+    }
+
+    if (folderPath.length > currentPath.length) {
+      const path = folderPath.slice(0, currentPath.length + 1);
+      const id = path.join('/');
+      if (!addedFolders.has(id)) {
+        addedFolders.add(id);
+        items.push({
+          type: 'folder',
+          id: `folder-${id}`,
+          label: path[path.length - 1],
+          path,
+          count: path[0] === PROCESS_SCREENSHOTS_FOLDER ? DEVELOPMENT_SCREENSHOT_COUNT : 0,
+        });
+      }
+      currentGroupLabel = undefined;
       return;
     }
 
@@ -583,6 +649,9 @@ function createDocsResourceListItems(resources: DocsResource[], currentPath: str
 
 function getDocsResourceNavigationSegments(resource: DocsResource) {
   const categoryLabel = getDocsCategoryLabel(resource.category);
+  if (resource.folderPath?.length) {
+    return [categoryLabel, ...resource.folderPath];
+  }
   if (resource.category === 'related' && resource.groupLabel) {
     return [categoryLabel, resource.groupLabel];
   }
@@ -1192,8 +1261,12 @@ export function DocsPlaceholder() {
     : activeCategoryMeta.label;
   const downloadableResources = useMemo(() => docsResources.filter(isDownloadableDocsResource), []);
   const currentCategoryDownloadableResources = useMemo(
-    () => docsResources.filter((resource) => resource.category === activeCategory && isDownloadableDocsResource(resource)),
-    [activeCategory],
+    () => docsResources.filter((resource) => (
+      resource.category === activeCategory
+      && isDownloadableDocsResource(resource)
+      && docsResourcePath.every((segment, index) => resource.folderPath?.[index] === segment)
+    )),
+    [activeCategory, docsResourcePath],
   );
   const activePreviewState = docsPreviewStates[activeResource.id] ?? docsPreviewIdleState;
   const activePreviewCache = docsPreviewCacheRef.current[activeResource.id];
@@ -1615,6 +1688,17 @@ export function DocsPlaceholder() {
   };
 
   const enterDocsFolder = (path: string[]) => {
+    if (docsPreviewStates[activeResourceId]?.status === 'loading') {
+      cancelDocsPreview(activeResourceId);
+    }
+    const firstResource = docsResources.find((resource) => (
+      resource.category === activeCategory
+      && resource.folderPath?.length === path.length
+      && path.every((segment, index) => resource.folderPath?.[index] === segment)
+    ));
+    if (firstResource) {
+      setActiveResourceId(firstResource.id);
+    }
     setDocsResourcePath(path);
     setDocsPanelTransition('forward');
   };
@@ -1776,7 +1860,7 @@ export function DocsPlaceholder() {
       {
         key: 'zip-current-category',
         icon: <DownloadOutlined />,
-        label: `打包当前目录：${activeCategoryMeta.label}（${currentCategoryDownloadableResources.length} 个文件）`,
+        label: `打包当前目录：${activeResourcePathLabel}（${currentCategoryDownloadableResources.length} 个文件）`,
         disabled: currentCategoryDownloadableResources.length === 0,
       },
       {
@@ -1810,7 +1894,7 @@ export function DocsPlaceholder() {
     });
 
     return items;
-  }, [activeCategoryMeta.label, activeResource, currentCategoryDownloadableResources.length, downloadableResources]);
+  }, [activeResourcePathLabel, activeResource, currentCategoryDownloadableResources.length, downloadableResources]);
 
   const handleDownloadMenuClick: MenuProps['onClick'] = ({ key }) => {
     if (key === 'download-current') {
@@ -1819,7 +1903,7 @@ export function DocsPlaceholder() {
     }
 
     if (key === 'zip-current-category') {
-      handleDownloadZip(currentCategoryDownloadableResources, `LabelHub-${sanitizeFilename(activeCategoryMeta.label)}.zip`);
+      handleDownloadZip(currentCategoryDownloadableResources, `LabelHub-${sanitizeFilename(activeResourcePathLabel)}.zip`);
       return;
     }
 
@@ -2006,7 +2090,7 @@ export function DocsPlaceholder() {
                       <span>{activeResourcePathLabel}</span>
                       <small>{activeCategoryMeta.description}</small>
                     </div>
-                    <strong>{visibleResourceListItems.length}</strong>
+                    <strong>{visibleResourceListItems.filter((item) => item.type !== 'group').length}</strong>
                   </div>
                   <div className="landing-docs-resource-list landing-docs-resource-list-in-sidebar">
                     {visibleResourceListItems.map((item) => {
@@ -2023,7 +2107,7 @@ export function DocsPlaceholder() {
                           <button
                             key={item.id}
                             type="button"
-                            className="landing-docs-resource landing-docs-folder"
+                            className={`landing-docs-resource landing-docs-folder${activeResource.folderPath?.[0] === item.path[0] ? ' is-active' : ''}`}
                             onClick={() => enterDocsFolder(item.path)}
                           >
                             <span className="landing-docs-resource-icon" aria-hidden="true">
@@ -2031,7 +2115,7 @@ export function DocsPlaceholder() {
                             </span>
                             <span className="landing-docs-resource-text">
                               <strong>{item.label}</strong>
-                              <span className="landing-docs-resource-badge">{item.count} 项</span>
+                              <span className="landing-docs-resource-badge">{item.count} 张截图</span>
                             </span>
                           </button>
                         );
@@ -2176,6 +2260,10 @@ export function DocsPlaceholder() {
                   markdownScrollTarget={docsMarkdownScrollTarget}
                   onActiveMarkdownHeadingChange={setActiveMarkdownHeadingFromScroll}
                   onStartPreview={startDocsPreview}
+                  onDownloadArchive={(resourceId) => {
+                    const archive = docsResources.find((resource) => resource.id === resourceId && resource.kind === 'archive');
+                    if (archive) handleDownloadResource(archive);
+                  }}
                   onCancelPreview={() => cancelDocsPreview(activeResource.id)}
                   onStageChange={setDocsPreviewStage}
                   onPreviewSuccess={completeDocsPreview}
@@ -2304,6 +2392,7 @@ function DocsPreview({
   markdownScrollTarget,
   onActiveMarkdownHeadingChange,
   onStartPreview,
+  onDownloadArchive,
   onCancelPreview,
   onStageChange,
   onPreviewSuccess,
@@ -2317,6 +2406,7 @@ function DocsPreview({
   markdownScrollTarget?: DocsMarkdownScrollTarget | null;
   onActiveMarkdownHeadingChange?: (headingId: string) => void;
   onStartPreview: (resource: DocsResource) => void;
+  onDownloadArchive: (resourceId: string) => void;
   onCancelPreview: () => void;
   onStageChange: (resourceId: string, runId: number, stage: DocsPreviewStage) => void;
   onPreviewSuccess: (resourceId: string, runId: number, cache: DocsPreviewCache) => void;
@@ -2324,6 +2414,34 @@ function DocsPreview({
 }) {
   if (resource.status === 'missing') {
     return <MissingDocsPreview resource={resource} />;
+  }
+
+  // 图库和原始压缩包不经过 Markdown/Word 的手动解析流程。
+  if (resource.kind === 'gallery') {
+    return (
+      <DevelopmentProcessGallery
+        archives={docsResources.filter((item) => item.kind === 'archive' && item.fileUrl).map((item) => ({
+          id: item.id,
+          label: item.title.replace(/原 ZIP$/, '').trim(),
+          fileUrl: item.fileUrl!,
+          downloadName: item.downloadName ?? item.title,
+        }))}
+        onDownloadArchive={onDownloadArchive}
+      />
+    );
+  }
+
+  if (resource.kind === 'archive' && resource.fileUrl) {
+    return (
+      <div className="landing-docs-external-preview">
+        <FolderOutlined />
+        <h3>{resource.title}</h3>
+        <p>{resource.description}在线查看图片请返回“过程截图”。</p>
+        <button type="button" className="landing-docs-action-link" onClick={() => onDownloadArchive(resource.id)}>
+          <DownloadOutlined /> 下载原 ZIP
+        </button>
+      </div>
+    );
   }
 
   if (resource.kind === 'external' && resource.externalUrl) {
@@ -3829,7 +3947,8 @@ function MissingDocsPreview({ resource }: { resource: DocsResource }) {
 function getDocsResourceIcon(kind: DocsResourceKind) {
   if (kind === 'docx') return <FileWordOutlined />;
   if (kind === 'pdf') return <FilePdfOutlined />;
-  if (kind === 'image') return <PictureOutlined />;
+  if (kind === 'image' || kind === 'gallery') return <PictureOutlined />;
+  if (kind === 'archive') return <FolderOutlined />;
   if (kind === 'video') return <VideoCameraOutlined />;
   if (kind === 'external') return <ApiOutlined />;
   if (kind === 'missing') return <InfoCircleOutlined />;

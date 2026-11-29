@@ -53,7 +53,7 @@
 
 ### 可访问演示环境
 
-- 前端站点：<https://labelhub-5qonwgo2h42.qoder.zone/>；当前发布目标为 `0.1.7`，实际线上版本与提交以部署回执及用户验收为准。
+- 前端站点：<https://labelhub-5qonwgo2h42.qoder.zone/>；当前发布目标为 `0.1.8`，实际线上版本与提交以部署回执及用户验收为准。
 - 本机 WSL 后端 API：<https://qoder-labelhub.scuccs.me/labelhub/api>；数据库、Redis 与 Agent 仅在 Docker 网络内访问。
 - 本地前端默认地址：`http://localhost:5173`。
 - 本地后端默认地址：`http://127.0.0.1:8080`。
@@ -92,6 +92,11 @@
 
 用户随后选择通过 GitHub 交付源码：让 Qoder 拉取 `main`，从完整仓库在 `frontend/` 构建并发布，具体参数和核验步骤见 `docs/qoder-sites-frontend-release.md`。本机 `output/` 交接包与日志不推送，首次 ZIP 摘要继续保留为历史证据。
 
-### 0.1.7 发布提示
+### 0.1.7 发布提示（P584，历史）
 
-仓库已迁至 `https://github.com/Qiang0129/Qoder_competition`。本轮同步前端仓库跳转、公开文档中的仓库身份和前端包版本；Qoder 须从新仓库拉取交付回执的完整提交，将 `VITE_APP_VERSION` 同步为 `0.1.7`，从完整仓库重新构建并发布 `frontend/dist`。backend、两个 Agent 和数据库沿用既有部署，线上与业务验收由用户完成；具体构建参数及 Qoder 分工见 `docs/qoder-sites-frontend-release.md`。
+仓库已迁至 `https://github.com/Qiang0129/Qoder_competition`。该轮同步前端仓库跳转、公开文档中的仓库身份和前端包版本；Qoder 须从新仓库拉取交付回执的完整提交，将 `VITE_APP_VERSION` 同步为 `0.1.7`，从完整仓库重新构建并发布 `frontend/dist`。backend、两个 Agent 和数据库沿用既有部署，线上与业务验收由用户完成；具体构建参数及 Qoder 分工见 `docs/qoder-sites-frontend-release.md`。
+
+
+### 0.1.8 发布提示
+
+本轮前端增加文档中心“相关文档 → 过程截图”，统一浏览 31 张开发记录并下载两份原 ZIP。前端包及锁文件的应用版本更新为 `0.1.8`，依赖版本不变；Qoder 按 `docs/qoder-sites-frontend-release.md` 从新仓库拉取交付的完整提交，以 `VITE_APP_VERSION=0.1.8` 重新构建并发布 `frontend/dist`。仅发布前端，backend、两个 Agent 和数据库沿用既有部署；Qoder 回报实际部署提交、构建与部署结果及地址，线上页面和业务验收由用户完成。

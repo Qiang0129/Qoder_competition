@@ -51,7 +51,9 @@ submission/
     问题点归档.md          已发现问题与处理记录
 ```
 
-当前架构入口为仓库 [docs/LabelHub_frame.pdf](https://github.com/Qiang0129/Qoder_competition/blob/main/docs/LabelHub_frame.pdf)，文档中心以“系统架构图.pdf”提供直接预览和下载。前端构建需要完整仓库，保留 `frontend/`、`submission/`、`docs/LabelHub_frame.pdf` 和 `关于.md` 的相对关系。
+当前架构入口为仓库 [docs/LabelHub_frame.pdf](https://github.com/Qiang0129/Qoder_competition/blob/main/docs/LabelHub_frame.pdf)，文档中心以“系统架构图.pdf”提供直接预览和下载。前端构建需要完整仓库，保留 `frontend/`（含 `public/development-process/`）、`submission/`、`docs/LabelHub_frame.pdf`、`docs/QoderCN开发记录截图xhq.zip`、`docs/QoderCN开发记录截图zfr.zip` 和 `关于.md` 的相对关系。
+
+本轮前端目标版本为 `0.1.8`。文档中心“相关文档 → 过程截图”合并展示 31 张开发记录：xhq 28 张按原主题及编号排列，随后是 zfr 3 张。图片标注“xhq 开发过程”或“zfr 开发过程”，支持缩略图、大图翻页、缩放、适配宽度、长图完整滚动和单张原图下载；两份原 ZIP 保留字节原样，可单独下载。“打包当前目录”在过程截图目录中包含这两份原 ZIP，“打包全部资料”共 11 份文件，不再重复打包解压后的 PNG。截图是历史开发记录，界面、配置和账号状态以当前文档及实际部署为准。
 
 推荐阅读顺序：
 
