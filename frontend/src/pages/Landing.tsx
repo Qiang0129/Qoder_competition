@@ -518,7 +518,7 @@ const docsResources: DocsResource[] = [
     id: PROCESS_GALLERY_ID,
     category: 'related',
     title: '过程截图',
-    description: '两位开发人员的 31 张开发过程截图，合并浏览、在线放大并保留原始记录下载。',
+    description: `${DEVELOPMENT_SCREENSHOT_COUNT} 张开发过程截图，合并浏览、在线放大并保留原始记录下载。`,
     kind: 'gallery',
     status: 'available',
     badge: `${DEVELOPMENT_SCREENSHOT_COUNT} 张截图`,

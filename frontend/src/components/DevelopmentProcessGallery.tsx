@@ -134,8 +134,9 @@ export default function DevelopmentProcessGallery({
           <div className="development-process-gallery-summary">
             <div>
               <h3>开发过程截图</h3>
-              <p>{screenshots.length} 张记录，按原主题与编号顺序展示。点击截图查看完整原图。</p>
+              <p>{screenshots.length} 张记录，xq 截图在前，其后按原主题与编号顺序展示。点击截图查看完整原图。</p>
               <p>截图记录历史开发过程，界面与配置以当前系统为准。</p>
+              <p>两份原 ZIP 包含原有 31 张记录；新增 4 张 xq 截图可在大图中下载原图。</p>
             </div>
             <span className="development-process-gallery-count">{screenshots.length} 张</span>
           </div>

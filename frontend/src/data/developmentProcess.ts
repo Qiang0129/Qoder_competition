@@ -2,7 +2,7 @@
 export type DevelopmentScreenshot = {
   id: string;
   title: string;
-  author: 'xhq' | 'zfr';
+  author: 'xq' | 'xhq' | 'zfr';
   authorLabel: string;
   topic?: string;
   imagePath: string;
@@ -12,8 +12,52 @@ export type DevelopmentScreenshot = {
   downloadName: string;
 };
 
-// 保留压缩包的主题与编号顺序，两位开发人员的图片合并在同一图库。
+// 补充截图按 xq1 至 xq4 置顶，其后保留原压缩包的主题与编号顺序。
 export const DEVELOPMENT_SCREENSHOTS: readonly DevelopmentScreenshot[] = [
+  {
+    "id": "xq-01",
+    "title": "开发记录 1",
+    "author": "xq",
+    "authorLabel": "xq 开发过程",
+    "imagePath": "development-process/images/xq-01.png",
+    "thumbnailPath": "development-process/thumbnails/xq-01.webp",
+    "width": 786,
+    "height": 28065,
+    "downloadName": "xq1.png"
+  },
+  {
+    "id": "xq-02",
+    "title": "开发记录 2",
+    "author": "xq",
+    "authorLabel": "xq 开发过程",
+    "imagePath": "development-process/images/xq-02.png",
+    "thumbnailPath": "development-process/thumbnails/xq-02.webp",
+    "width": 776,
+    "height": 28085,
+    "downloadName": "xq2.png"
+  },
+  {
+    "id": "xq-03",
+    "title": "开发记录 3",
+    "author": "xq",
+    "authorLabel": "xq 开发过程",
+    "imagePath": "development-process/images/xq-03.png",
+    "thumbnailPath": "development-process/thumbnails/xq-03.webp",
+    "width": 786,
+    "height": 28092,
+    "downloadName": "xq3.png"
+  },
+  {
+    "id": "xq-04",
+    "title": "开发记录 4",
+    "author": "xq",
+    "authorLabel": "xq 开发过程",
+    "imagePath": "development-process/images/xq-04.png",
+    "thumbnailPath": "development-process/thumbnails/xq-04.webp",
+    "width": 778,
+    "height": 5435,
+    "downloadName": "xq4.png"
+  },
   {
     "id": "xhq-01",
     "title": "项目历史会话列表与版本信息",
