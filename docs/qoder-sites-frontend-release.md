@@ -1,6 +1,6 @@
-# 从 GitHub 发布 Qoder Sites 前端 0.1.6
+# 从 GitHub 发布 Qoder Sites 前端 0.1.7
 
-本机 WSL backend 已上线 0.1.6，两个 Agent 保持 0.1.5；本次只需让 Qoder 从 GitHub 拉取代码并重新打包发布前端，无需执行数据库迁移或重建 WSL 服务。
+当前前端发布目标为 `0.1.7`，仓库已迁至 `Qiang0129/Qoder_competition`。本轮只更新前端仓库入口、公开文档链接与前端版本；backend 沿用此前 `0.1.6`、两个 Agent 沿用 `0.1.5` 的发布分工，实际运行状态以部署回执为准。无需执行数据库迁移或重建 WSL 服务。
 
 Qoder 运行在另一台电脑，与当前开发机不共享磁盘或工作区。发布前由开发端将本轮源码、PDF 等静态资源及说明完整提交并推送 GitHub，核对远程提交后，再交付包含仓库 URL、分支、真实完整提交号、构建参数和部署要求的 Qoder 提示词。提示词只使用仓库相对路径，不要求 Qoder 读取本机盘符路径、未提交修改、`output/` 或代为提交当前开发机的文件；尚未推送的改动不能按旧 `main` 直接发布。
 
@@ -8,7 +8,7 @@ Qoder 运行在另一台电脑，与当前开发机不共享磁盘或工作区�
 
 ## 拉取与构建
 
-- 仓库：<https://github.com/Qiang0129/ByteDance_competition>
+- 仓库：<https://github.com/Qiang0129/Qoder_competition>
 - 分支：`main`。部署前确认已拉取本轮提交，具体提交号以交付消息及 GitHub 分支记录为准。
 - 使用完整仓库，保留 `frontend/`、`submission/`、`docs/LabelHub_frame.pdf`、`关于.md` 的相对路径；文档中心会读取仓库级公开文档和 PDF，不能只复制 `frontend/`。
 - npm 命令工作目录为 `frontend/`，运行环境使用 Node.js 22.22.0，依赖按 `package-lock.json` 锁定，无需升级。
@@ -32,16 +32,26 @@ npm run build
 | --- | --- |
 | `VITE_APP_BASE_PATH` | `/` |
 | `VITE_API_BASE_URL` | `https://qoder-labelhub.scuccs.me/labelhub/api` |
-| `VITE_APP_VERSION` | `0.1.6` |
+| `VITE_APP_VERSION` | `0.1.7` |
 | `VITE_TURNSTILE_SITE_KEY` | `0x4AAAAAAENC14CgLSJUE7mr` |
 
-SiteKey 是当前站点公开标识。模型 API Key、Turnstile Secret、Tunnel token 和数据库口令继续保留在 WSL，不进入前端环境变量或仓库。已有平台配置若包含旧的 `VITE_APP_VERSION`，须同步为 0.1.6；代码会优先采用该环境变量。
+SiteKey 是当前站点公开标识。模型 API Key、Turnstile Secret、Tunnel token 和数据库口令继续保留在 WSL，不进入前端环境变量或仓库。已有平台配置若包含旧的 `VITE_APP_VERSION`，须同步为 `0.1.7`；代码会优先采用该环境变量，保留旧值会覆盖新的包版本。
 
 使用前端 Dockerfile 时，将表中四项通过同名 `--build-arg` 显式传入。Dockerfile 默认的 `/labelhub/` 和 `/labelhub/api` 面向传统同机部署，不适用于当前 Qoder 根路径站点；通过 npm 构建时使用平台构建环境变量即可。
 
 沿用 `https://labelhub-5qonwgo2h42.qoder.zone/`、HTTPS、当前 Turnstile 主机设置和单页应用路由回退。API 地址、后端服务、数据库及数据卷不因前端发布改变。
 
-## 本次代码与验收
+## 本轮 0.1.7 迁址与验收
+
+公共页脚的作者链接与文档中心的 GitHub 按钮、提交 README 的源码和资料链接统一指向新仓库 `https://github.com/Qiang0129/Qoder_competition`。前端 `package.json` 与锁文件根包版本同步为 `0.1.7`，依赖版本保持不变；后端接口、API 服务地址、认证和数据不变。
+
+Qoder 拉取前应将平台的仓库来源更新为新地址；已有本地部署副本可先执行 `git remote set-url origin https://github.com/Qiang0129/Qoder_competition.git`，再按前述步骤拉取目标提交。平台须同时将 `VITE_APP_VERSION` 改为 `0.1.7` 并重新构建，不能只修改 Git 仓库来源或复用旧静态产物。
+
+发布后由用户确认页面显示 `v0.1.7`，公共页脚的作者链接和文档中心的 GitHub 按钮指向新仓库，README 预览与下载中的源码和资料链接均使用新地址；桌面与手机页面沿用现有布局。Swagger/OpenAPI 继续指向既有 API 服务。Qoder 只回报实际部署提交、构建与部署结果和访问地址，不承担线上交互或业务验收。
+
+本轮本地验证结果以阶段实现 P584 和交付回执为准；下文保留 0.1.6 的历史变更与验证边界，不表示这些历史业务测试在本轮重新执行。
+
+## 0.1.6 初版代码与验收（历史）
 
 本次提交包含末题“完成标注”、正式提交进度、待办定位恢复编辑、同标签页同登录会话的串行保存与离开重进保护、390px 顶部操作换行，以及模型列表请求的 `configId` 修复。前端 34 项测试、TypeScript 检查和生产构建此前已通过；浏览器业务与明暗响应式验收共 160 条断言通过，具体范围见 [0.1.6 发布记录](release-0.1.6-qoder-sites.md)。
 
@@ -52,7 +62,7 @@ SiteKey 是当前站点公开标识。模型 API Key、Turnstile Secret、Tunnel
 3. 修改草稿恢复后能继续输入，修改未重提会降低正式完成数；390px 手机端明暗主题的“重新修改”“退出”“完成标注”完整可用。
 4. 编辑已有非启用模型配置获取模型时，实际请求携带该配置的 `configId`。验收不需要发送或展示真实 API Key。
 
-## 产物与验证边界
+## 0.1.6 初版产物与验证边界（历史）
 
 此前本地 ZIP、产物脚本名及 SHA256 对应首次冻结的公开资料。为支持 GitHub 交付追加了阶段与发布说明，首页嵌入文档发生变化，因此从 GitHub 重新构建的脚本名和摘要可以不同；业务源码和版本仍为已验证的 0.1.6，不应以首次 ZIP 的脚本名作为新构建的唯一判断。
 

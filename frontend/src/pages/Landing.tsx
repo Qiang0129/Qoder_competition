@@ -873,7 +873,7 @@ function LandingFooter() {
           设计与开发由{' '}
           <a
             className="landing-footer-link"
-            href="https://github.com/Qiang0129/ByteDance_competition"
+            href="https://github.com/Qiang0129/Qoder_competition"
             target="_blank"
             rel="noreferrer"
           >
@@ -1911,7 +1911,7 @@ export function DocsPlaceholder() {
               </button>
               <a
                 className="landing-docs-hero-action"
-                href="https://github.com/Qiang0129/ByteDance_competition"
+                href="https://github.com/Qiang0129/Qoder_competition"
                 target="_blank"
                 rel="noreferrer"
               >

@@ -1,6 +1,6 @@
 # LabelHub 数据标注平台提交说明
 
-本文是 LabelHub 比赛提交包与网页文档中心的入口说明，面向评审、验收和交付人员，按仓库当前实现维护。实际交付基线以完整 Git 提交 SHA 和部署回执为准；本地开发启动见 [根 README](https://github.com/Qiang0129/ByteDance_competition/blob/main/README.md)。
+本文是 LabelHub 比赛提交包与网页文档中心的入口说明，面向评审、验收和交付人员，按仓库当前实现维护。实际交付基线以完整 Git 提交 SHA 和部署回执为准；本地开发启动见 [根 README](https://github.com/Qiang0129/Qoder_competition/blob/main/README.md)。
 
 文中的资料链接指向 GitHub 仓库文件；在网页内直接预览或下载资料，请使用文档中心目录。
 
@@ -26,8 +26,8 @@ LabelHub 将任务配置、数据导入、动态表单、多人标注、AI 预�
 
 | 路线 | 组成与发布入口 |
 | --- | --- |
-| Qoder Sites 托管前端 | 托管 `frontend/dist`，通过公开构建参数连接既有后端；见 [Qoder 前端发布说明](https://github.com/Qiang0129/ByteDance_competition/blob/main/docs/qoder-sites-frontend-release.md) |
-| Docker Compose 完整部署 | 编排 backend、agent、agent-zfr、MySQL、Redis、前端及网关，由部署入口提供 HTTPS；见 [完整部署指南](https://github.com/Qiang0129/ByteDance_competition/blob/main/docs/deployment-labelhub.md) |
+| Qoder Sites 托管前端 | 托管 `frontend/dist`，通过公开构建参数连接既有后端；见 [Qoder 前端发布说明](https://github.com/Qiang0129/Qoder_competition/blob/main/docs/qoder-sites-frontend-release.md) |
+| Docker Compose 完整部署 | 编排 backend、agent、agent-zfr、MySQL、Redis、前端及网关，由部署入口提供 HTTPS；见 [完整部署指南](https://github.com/Qiang0129/Qoder_competition/blob/main/docs/deployment-labelhub.md) |
 
 实际访问地址、已部署提交、迁移版本、模型和邮件可用性，以对应环境的配置、部署回执及现场验收为准。历史发布记录用于追溯，不作为当前运行状态的证明。
 
@@ -51,15 +51,15 @@ submission/
     问题点归档.md          已发现问题与处理记录
 ```
 
-当前架构入口为仓库 [docs/LabelHub_frame.pdf](https://github.com/Qiang0129/ByteDance_competition/blob/main/docs/LabelHub_frame.pdf)，文档中心以“系统架构图.pdf”提供直接预览和下载。前端构建需要完整仓库，保留 `frontend/`、`submission/`、`docs/LabelHub_frame.pdf` 和 `关于.md` 的相对关系。
+当前架构入口为仓库 [docs/LabelHub_frame.pdf](https://github.com/Qiang0129/Qoder_competition/blob/main/docs/LabelHub_frame.pdf)，文档中心以“系统架构图.pdf”提供直接预览和下载。前端构建需要完整仓库，保留 `frontend/`、`submission/`、`docs/LabelHub_frame.pdf` 和 `关于.md` 的相对关系。
 
 推荐阅读顺序：
 
 1. 本 README：了解系统范围、角色和交付边界。
-2. [系统架构图](https://github.com/Qiang0129/ByteDance_competition/blob/main/docs/LabelHub_frame.pdf)、[基础技术文档](https://github.com/Qiang0129/ByteDance_competition/blob/main/submission/%E7%9B%B8%E5%85%B3%E6%96%87%E6%A1%A3/%E5%9F%BA%E7%A1%80%E6%8A%80%E6%9C%AF%E6%96%87%E6%A1%A3.docx)和 [关键技术点](https://github.com/Qiang0129/ByteDance_competition/blob/main/submission/%E7%9B%B8%E5%85%B3%E6%96%87%E6%A1%A3/%E5%85%B3%E9%94%AE%E6%8A%80%E6%9C%AF%E7%82%B9.md)：理解架构、机制与源码依据。
-3. [接口文档](https://github.com/Qiang0129/ByteDance_competition/blob/main/submission/API%E6%96%87%E6%A1%A3/%E6%8E%A5%E5%8F%A3%E6%96%87%E6%A1%A3.md)：了解接口分组和前后端联调边界。
-4. [演示说明](https://github.com/Qiang0129/ByteDance_competition/blob/main/submission/%E6%BC%94%E7%A4%BA%E8%AF%B4%E6%98%8E.md)：选择验收路线。
-5. [阶段计划](https://github.com/Qiang0129/ByteDance_competition/blob/main/submission/%E7%9B%B8%E5%85%B3%E6%96%87%E6%A1%A3/%E9%98%B6%E6%AE%B5%E8%AE%A1%E5%88%92.md)、[阶段实现](https://github.com/Qiang0129/ByteDance_competition/blob/main/submission/%E7%9B%B8%E5%85%B3%E6%96%87%E6%A1%A3/%E9%98%B6%E6%AE%B5%E5%AE%9E%E7%8E%B0.md)和 [问题归档](https://github.com/Qiang0129/ByteDance_competition/blob/main/submission/%E7%9B%B8%E5%85%B3%E6%96%87%E6%A1%A3/%E9%97%AE%E9%A2%98%E7%82%B9%E5%BD%92%E6%A1%A3.md)：追溯功能演进与问题处理。
+2. [系统架构图](https://github.com/Qiang0129/Qoder_competition/blob/main/docs/LabelHub_frame.pdf)、[基础技术文档](https://github.com/Qiang0129/Qoder_competition/blob/main/submission/%E7%9B%B8%E5%85%B3%E6%96%87%E6%A1%A3/%E5%9F%BA%E7%A1%80%E6%8A%80%E6%9C%AF%E6%96%87%E6%A1%A3.docx)和 [关键技术点](https://github.com/Qiang0129/Qoder_competition/blob/main/submission/%E7%9B%B8%E5%85%B3%E6%96%87%E6%A1%A3/%E5%85%B3%E9%94%AE%E6%8A%80%E6%9C%AF%E7%82%B9.md)：理解架构、机制与源码依据。
+3. [接口文档](https://github.com/Qiang0129/Qoder_competition/blob/main/submission/API%E6%96%87%E6%A1%A3/%E6%8E%A5%E5%8F%A3%E6%96%87%E6%A1%A3.md)：了解接口分组和前后端联调边界。
+4. [演示说明](https://github.com/Qiang0129/Qoder_competition/blob/main/submission/%E6%BC%94%E7%A4%BA%E8%AF%B4%E6%98%8E.md)：选择验收路线。
+5. [阶段计划](https://github.com/Qiang0129/Qoder_competition/blob/main/submission/%E7%9B%B8%E5%85%B3%E6%96%87%E6%A1%A3/%E9%98%B6%E6%AE%B5%E8%AE%A1%E5%88%92.md)、[阶段实现](https://github.com/Qiang0129/Qoder_competition/blob/main/submission/%E7%9B%B8%E5%85%B3%E6%96%87%E6%A1%A3/%E9%98%B6%E6%AE%B5%E5%AE%9E%E7%8E%B0.md)和 [问题归档](https://github.com/Qiang0129/Qoder_competition/blob/main/submission/%E7%9B%B8%E5%85%B3%E6%96%87%E6%A1%A3/%E9%97%AE%E9%A2%98%E7%82%B9%E5%BD%92%E6%A1%A3.md)：追溯功能演进与问题处理。
 
 ## 4. 系统角色与业务闭环
 
@@ -176,7 +176,7 @@ AI Reviewer 是 Web 角色，预审 Agent 是独立机器服务，两者职责�
 - 标注助手：会话、SSE、上下文刷新、澄清、建议确认、历史与规范；内部接口受服务令牌和对象权限控制。
 - 文件：附件与导出下载、导出下载确认。
 
-详细契约见 [接口文档](https://github.com/Qiang0129/ByteDance_competition/blob/main/submission/API%E6%96%87%E6%A1%A3/%E6%8E%A5%E5%8F%A3%E6%96%87%E6%A1%A3.md)、当前 Controller、Swagger/OpenAPI 和 `frontend/src/api/`。AI 预审与标注助手专题分别见 [预审索引](https://github.com/Qiang0129/ByteDance_competition/blob/main/docs/ai-review/README.md)和 [助手索引](https://github.com/Qiang0129/ByteDance_competition/blob/main/docs/agent-extension/README.md)。
+详细契约见 [接口文档](https://github.com/Qiang0129/Qoder_competition/blob/main/submission/API%E6%96%87%E6%A1%A3/%E6%8E%A5%E5%8F%A3%E6%96%87%E6%A1%A3.md)、当前 Controller、Swagger/OpenAPI 和 `frontend/src/api/`。AI 预审与标注助手专题分别见 [预审索引](https://github.com/Qiang0129/Qoder_competition/blob/main/docs/ai-review/README.md)和 [助手索引](https://github.com/Qiang0129/Qoder_competition/blob/main/docs/agent-extension/README.md)。
 
 ## 8. 部署后验收建议
 
@@ -211,7 +211,7 @@ docker compose --env-file .env ps
 docker compose --env-file .env logs --tail=120 backend agent agent-zfr
 ```
 
-首次初始化、已有库升级和含迁移更新按 [完整部署指南](https://github.com/Qiang0129/ByteDance_competition/blob/main/docs/deployment-labelhub.md)执行。Qoder 前端发布按 [前端发布说明](https://github.com/Qiang0129/ByteDance_competition/blob/main/docs/qoder-sites-frontend-release.md)使用 Node.js 22.22.0，在 `frontend/` 执行 `npm ci --no-audit --no-fund`、`npm run build`，发布 `frontend/dist`。
+首次初始化、已有库升级和含迁移更新按 [完整部署指南](https://github.com/Qiang0129/Qoder_competition/blob/main/docs/deployment-labelhub.md)执行。Qoder 前端发布按 [前端发布说明](https://github.com/Qiang0129/Qoder_competition/blob/main/docs/qoder-sites-frontend-release.md)使用 Node.js 22.22.0，在 `frontend/` 执行 `npm ci --no-audit --no-fund`、`npm run build`，发布 `frontend/dist`。
 
 本文件、技术 Markdown、Word 与架构 PDF 都参与前端资源构建。更新提交资料后必须重新构建，不能复用旧静态包；普通前端文档更新不需要操作数据库、迁移或后端进程。
 

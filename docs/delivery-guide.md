@@ -53,12 +53,12 @@
 
 ### 可访问演示环境
 
-- 已发布前端：<https://labelhub-5qonwgo2h42.qoder.zone/>（本轮开始核对为 `0.1.5`；`0.1.6` 完成标注及模型列表配置 ID 修复需经 Qoder Sites 发布）。
+- 前端站点：<https://labelhub-5qonwgo2h42.qoder.zone/>；当前发布目标为 `0.1.7`，实际线上版本与提交以部署回执及用户验收为准。
 - 本机 WSL 后端 API：<https://qoder-labelhub.scuccs.me/labelhub/api>；数据库、Redis 与 Agent 仅在 Docker 网络内访问。
 - 本地前端默认地址：`http://localhost:5173`。
 - 本地后端默认地址：`http://127.0.0.1:8080`。
 - Swagger UI 默认地址：`http://127.0.0.1:8080/swagger-ui/index.html`。
-- 当前 WSL backend 已发布 `0.1.6`，两个 Agent 保持 `0.1.5`，前端交接见 `docs/release-0.1.6-qoder-sites.md`；`0.1.5` 网络及安全修复和 `0.1.4` 迁移历史保留在对应发布记录。
+- 当前 WSL backend 已发布 `0.1.6`，两个 Agent 保持 `0.1.5`，当前前端交接见 `docs/qoder-sites-frontend-release.md`；`0.1.6` 后端及前端初版、`0.1.5` 网络及安全修复和 `0.1.4` 迁移历史保留在对应发布记录。
 
 ### API 文档
 
@@ -79,7 +79,7 @@
 
 - 原 `docs/architecture.md`、`docs/state-machine.md`、`docs/api-docs.md`、`docs/demo-script.md` 已删除，不再保留占位文件；对应内容分别由 `基础技术文档.docx`、源码、`接口文档.md` 和 `submission/演示说明.md` 覆盖。
 - 技术说明以 `基础技术文档.docx`、`关键技术点.md`、`submission/README.md`、`接口文档.md` 和源码为准。
-- 传统同机部署以 `docs/deployment-labelhub.md`、`infra/docker-compose.yml`、`infra/env.example` 和 `infra/nginx.conf` 为准；Qoder Sites 前端加 WSL 本机后端的最新发布记录见 `docs/release-0.1.6-qoder-sites.md`。
+- 传统同机部署以 `docs/deployment-labelhub.md`、`infra/docker-compose.yml`、`infra/env.example` 和 `infra/nginx.conf` 为准；Qoder Sites 当前前端发布步骤见 `docs/qoder-sites-frontend-release.md`；WSL 后端 `0.1.6` 的历史发布记录见 `docs/release-0.1.6-qoder-sites.md`。
 
 
 ### 0.1.5 发布提示
@@ -91,3 +91,7 @@
 本轮已发布 WSL backend `0.1.6`，新增本人当前已领取作业的只读正式提交进度接口；两个 Agent 无业务变更，继续使用 `0.1.5`，数据库不执行迁移。前端 `0.1.6` 增加末题“完成标注”、修改草稿待办定位及保存并发保护，需同步交接源码或静态产物后发布 Qoder Sites。该功能不自动批量送审；仍须逐题提交，锁定题的未提交修改需要联系管理员。完整验证、产物和回退方式见 `docs/release-0.1.6-qoder-sites.md`。
 
 用户随后选择通过 GitHub 交付源码：让 Qoder 拉取 `main`，从完整仓库在 `frontend/` 构建并发布，具体参数和核验步骤见 `docs/qoder-sites-frontend-release.md`。本机 `output/` 交接包与日志不推送，首次 ZIP 摘要继续保留为历史证据。
+
+### 0.1.7 发布提示
+
+仓库已迁至 `https://github.com/Qiang0129/Qoder_competition`。本轮同步前端仓库跳转、公开文档中的仓库身份和前端包版本；Qoder 须从新仓库拉取交付回执的完整提交，将 `VITE_APP_VERSION` 同步为 `0.1.7`，从完整仓库重新构建并发布 `frontend/dist`。backend、两个 Agent 和数据库沿用既有部署，线上与业务验收由用户完成；具体构建参数及 Qoder 分工见 `docs/qoder-sites-frontend-release.md`。
