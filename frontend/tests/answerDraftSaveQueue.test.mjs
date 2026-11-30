@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAnswerDraftSaveQueue, createAnswerDraftSaveRuntime } from '../src/pages/labeler/answerDraftSaveQueue.ts';
+import { createAnswerDraftSaveQueue, createAnswerDraftSaveRuntime, safeDeepClone } from '../src/pages/labeler/answerDraftSaveQueue.ts';
 
 function deferred() {
   let resolve;
@@ -412,4 +412,45 @@ test('会话在排空等待期间失效时返回失败，退出后恢复相同�
   await settledRejected;
   await newPage.enqueue(snapshot(3));
   await newPage.drain(snapshot());
+});
+
+test('含 tags、multi-choice、file-upload 的 Proxy 响应式数组字段可安全入队并冻结快照', async () => {
+  const first = deferred();
+  const writes = [];
+  const queue = createAnswerDraftSaveQueue(async (value) => {
+    if (value.revision === 1) await first.promise;
+    writes.push(value);
+  });
+
+  const reactiveTags = new Proxy(['质量高', '需复核'], {});
+  const reactiveMultiChoice = new Proxy(['opt_a', 'opt_c'], {});
+  const reactiveFileItem = new Proxy({ uid: 'f-1', name: 'sample.png', url: '/files/sample.png' }, {});
+  const reactiveFiles = new Proxy([reactiveFileItem], {});
+
+  queue.enqueue(snapshot(1));
+  const pending = queue.enqueue(snapshot(2, {
+    answer: {
+      tags: reactiveTags,
+      multi_choice: reactiveMultiChoice,
+      file_upload: reactiveFiles,
+      extraFn: () => 'ignored',
+    },
+  }));
+
+  // 入队后再修改原始响应式数组和对象，不应污染已冻结的草稿快照
+  reactiveTags.push('后续新增');
+  reactiveMultiChoice.pop();
+  reactiveFileItem.name = 'changed.png';
+  first.resolve();
+  await pending;
+
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[1].answer, {
+    tags: ['质量高', '需复核'],
+    multi_choice: ['opt_a', 'opt_c'],
+    file_upload: [{ uid: 'f-1', name: 'sample.png', url: '/files/sample.png' }],
+  });
+  // 结果应是纯对象，可被原生 structuredClone 再次克隆
+  assert.deepEqual(structuredClone(writes[1].answer), writes[1].answer);
+  assert.deepEqual(safeDeepClone({ tags: reactiveTags }), { tags: ['质量高', '需复核', '后续新增'] });
 });

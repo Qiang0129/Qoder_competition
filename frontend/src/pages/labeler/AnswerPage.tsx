@@ -42,7 +42,7 @@ import {
 } from '../../modules/schema';
 import LabelerAssistantPanel from './LabelerAssistantPanel';
 import { mergeDraft, sameAnswerValues, snapshotDraft } from './assistantDraftGuard';
-import { createAnswerDraftSaveRuntime } from './answerDraftSaveQueue';
+import { createAnswerDraftSaveRuntime, safeDeepClone } from './answerDraftSaveQueue';
 import type { AnswerDraftSaveSnapshot } from './answerDraftSaveQueue';
 import { checkAnswerCompletion, isAssignmentSubmissionProgress, isCurrentAnswerPageContext, isCurrentSavedDraft, submissionProgressPercent } from './answerCompletion';
 import type { AnswerPageContext } from './answerCompletion';
@@ -568,7 +568,7 @@ export default function AnswerPage() {
           revision: draftRevisionRef.current,
         })) {
         const updatedAt = new Date().toISOString();
-        const updated = { ...itemRef.current, draft: { answerJson: structuredClone(snapshot.answer), updatedAt } };
+        const updated = { ...itemRef.current, draft: { answerJson: safeDeepClone(snapshot.answer), updatedAt } };
         itemRef.current = updated;
         dirtyRef.current = false;
         setItem(updated);

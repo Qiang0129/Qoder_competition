@@ -13,8 +13,42 @@ export interface AssistantDraftChange {
   remove?: boolean;
 }
 
+function safeClone<T>(value: T): T {
+  try {
+    return structuredClone(value);
+  } catch {
+    return clonePlainValue(value) as T;
+  }
+}
+
+function clonePlainValue(value: unknown, seen = new WeakMap<object, unknown>()): unknown {
+  if (value === null || typeof value !== 'object') {
+    return typeof value === 'function' || typeof value === 'symbol' ? undefined : value;
+  }
+  if (value instanceof Date) return new Date(value.getTime());
+  if (value instanceof RegExp) return new RegExp(value.source, value.flags);
+  if (seen.has(value)) return seen.get(value);
+  if (Array.isArray(value)) {
+    const result: unknown[] = [];
+    seen.set(value, result);
+    for (let i = 0; i < value.length; i += 1) {
+      result[i] = clonePlainValue(value[i], seen);
+    }
+    return result;
+  }
+  const result: Record<string, unknown> = {};
+  seen.set(value, result);
+  for (const [key, entry] of Object.entries(value)) {
+    const cloned = clonePlainValue(entry, seen);
+    if (cloned !== undefined) {
+      result[key] = cloned;
+    }
+  }
+  return result;
+}
+
 export function snapshotDraft(value: AssistantDraftSnapshot): AssistantDraftSnapshot {
-  return structuredClone(value);
+  return safeClone(value);
 }
 
 function canonical(value: unknown): string {
@@ -46,7 +80,7 @@ export function mergeDraft(current: AssistantDraftSnapshot, expected: AssistantD
   for (const change of changes) {
     if (['__proto__', 'constructor', 'prototype'].includes(change.fieldPath)) return null;
     if (change.remove) delete next.values[change.fieldPath];
-    else next.values[change.fieldPath] = structuredClone(change.value);
+    else next.values[change.fieldPath] = safeClone(change.value);
   }
   next.version++;
   return next;

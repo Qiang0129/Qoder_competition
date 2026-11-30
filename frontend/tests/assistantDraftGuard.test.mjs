@@ -30,3 +30,25 @@ test('manual edits after application prevent undo and prototype keys cannot be a
   assert.equal(mergeDraft(before, snapshotDraft(before), [{ fieldPath: '__proto__', value: 'bad' }]), null);
   assert.equal(matchesDraft(before, undefined), false);
 });
+
+test('snapshotDraft and mergeDraft safely clone Proxy-wrapped array and file fields', () => {
+  const tagsProxy = new Proxy(['tagA', 'tagB'], {});
+  const filesProxy = new Proxy([new Proxy({ name: 'doc.pdf', url: '/api/files/1' }, {})], {});
+  const reactiveDraft = {
+    ...base(),
+    values: {
+      tags: tagsProxy,
+      multi_choice: new Proxy(['a', 'b'], {}),
+      file_upload: filesProxy,
+    },
+  };
+  const snap = snapshotDraft(reactiveDraft);
+  tagsProxy.push('tagC');
+  assert.deepEqual(snap.values.tags, ['tagA', 'tagB']);
+  assert.deepEqual(snap.values.file_upload, [{ name: 'doc.pdf', url: '/api/files/1' }]);
+
+  const merged = mergeDraft(snap, snapshotDraft(snap), [
+    { fieldPath: 'tags', value: new Proxy(['tagX'], {}) },
+  ]);
+  assert.deepEqual(merged.values.tags, ['tagX']);
+});

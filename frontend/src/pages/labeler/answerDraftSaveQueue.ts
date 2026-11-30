@@ -16,6 +16,44 @@ function saveIdentityKey(identity: AnswerDraftSaveIdentity): string {
 }
 
 /**
+ * 安全深拷贝，避免 Formily 响应式 Proxy 或不可克隆字段触发 structuredClone DataCloneError。
+ * 优先使用原生 structuredClone；遇到不可克隆对象时降级为递归提取纯数据结构。
+ */
+export function safeDeepClone<T>(value: T): T {
+  try {
+    return structuredClone(value);
+  } catch {
+    return clonePlainValue(value) as T;
+  }
+}
+
+function clonePlainValue(value: unknown, seen = new WeakMap<object, unknown>()): unknown {
+  if (value === null || typeof value !== 'object') {
+    return typeof value === 'function' || typeof value === 'symbol' ? undefined : value;
+  }
+  if (value instanceof Date) return new Date(value.getTime());
+  if (value instanceof RegExp) return new RegExp(value.source, value.flags);
+  if (seen.has(value)) return seen.get(value);
+  if (Array.isArray(value)) {
+    const result: unknown[] = [];
+    seen.set(value, result);
+    for (let i = 0; i < value.length; i += 1) {
+      result[i] = clonePlainValue(value[i], seen);
+    }
+    return result;
+  }
+  const result: Record<string, unknown> = {};
+  seen.set(value, result);
+  for (const [key, entry] of Object.entries(value)) {
+    const cloned = clonePlainValue(entry, seen);
+    if (cloned !== undefined) {
+      result[key] = cloned;
+    }
+  }
+  return result;
+}
+
+/**
  * 同一答题页的草稿请求共用单路队列，保证旧草稿先落库、新草稿后落库。
  * 保存失败仍返回给调用方；内部恢复链路只让后续重试继续，不把失败伪装成成功。
  */
@@ -30,7 +68,7 @@ export function createAnswerDraftSaveQueue(save: (snapshot: AnswerDraftSaveSnaps
     const existing = inFlight.get(key);
     if (existing) return existing;
 
-    const frozen = structuredClone(snapshot);
+    const frozen = safeDeepClone(snapshot);
     const work = tail.catch(() => undefined).then(() => save(frozen));
     tail = work;
     inFlight.set(key, work);

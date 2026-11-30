@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Space, Tabs } from 'antd';
 import { createForm, onFormValuesChange } from '@formily/core';
+import { toJS } from '@formily/reactive';
 import { createSchemaField, FormProvider } from '@formily/react';
 
 import type { SchemaField } from '../../types/schema';
@@ -38,6 +39,14 @@ export interface LabelHubFormRendererProps {
   onSubmit?: (value: Record<string, unknown>) => void | Promise<void>;
 }
 
+function unwrapFormValues(values: unknown): Record<string, unknown> {
+  const plain = toJS(values);
+  if (plain && typeof plain === 'object' && !Array.isArray(plain)) {
+    return { ...(plain as Record<string, unknown>) };
+  }
+  return {};
+}
+
 export function LabelHubFormRenderer({
   schema,
   tabs,
@@ -62,7 +71,7 @@ export function LabelHubFormRenderer({
         effects() {
           onFormValuesChange((currentForm) => {
             if (suppressChangeRef.current) return;
-            onChangeRef.current?.({ ...(currentForm.values as Record<string, unknown>) });
+            onChangeRef.current?.(unwrapFormValues(currentForm.values));
           });
         },
       }),
@@ -84,8 +93,8 @@ export function LabelHubFormRenderer({
       suppressChangeRef.current = true;
       form.setValues(nextValuesPatch, 'merge');
       const nextValues = {
-        ...(form.values as Record<string, unknown>),
-        ...nextValuesPatch,
+        ...unwrapFormValues(form.values),
+        ...unwrapFormValues(nextValuesPatch),
       };
       onChangeRef.current?.(nextValues);
       queueMicrotask(() => {
@@ -284,7 +293,7 @@ export function LabelHubFormRenderer({
               <Button
                 type="primary"
                 disabled={readonly}
-                onClick={() => void onSubmit({ ...(form.values as Record<string, unknown>) })}
+                onClick={() => void onSubmit(unwrapFormValues(form.values))}
               >
                 {readonly ? '已锁定' : submitText}
               </Button>
