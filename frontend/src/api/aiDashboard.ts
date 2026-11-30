@@ -10,6 +10,7 @@
  */
 
 import { apiRequest } from './client';
+import { repairUtf8Mojibake } from '../utils/textEncoding';
 import type {
   AiDailyTrend,
   AiDashboardKpi,
@@ -64,9 +65,14 @@ export const aiDashboardApi = {
   },
 
   /** 按规则或任务分组的质量指标 */
-  getQualityGroups(groupBy: AiQualityGroupBy, params: AiQualityQuery = {}): Promise<AiQualityGroup[]> {
-    return apiRequest<AiQualityGroup[]>(
+  async getQualityGroups(groupBy: AiQualityGroupBy, params: AiQualityQuery = {}): Promise<AiQualityGroup[]> {
+    const groups = await apiRequest<AiQualityGroup[]>(
       `/ai-review/dashboard/quality/groups${buildQualityQuery({ ...params, groupBy })}`,
     );
+    return (groups ?? []).map((group) => {
+      if (!group.groupName) return group;
+      const repaired = repairUtf8Mojibake(group.groupName);
+      return repaired === group.groupName ? group : { ...group, groupName: repaired };
+    });
   },
 };

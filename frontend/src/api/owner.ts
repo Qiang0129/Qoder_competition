@@ -1,4 +1,5 @@
 import { apiRequest } from './client';
+import { repairUtf8Mojibake } from '../utils/textEncoding';
 import type {
   AssignableLabeler,
   CreateOwnerTaskRequest,
@@ -8,34 +9,51 @@ import type {
   PageResult,
 } from '../types/owner';
 
+function normalizeOwnerTask(task: OwnerTask): OwnerTask {
+  if (!task.aiReviewRuleName) return task;
+  const repaired = repairUtf8Mojibake(task.aiReviewRuleName);
+  return repaired === task.aiReviewRuleName ? task : { ...task, aiReviewRuleName: repaired };
+}
+
 export const ownerApi = {
-  listTasks(): Promise<PageResult<OwnerTask>> {
-    return apiRequest<PageResult<OwnerTask>>('/tasks');
+  async listTasks(): Promise<PageResult<OwnerTask>> {
+    const page = await apiRequest<PageResult<OwnerTask>>('/tasks');
+    return {
+      ...page,
+      items: (page.items ?? []).map(normalizeOwnerTask),
+    };
   },
 
-  createTask(payload: CreateOwnerTaskRequest): Promise<OwnerTask> {
-    return apiRequest<OwnerTask>('/tasks', {
+  async createTask(payload: CreateOwnerTaskRequest): Promise<OwnerTask> {
+    const task = await apiRequest<OwnerTask>('/tasks', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+    return normalizeOwnerTask(task);
   },
 
-  getTaskDetail(taskId: string): Promise<OwnerTaskDetail> {
-    return apiRequest<OwnerTaskDetail>(`/tasks/${taskId}`);
+  async getTaskDetail(taskId: string): Promise<OwnerTaskDetail> {
+    const detail = await apiRequest<OwnerTaskDetail>(`/tasks/${taskId}`);
+    return {
+      ...detail,
+      task: normalizeOwnerTask(detail.task),
+    };
   },
 
-  updateTask(taskId: string, payload: CreateOwnerTaskRequest): Promise<OwnerTask> {
-    return apiRequest<OwnerTask>(`/tasks/${taskId}`, {
+  async updateTask(taskId: string, payload: CreateOwnerTaskRequest): Promise<OwnerTask> {
+    const task = await apiRequest<OwnerTask>(`/tasks/${taskId}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
+    return normalizeOwnerTask(task);
   },
 
-  updateTaskState(taskId: string, state: OwnerTaskState): Promise<OwnerTask> {
-    return apiRequest<OwnerTask>(`/tasks/${taskId}/state`, {
+  async updateTaskState(taskId: string, state: OwnerTaskState): Promise<OwnerTask> {
+    const task = await apiRequest<OwnerTask>(`/tasks/${taskId}/state`, {
       method: 'PUT',
       body: JSON.stringify({ state }),
     });
+    return normalizeOwnerTask(task);
   },
 
   /** 删除任务(仅草稿/已结束状态允许删除) */

@@ -9,6 +9,7 @@
  */
 
 import { ApiError, apiRequest, buildApiUrl, getAuthToken } from './client';
+import { repairUtf8Mojibake } from '../utils/textEncoding';
 import type {
   Annotation,
   Assignment,
@@ -142,14 +143,24 @@ function toReturnedItemsQueryString(query?: {
   return qs ? `?${qs}` : '';
 }
 
+function normalizeMarketTask(task: MarketTask): MarketTask {
+  if (!task.aiReviewRule) return task;
+  const repaired = repairUtf8Mojibake(task.aiReviewRule);
+  return repaired === task.aiReviewRule ? task : { ...task, aiReviewRule: repaired };
+}
+
 export const labelerApi = {
   refreshAssistantContext(payload: { requestId: string; sessionKey: string; assignmentId: string;
     draftAnswer: Record<string, unknown>; schemaDigest?: string }, signal?: AbortSignal): Promise<void> {
     return apiRequest<void>('/labeler/assistant/context', { method: 'POST', body: JSON.stringify(payload), signal });
   },
   /** 任务市场:浏览已发布且未结束的任务 */
-  listMarketTasks(query?: MarketTasksQuery): Promise<PageResult<MarketTask>> {
-    return apiRequest<PageResult<MarketTask>>(`/market/tasks${toQueryString(query)}`);
+  async listMarketTasks(query?: MarketTasksQuery): Promise<PageResult<MarketTask>> {
+    const page = await apiRequest<PageResult<MarketTask>>(`/market/tasks${toQueryString(query)}`);
+    return {
+      ...page,
+      items: (page.items ?? []).map(normalizeMarketTask),
+    };
   },
 
   /** 任务市场 KPI:当前标注员可领取任务、平均单价和 48 小时内截止任务数 */
