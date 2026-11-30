@@ -241,11 +241,11 @@ export default function OwnerExport() {
       );
       if (result.kind === 'confirmed') {
         updateExportJob(result.job);
-        message.success('文件已保存，状态已更新为已下载');
+        message.success('文件已开始下载，状态已更新为已下载');
       } else if (result.kind === 'cancelled') {
         message.info(`已取消保存，状态保持${currentStateLabel}`);
       } else {
-        message.info(`下载已触发，当前浏览器无法确认保存完成，状态保持${currentStateLabel}`);
+        message.info(`文件已开始下载，状态更新暂未确认，请稍后刷新查看`);
       }
     } catch (error) {
       message.error(getApiErrorMessage(error, '下载导出文件失败'));
