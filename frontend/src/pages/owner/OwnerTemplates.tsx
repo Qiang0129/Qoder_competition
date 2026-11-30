@@ -51,6 +51,7 @@ export default function OwnerTemplates() {
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [keyword, setKeyword] = useState('');
+  const [exportingId, setExportingId] = useState<string | null>(null);
 
   const loadSchemas = useCallback(async () => {
     setLoading(true);
@@ -112,6 +113,37 @@ export default function OwnerTemplates() {
       await loadSchemas();
     } catch {
       message.error('复制模板失败,请确认当前模板存在且后端接口可用。');
+    }
+  }
+
+  async function handleExport(template: SchemaSummary) {
+    setExportingId(template.versionId);
+    try {
+      const schema = await schemaApi.getSchema(template.versionId);
+      const safeName = (schema.name || template.name || 'schema')
+        .replace(/[\\/:*?"<>|]/g, '_')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const versionTag = schema.versionNumber || template.versionNumber || template.versionId;
+      const filename = `${safeName}-${versionTag}.json`;
+      const blob = new Blob([JSON.stringify(schema, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.rel = 'noopener';
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      message.success(`已导出模板「${template.name}」Schema JSON`);
+    } catch (error) {
+      message.error(getApiErrorMessage(error, '导出模板 Schema JSON 失败'));
+    } finally {
+      setExportingId(null);
     }
   }
 
@@ -221,8 +253,10 @@ export default function OwnerTemplates() {
             <Col key={template.versionId} xs={24} md={12} xl={8}>
               <TemplateCard
                 template={template}
+                exporting={exportingId === template.versionId}
                 onOpen={() => handleOpen(template)}
                 onDuplicate={() => void handleDuplicate(template)}
+                onExport={() => void handleExport(template)}
                 onDelete={() => handleDelete(template)}
               />
             </Col>
@@ -235,13 +269,17 @@ export default function OwnerTemplates() {
 
 function TemplateCard({
   template,
+  exporting,
   onOpen,
   onDuplicate,
+  onExport,
   onDelete,
 }: {
   template: SchemaSummary;
+  exporting: boolean;
   onOpen: () => void;
   onDuplicate: () => void;
+  onExport: () => void;
   onDelete: () => void;
 }) {
   const isPublished = template.status === 'published';
@@ -310,7 +348,7 @@ function TemplateCard({
             </Button>
           </Tooltip>
           <Tooltip title="导出 Schema JSON">
-            <Button size="small" icon={<ExportOutlined />}>
+            <Button size="small" icon={<ExportOutlined />} loading={exporting} onClick={onExport}>
               导出
             </Button>
           </Tooltip>
@@ -330,6 +368,10 @@ function TemplateCard({
               domEvent.stopPropagation();
               if (key === 'duplicate') {
                 onDuplicate();
+                return;
+              }
+              if (key === 'export') {
+                onExport();
                 return;
               }
               if (key === 'delete') {
