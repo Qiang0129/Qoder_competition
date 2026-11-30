@@ -405,6 +405,7 @@ export default function AppLayout() {
       },
     ];
     let acc = '';
+    const nonNavigableSegments = new Set(['settings']);
     parts.forEach((segment, idx) => {
       acc += `/${segment}`;
       // 跳过第一段(角色名)避免和 root 重复
@@ -415,7 +416,7 @@ export default function AppLayout() {
       const isLast = idx === parts.length - 1;
       items.push({
         title: <span>{label}</span>,
-        href: isLast ? undefined : acc,
+        href: isLast || nonNavigableSegments.has(segment) ? undefined : acc,
       });
     });
     return items.map((item) => ({

@@ -75,6 +75,10 @@ export function AppRoutes() {
         {/* 系统设置:外观主题选择,所有角色共用同一个组件,
            但通过给每个角色挂独立路径,保留 URL 中的角色前缀,
            AppLayout 的 resolveSection 据此正确判断当前角色。 */}
+        <Route path="/owner/settings" element={<Navigate to="/owner/settings/appearance" replace />} />
+        <Route path="/labeler/settings" element={<Navigate to="/labeler/settings/appearance" replace />} />
+        <Route path="/reviewer/settings" element={<Navigate to="/reviewer/settings/appearance" replace />} />
+        <Route path="/ai-reviewer/settings" element={<Navigate to="/ai-reviewer/settings/appearance" replace />} />
         <Route path="/owner/settings/appearance" element={<AppearanceSettings />} />
         <Route path="/labeler/settings/appearance" element={<AppearanceSettings />} />
         <Route path="/reviewer/settings/appearance" element={<AppearanceSettings />} />
