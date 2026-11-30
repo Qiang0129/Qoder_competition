@@ -13,6 +13,9 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class DashboardRepository {
 
+  private static final String EFFECTIVE_TASK_TOTAL_EXPR =
+      "COALESCE(NULLIF(task_item_counts.total_items, 0), NULLIF(t.quota, 0), item_counts.total_items, assignment_counts.total_assignments, 0)";
+
   private final JdbcTemplate jdbcTemplate;
   private final AiReviewQualityRepository qualityRepository;
 
@@ -183,10 +186,16 @@ public class DashboardRepository {
         SELECT
           t.id AS task_id,
           t.title,
-          COALESCE(item_counts.total_items, t.quota, assignment_counts.total_assignments, 0) AS total,
+          """ + EFFECTIVE_TASK_TOTAL_EXPR + """
+          AS total,
           COALESCE(assignment_counts.approved, 0) AS approved,
           COALESCE(assignment_counts.returned, 0) AS returned
         FROM tasks t
+        LEFT JOIN (
+          SELECT task_id, COUNT(*) AS total_items
+          FROM task_items
+          GROUP BY task_id
+        ) task_item_counts ON task_item_counts.task_id = t.id
         LEFT JOIN (
           SELECT task_id, COUNT(*) AS total_items
           FROM items
@@ -226,7 +235,8 @@ public class DashboardRepository {
           t.title,
           t.status,
           t.deadline,
-          COALESCE(item_counts.total_items, t.quota, assignment_counts.total_assignments, 0) AS total,
+          """ + EFFECTIVE_TASK_TOTAL_EXPR + """
+          AS total,
           COALESCE(assignment_counts.approved, 0) AS approved,
           COALESCE(assignment_counts.returned, 0) AS returned,
           CASE
@@ -240,6 +250,11 @@ public class DashboardRepository {
             ELSE 'not_started'
           END AS review_status
         FROM tasks t
+        LEFT JOIN (
+          SELECT task_id, COUNT(*) AS total_items
+          FROM task_items
+          GROUP BY task_id
+        ) task_item_counts ON task_item_counts.task_id = t.id
         LEFT JOIN (
           SELECT task_id, COUNT(*) AS total_items
           FROM items
@@ -318,11 +333,17 @@ public class DashboardRepository {
           t.id AS task_id,
           t.title,
           t.deadline,
-          COALESCE(item_counts.total_items, t.quota, assignment_counts.total_assignments, 0) AS total,
+          """ + EFFECTIVE_TASK_TOTAL_EXPR + """
+          AS total,
           COALESCE(assignment_counts.approved, 0) AS approved,
           COALESCE(assignment_counts.returned, 0) AS returned,
           TIMESTAMPDIFF(HOUR, CURRENT_TIMESTAMP, t.deadline) AS hours_left
         FROM tasks t
+        LEFT JOIN (
+          SELECT task_id, COUNT(*) AS total_items
+          FROM task_items
+          GROUP BY task_id
+        ) task_item_counts ON task_item_counts.task_id = t.id
         LEFT JOIN (
           SELECT task_id, COUNT(*) AS total_items
           FROM items
@@ -344,12 +365,12 @@ public class DashboardRepository {
           AND t.deadline IS NOT NULL
           AND t.deadline > CURRENT_TIMESTAMP
           AND (
-            COALESCE(item_counts.total_items, t.quota, assignment_counts.total_assignments, 0)
+            """ + EFFECTIVE_TASK_TOTAL_EXPR + """
             - COALESCE(assignment_counts.approved, 0)
             - COALESCE(assignment_counts.returned, 0)
           ) > 0
         ORDER BY t.deadline ASC, (
-          COALESCE(item_counts.total_items, t.quota, assignment_counts.total_assignments, 0)
+          """ + EFFECTIVE_TASK_TOTAL_EXPR + """
           - COALESCE(assignment_counts.approved, 0)
           - COALESCE(assignment_counts.returned, 0)
         ) DESC, t.id DESC
