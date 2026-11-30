@@ -526,6 +526,7 @@ export default function Login() {
 
                 <TurnstileWidget
                   ref={loginTurnstileRef}
+                  active={mode === 'login'}
                   siteKey={TURNSTILE_SITE_KEY}
                   size={turnstileSize}
                   className="login-turnstile"
@@ -631,6 +632,7 @@ export default function Login() {
 
                       <TurnstileWidget
                         ref={passwordResetTurnstileRef}
+                        active={mode === 'forgot' && passwordResetStep === 'request'}
                         siteKey={TURNSTILE_SITE_KEY}
                         size={turnstileSize}
                         className="login-turnstile"
@@ -808,6 +810,7 @@ export default function Login() {
 
                     <TurnstileWidget
                       ref={signupTurnstileRef}
+                      active={mode === 'signup'}
                       siteKey={TURNSTILE_SITE_KEY}
                       size={turnstileSize}
                       className="login-turnstile"

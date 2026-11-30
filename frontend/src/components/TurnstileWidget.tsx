@@ -1,38 +1,23 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
   useState,
 } from 'react';
 
-const TURNSTILE_SCRIPT_ID = 'cloudflare-turnstile-script';
-const TURNSTILE_SCRIPT_URL = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+import {
+  loadTurnstileScript,
+  type TurnstileSize,
+  type TurnstileTheme,
+} from './turnstileLoader';
 
-type TurnstileSize = 'normal' | 'compact' | 'flexible';
-type TurnstileTheme = 'light' | 'dark' | 'auto';
+const VERIFICATION_SLOW_MS = 30_000;
 
-interface TurnstileRenderOptions {
-  sitekey: string;
-  theme: TurnstileTheme;
-  size: TurnstileSize;
-  language: string;
-  callback: (token: string) => void;
-  'expired-callback': () => void;
-  'error-callback': () => void;
-}
-
-interface WindowTurnstile {
-  render(container: HTMLElement, options: TurnstileRenderOptions): string;
-  reset(widgetId?: string): void;
-  remove(widgetId?: string): void;
-}
-
-declare global {
-  interface Window {
-    turnstile?: WindowTurnstile;
-  }
-}
+type VerificationStatus = 'inactive' | 'loading' | 'verifying' | 'success'
+  | 'error' | 'expired' | 'timeout' | 'unsupported';
+type VerificationState = { status: VerificationStatus; errorCode?: string };
 
 export interface TurnstileWidgetHandle {
   reset: () => void;
@@ -44,49 +29,20 @@ interface TurnstileWidgetProps {
   theme?: TurnstileTheme;
   language?: string;
   className?: string;
+  active?: boolean;
   onTokenChange: (token: string | null) => void;
   onExpire?: () => void;
   onError?: () => void;
 }
 
-let scriptPromise: Promise<void> | null = null;
-
-function loadTurnstileScript() {
-  if (typeof window === 'undefined') {
-    return Promise.reject(new Error('Turnstile is not available without window'));
+function errorMessage(state: VerificationState) {
+  switch (state.status) {
+    case 'error': return '人机验证未能完成，请检查网络后重试';
+    case 'expired': return '人机验证已过期，请重新验证';
+    case 'timeout': return '人机验证已超时，请重新验证';
+    case 'unsupported': return '当前浏览器不支持人机验证，请更新浏览器后重试';
+    default: return null;
   }
-  if (window.turnstile) {
-    return Promise.resolve();
-  }
-  if (scriptPromise) {
-    return scriptPromise;
-  }
-
-  scriptPromise = new Promise<void>((resolve, reject) => {
-    const existingScript = document.getElementById(TURNSTILE_SCRIPT_ID) as HTMLScriptElement | null;
-    if (existingScript) {
-      existingScript.addEventListener('load', () => resolve(), { once: true });
-      existingScript.addEventListener('error', () => {
-        scriptPromise = null;
-        reject(new Error('Failed to load Turnstile script'));
-      }, { once: true });
-      return;
-    }
-
-    const script = document.createElement('script');
-    script.id = TURNSTILE_SCRIPT_ID;
-    script.src = TURNSTILE_SCRIPT_URL;
-    script.async = true;
-    script.defer = true;
-    script.addEventListener('load', () => resolve(), { once: true });
-    script.addEventListener('error', () => {
-      scriptPromise = null;
-      reject(new Error('Failed to load Turnstile script'));
-    }, { once: true });
-    document.head.appendChild(script);
-  });
-
-  return scriptPromise;
 }
 
 const TurnstileWidget = forwardRef<TurnstileWidgetHandle, TurnstileWidgetProps>(
@@ -97,6 +53,7 @@ const TurnstileWidget = forwardRef<TurnstileWidgetHandle, TurnstileWidgetProps>(
       theme = 'light',
       language = 'zh-CN',
       className,
+      active = true,
       onTokenChange,
       onExpire,
       onError,
@@ -104,74 +61,147 @@ const TurnstileWidget = forwardRef<TurnstileWidgetHandle, TurnstileWidgetProps>(
     ref,
   ) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
-    const widgetIdRef = useRef<string | null>(null);
     const callbacksRef = useRef({ onTokenChange, onExpire, onError });
-    const [scriptError, setScriptError] = useState(false);
+    const generationRef = useRef(0);
+    const [attempt, setAttempt] = useState(0);
+    const [state, setState] = useState<VerificationState>({ status: active ? 'loading' : 'inactive' });
+    const [slow, setSlow] = useState(false);
 
     useEffect(() => {
       callbacksRef.current = { onTokenChange, onExpire, onError };
     }, [onTokenChange, onExpire, onError]);
 
-    useImperativeHandle(ref, () => ({
-      reset() {
-        callbacksRef.current.onTokenChange(null);
-        if (window.turnstile && widgetIdRef.current) {
-          window.turnstile.reset(widgetIdRef.current);
-        }
-      },
-    }), []);
+    const retry = useCallback(() => {
+      // 立即作废旧回调，避免点击重试到下一次 effect 清理之间又收到旧 token。
+      generationRef.current += 1;
+      callbacksRef.current.onTokenChange(null);
+      setSlow(false);
+      setAttempt((value) => value + 1);
+    }, []);
+
+    useImperativeHandle(ref, () => ({ reset: retry }), [retry]);
 
     useEffect(() => {
-      let cancelled = false;
-      setScriptError(false);
+      const generation = ++generationRef.current;
+      let disposed = false;
+      let widgetId: string | null = null;
+      let slowTimer: number | undefined;
+      let completed = false;
+      let interactive = false;
+      const current = () => !disposed && generationRef.current === generation;
+      const clearSlowTimer = () => {
+        if (slowTimer !== undefined) window.clearTimeout(slowTimer);
+        slowTimer = undefined;
+      };
+      const startSlowTimer = () => {
+        clearSlowTimer();
+        if (!current() || completed || interactive) return;
+        slowTimer = window.setTimeout(() => {
+          if (current() && !completed && !interactive) setSlow(true);
+        }, VERIFICATION_SLOW_MS);
+      };
+      const fail = (status: 'error' | 'expired' | 'timeout' | 'unsupported', errorCode?: string) => {
+        if (!current()) return;
+        completed = false;
+        clearSlowTimer();
+        setSlow(false);
+        callbacksRef.current.onTokenChange(null);
+        setState({ status, errorCode });
+        if (status === 'expired') callbacksRef.current.onExpire?.();
+        else callbacksRef.current.onError?.();
+      };
+
       callbacksRef.current.onTokenChange(null);
+      setSlow(false);
+      setState({ status: active ? 'loading' : 'inactive' });
 
-      void loadTurnstileScript()
-        .then(() => {
-          if (cancelled || !window.turnstile || !containerRef.current) {
-            return;
-          }
-
-          widgetIdRef.current = window.turnstile.render(containerRef.current, {
-            sitekey: siteKey,
-            theme,
-            size,
-            language,
-            callback: (token) => {
-              callbacksRef.current.onTokenChange(token);
-            },
-            'expired-callback': () => {
-              callbacksRef.current.onTokenChange(null);
-              callbacksRef.current.onExpire?.();
-            },
-            'error-callback': () => {
-              callbacksRef.current.onTokenChange(null);
-              callbacksRef.current.onError?.();
-            },
-          });
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setScriptError(true);
-            callbacksRef.current.onTokenChange(null);
-            callbacksRef.current.onError?.();
-          }
-        });
+      if (active) {
+        void loadTurnstileScript()
+          .then(() => {
+            if (!current() || !containerRef.current) return;
+            const api = window.turnstile;
+            if (!api || typeof api.render !== 'function') {
+              fail('error');
+              return;
+            }
+            setState({ status: 'verifying' });
+            widgetId = api.render(containerRef.current, {
+              sitekey: siteKey,
+              theme,
+              size,
+              language,
+              callback: (token) => {
+                if (!current()) return;
+                if (!token.trim()) {
+                  fail('error');
+                  return;
+                }
+                completed = true;
+                clearSlowTimer();
+                setSlow(false);
+                setState({ status: 'success' });
+                callbacksRef.current.onTokenChange(token);
+              },
+              'expired-callback': () => fail('expired'),
+              'error-callback': (code) => {
+                // 只展示提供方固定格式的错误码，不展示任意异常、响应或 token 原文。
+                const safeCode = typeof code === 'string' && /^\d{6}$/.test(code) ? code : undefined;
+                fail('error', safeCode);
+              },
+              'timeout-callback': () => fail('timeout'),
+              'unsupported-callback': () => fail('unsupported'),
+              'before-interactive-callback': () => {
+                if (!current()) return;
+                interactive = true;
+                clearSlowTimer();
+                setSlow(false);
+              },
+              'after-interactive-callback': () => {
+                if (!current()) return;
+                interactive = false;
+                startSlowTimer();
+              },
+            });
+            startSlowTimer();
+          })
+          .catch(() => fail('error'));
+      }
 
       return () => {
-        cancelled = true;
-        if (window.turnstile && widgetIdRef.current) {
-          window.turnstile.remove(widgetIdRef.current);
-          widgetIdRef.current = null;
+        disposed = true;
+        clearSlowTimer();
+        callbacksRef.current.onTokenChange(null);
+        if (widgetId !== null && window.turnstile) {
+          try {
+            window.turnstile.remove(widgetId);
+          } catch {
+            // 外部脚本已销毁实例时不能让其异常阻断页面卸载。
+            console.warn('人机验证组件清理失败');
+          }
         }
       };
-    }, [language, siteKey, size, theme]);
+    }, [active, attempt, language, siteKey, size, theme]);
+
+    const failure = errorMessage(state);
+    const showFeedback = active && (failure !== null || slow);
 
     return (
-      <div className={['turnstile-widget', className].filter(Boolean).join(' ')}>
+      <div
+        className={['turnstile-widget', className].filter(Boolean).join(' ')}
+        aria-busy={active && (state.status === 'loading' || state.status === 'verifying')}
+      >
         <div ref={containerRef} className="turnstile-widget-frame" />
-        {scriptError ? (
-          <div className="turnstile-widget-error">人机验证加载失败，请检查网络后刷新</div>
+        {active && state.status === 'loading' ? (
+          <div className="turnstile-widget-loading" role="status">正在加载人机验证…</div>
+        ) : null}
+        {showFeedback ? (
+          <div className="turnstile-widget-feedback" role={failure ? 'alert' : 'status'}>
+            <span className={failure ? 'turnstile-widget-error' : 'turnstile-widget-slow'}>
+              {failure ?? '验证耗时较长，请检查网络或稍后重试'}
+              {state.errorCode ? `（错误码：${state.errorCode}）` : null}
+            </span>
+            <button className="turnstile-widget-retry" type="button" onClick={retry}>重新验证</button>
+          </div>
         ) : null}
       </div>
     );
